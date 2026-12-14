@@ -449,3 +449,25 @@ fn a_session_no_longer_listed_by_the_store_drops_its_cached_rows() {
     assert!(snapshot.get(&fixture.session).is_none());
     assert!(previous.is_empty());
 }
+
+#[test]
+fn database_change_bumps_wait_a_second_and_a_held_change_still_goes_out() {
+    let start = std::time::Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut gate = BumpGate::default();
+    assert!(gate.take(true, at(0)), "a first change goes out at once");
+    assert!(
+        !gate.take(true, at(200)),
+        "a change inside the second waits"
+    );
+    assert!(!gate.take(false, at(800)));
+    assert!(
+        gate.take(false, at(1000)),
+        "the held change goes out when the second ends"
+    );
+    assert!(!gate.take(false, at(1200)), "no change, no bump");
+    assert!(
+        gate.take(true, at(2400)),
+        "a change after a quiet second goes out at once"
+    );
+}

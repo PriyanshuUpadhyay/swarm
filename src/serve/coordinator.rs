@@ -99,6 +99,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
         };
         drop(app);
         let mut last = None;
+        let mut gate = BumpGate::default();
         loop {
             let Some(app) = weak.upgrade() else {
                 break;
@@ -106,19 +107,46 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
             if app.stopped.load(Ordering::Relaxed) {
                 break;
             }
+            let mut changed = false;
             match connection.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0)) {
                 Ok(version) => {
-                    if last.is_some_and(|old| old != version) {
-                        app.hub.lock().unwrap().bump();
-                    }
+                    changed = last.is_some_and(|old| old != version);
                     last = Some(version);
                 }
                 Err(err) => eprintln!("swarm serve: data_version: {err}"),
+            }
+            if gate.take(changed, std::time::Instant::now()) {
+                app.hub.lock().unwrap().bump();
             }
             drop(app);
             std::thread::sleep(Duration::from_millis(200));
         }
     });
+}
+
+/// Spaces database-change bumps at least a second apart. Each bump makes every page refetch the
+/// snapshot and the tree, and status hooks can write several times a second. A change inside the
+/// second is held, not dropped, and goes out when the second ends.
+#[derive(Default)]
+struct BumpGate {
+    last: Option<std::time::Instant>,
+    pending: bool,
+}
+
+impl BumpGate {
+    fn take(&mut self, changed: bool, now: std::time::Instant) -> bool {
+        self.pending |= changed;
+        if !self.pending
+            || self
+                .last
+                .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.pending = false;
+        self.last = Some(now);
+        true
+    }
 }
 
 fn has_pane_observation(listing: &crate::cli::AgentListOutput) -> bool {
