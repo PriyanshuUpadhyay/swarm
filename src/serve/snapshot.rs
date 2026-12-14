@@ -17,6 +17,7 @@ pub(super) async fn snapshot(State(app): State<App>) -> Result<Json<Value>, ApiE
             eprintln!("swarm serve: {err}");
             error(StatusCode::INTERNAL_SERVER_ERROR, "snapshot failed")
         })?;
+        refresh_questions(&app.root, &mut reply["agents"]);
         stamp_turn_clocks(&mut reply["agents"], discovery::now());
         Ok(Json(reply))
     })
@@ -83,6 +84,38 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         (hub.version, hub.agents.clone())
     };
     Ok(json!({"version": version, "sessions": sessions, "archived": archived, "agents": agents}))
+}
+
+// The waiting notice can reach the owner before the next pane listing. Read the same
+// published requests as the HUD, even when the listing missed its deadline.
+fn refresh_questions(root: &Path, agents: &mut Value) {
+    let Some(sessions) = agents.as_object_mut() else {
+        return;
+    };
+    for (session, rows) in sessions {
+        let Some(rows) = rows.as_array_mut() else {
+            continue;
+        };
+        if rows.iter().all(|agent| agent["alive"] == false) {
+            continue;
+        }
+        let Ok(active) = swarm::question::active_by_agent(root, session) else {
+            continue;
+        };
+        for agent in rows {
+            if agent["alive"] == false {
+                continue;
+            }
+            if let Some(request) = agent["id"].as_str().and_then(|id| active.get(id)) {
+                agent["prompt"] = json!(swarm::question::to_prompt(request));
+            } else if agent["prompt"]["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(swarm::question::PROMPT_ID_PREFIX))
+            {
+                agent["prompt"] = Value::Null;
+            }
+        }
+    }
 }
 
 // A changing clock belongs to the HTTP reply, not the tree cache or its revision.
