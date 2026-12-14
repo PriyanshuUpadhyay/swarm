@@ -7,37 +7,19 @@ pub(crate) fn all_agent_listings(
     root: &std::path::Path,
     budget: std::time::Duration,
 ) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
-    listings(
-        connection,
-        root,
-        budget,
-        &mut ListingCache::default(),
-        false,
-    )
+    all_agent_listings_kept(connection, root, budget, &mut ListingCache::default())
 }
 
 /// `all_agent_listings` for a caller that lists again and again, so an idle pane keeps its last
-/// screen read in `cache`. It skips sessions where no agent has a pane: their listing reads no
-/// screen and writes no state, and the app shows their stored agents without it.
+/// screen read in `cache`.
 pub(crate) fn all_agent_listings_kept(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
     budget: std::time::Duration,
     cache: &mut ListingCache,
 ) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
-    listings(connection, root, budget, cache, true)
-}
-
-fn listings(
-    connection: &mut rusqlite::Connection,
-    root: &std::path::Path,
-    budget: std::time::Duration,
-    cache: &mut ListingCache,
-    with_panes_only: bool,
-) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
     let mut listings = std::collections::BTreeMap::new();
     let deadline = std::time::Instant::now() + budget;
-    let with_panes = swarm::store::sessions_with_panes(connection)?;
     let mut sessions = Vec::new();
     for session in swarm::store::sessions(connection)? {
         if let Some(name) = session
@@ -48,7 +30,7 @@ fn listings(
         {
             if !swarm::adapter::exists(root, name) {
                 listings.insert(session.id.clone(), ended_listing(connection, &session.id)?);
-            } else if session.agents > 0 && (!with_panes_only || with_panes.contains(&session.id)) {
+            } else if session.agents > 0 {
                 sessions.push(session);
             }
         }
@@ -68,6 +50,7 @@ fn listings(
             pane_lists.push((adapter_of(session), Ok(None)));
         }
     }
+
     // Each adapter file is read once per pass, not once per session.
     let loaded: Vec<(&str, Result<swarm::adapter::Adapter, String>)> = pane_lists
         .iter()
@@ -79,11 +62,12 @@ fn listings(
     let adapter_named = |name: &str| {
         loaded
             .iter()
-            .find(|(loaded, _)| *loaded == name)
+            .find(|(loaded_name, _)| *loaded_name == name)
             .expect("listed adapter")
             .1
             .clone()
     };
+
     let adapters = pane_lists.len();
     for (index, (name, panes)) in pane_lists.iter_mut().enumerate() {
         let first = sessions

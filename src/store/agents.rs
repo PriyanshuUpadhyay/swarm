@@ -115,16 +115,6 @@ pub fn pane_of(
     Ok(pane)
 }
 
-/// The sessions where at least one agent has a pane.
-pub fn sessions_with_panes(
-    connection: &Connection,
-) -> Result<std::collections::HashSet<String>, Box<dyn std::error::Error>> {
-    let mut statement =
-        connection.prepare("SELECT DISTINCT session_id FROM agent WHERE pane_id IS NOT NULL")?;
-    let rows = statement.query_map([], |row| row.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
 /// The pane of an agent a command acts on. Unlike `pane_of`, an agent the session does not hold is
 /// an error that names it, not the raw "Query returned no rows".
 pub fn require_pane(
