@@ -66,7 +66,7 @@ pub(super) fn resolve_log_if_present(
         (
             row.log,
             row.provider.and_then(|name| name.known()),
-            Some(format!("{session}-{agent}")),
+            Some(crate::pi_worker_id(root, session, agent)),
         )
     };
 

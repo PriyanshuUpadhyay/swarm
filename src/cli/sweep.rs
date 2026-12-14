@@ -6,8 +6,27 @@ impl Bus<'_> {
     /// A child ended without `swarm finish`: forget its pane, and send a fallback summary in its
     /// name if it did not answer its last message (R19).
     pub(crate) fn report_dead(&mut self, child: &str, note: &str) -> CliResult {
-        let (connection, session_id) = (&*self.conn, self.session);
-        swarm::store::clear_pane(connection, session_id, child)?;
+        let pane = swarm::store::pane_of(self.conn, self.session, child)?;
+        self.report_dead_at(child, pane.as_deref(), note)
+    }
+
+    pub(crate) fn report_dead_at(
+        &mut self,
+        child: &str,
+        pane: Option<&str>,
+        note: &str,
+    ) -> CliResult {
+        let session_id = self.session;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A late exit hook or sweep must never retire a replacement with the same worker id.
+        if swarm::store::pane_of(&tx, session_id, child)?.as_deref() != pane {
+            return Ok(());
+        }
+        swarm::store::clear_pane(&tx, session_id, child)?;
+        tx.commit()?;
+        let connection = &*self.conn;
         if !swarm::store::answered(connection, session_id, child)? {
             let orchestrator = swarm::store::orchestrator_of(connection, session_id)?;
             self.deliver(child, &orchestrator, &Kind::Summary, note, Proof::Wait)?;
@@ -115,8 +134,11 @@ impl Bus<'_> {
             if self.adapter()?.has_pane(&pane)? {
                 lines.extend(self.rering_if_due(&child, &pane, Proof::Wait)?);
             } else {
-                Bus::named(self.conn, self.root, &adapter_name, session_id)
-                    .report_dead(&child, &format!("agent {child} died without a summary"))?;
+                Bus::named(self.conn, self.root, &adapter_name, session_id).report_dead_at(
+                    &child,
+                    Some(&pane),
+                    &format!("agent {child} died without a summary"),
+                )?;
                 lines.push(format!("dead {child}"));
             }
         }

@@ -313,10 +313,16 @@ pub(super) fn spawn_with_retry_delay(
             guard.retry_generation = guard.retry_generation.wrapping_add(1);
         }
         lock(&viewers).take();
-        let _ = std::fs::remove_file(&live_file);
-        lock(&children).remove(&n);
+        // Explicit close already removed the child and its live file. A replacement may
+        // now own the same worker id and file, so only a spontaneous exit clears them.
+        let removed = lock(&children).remove(&n).is_some();
+        if removed {
+            let _ = std::fs::remove_file(&live_file);
+        }
         let _ = child.wait();
-        clear_exited_pane(&store_ctx);
+        if removed {
+            clear_exited_pane(&store_ctx);
+        }
     });
 
     Ok(session_id)

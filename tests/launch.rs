@@ -28,6 +28,8 @@ mod owner_screen;
 mod pi;
 #[path = "launch/providers.rs"]
 mod providers;
+#[path = "launch/replacement.rs"]
+mod replacement;
 #[path = "launch/resume.rs"]
 mod resume;
 #[path = "launch/send.rs"]

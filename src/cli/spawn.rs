@@ -2,6 +2,9 @@
 
 use super::*;
 
+mod replacement;
+pub(crate) use replacement::{FailedPane, pi_worker_id};
+
 /// What `launch` resolved for one agent's pane.
 pub(crate) struct SpawnOptions<'a> {
     pub(crate) provider: Provider,
@@ -9,6 +12,7 @@ pub(crate) struct SpawnOptions<'a> {
     pub(crate) command: &'a [String],
     pub(crate) runner: &'a swarm::config::Runner,
     pub(crate) cli_default_model: bool,
+    pub(crate) replacement: Option<&'a FailedPane<'a>>,
 }
 
 pub(crate) fn add_agent(
@@ -181,7 +185,7 @@ pub(crate) fn spawn_agent(
     role: &str,
     options: SpawnOptions<'_>,
     account_deadline: std::time::Instant,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     // Before any pane, file, or bus work: the id names a pane, a bus row, and a run script.
     if !swarm::bus::valid_agent_id(agent_id) {
         return Err(format!("swarm: bad agent id {agent_id}").into());
@@ -246,12 +250,16 @@ pub(crate) fn spawn_agent(
     let current_adapter = adapter_name();
     // ADR 0131: a chair of the app's adapter runs on a headless host of its own, so its chat
     // needs no tmux, unless the owner chose tmux.
-    let pty_host =
-        if agent_id == "orchestrator" && current_adapter == "tmux-swarm" && chat_on_pty(root) {
-            Some(ensure_pty_host(&session)?.to_string_lossy().into_owned())
-        } else {
-            None
-        };
+    let replace_hosted = options
+        .replacement
+        .is_some_and(|failed| failed.pane.starts_with("pty:"));
+    let pty_host = if current_adapter == "tmux-swarm"
+        && (replace_hosted || (agent_id == "orchestrator" && chat_on_pty(root)))
+    {
+        Some(ensure_pty_host(&session)?.to_string_lossy().into_owned())
+    } else {
+        None
+    };
     let active_pty_host = pty_host
         .clone()
         .or_else(|| env::var("SWARM_PTY_HOST").ok().filter(|v| !v.is_empty()));
@@ -287,6 +295,11 @@ pub(crate) fn spawn_agent(
         vars.push(("acp_config", files.config_arg.as_str()));
     }
     let line = || {
+        // A duplicate launch must not erase a live Pi pane's text or activity (ADR 0131).
+        // Replacements clear these files only after closing the exact failed pane.
+        if provider == Provider::Pi && options.replacement.is_none() {
+            clear_live_files(root, &session_id, agent_id);
+        }
         if use_acp || options.command.is_empty() {
             return Ok(None);
         }
@@ -359,17 +372,27 @@ pub(crate) fn spawn_agent(
         account: options.account.map(|account| account.name.as_str()),
         cli_default_model: options.cli_default_model,
     };
-    let spawned = register_spawned_pane(
-        connection,
-        &adapter,
-        &session_id,
-        agent_id,
-        role,
-        Some(provider),
-        &vars,
-        Some(launch),
-        line,
-    );
+    let spawned = if let Some(failed) = options.replacement {
+        (|| -> CliResult<_> {
+            let text = failed.retire(connection, &adapter, provider, line)?;
+            let pane = adapter.run("spawn", &vars)?;
+            swarm::store::set_pane(connection, &session_id, agent_id, &pane)?;
+            swarm::store::set_launch_metadata(connection, &session_id, agent_id, role, launch)?;
+            Ok((pane, text))
+        })()
+    } else {
+        register_spawned_pane(
+            connection,
+            &adapter,
+            &session_id,
+            agent_id,
+            role,
+            Some(provider),
+            &vars,
+            Some(launch),
+            line,
+        )
+    };
     let (pane, ring) = match spawned {
         Ok(result) => result,
         Err(error) => {
@@ -398,7 +421,13 @@ pub(crate) fn spawn_agent(
     if let Some(model) = swarm::bus::command_model(options.command) {
         eprintln!("model {model}");
     }
-    Ok(())
+    Ok(pane)
+}
+
+fn clear_live_files(root: &std::path::Path, session: &str, agent: &str) {
+    let live = swarm::bus::pi_live_file(root, session, agent);
+    let _ = std::fs::remove_file(swarm::bus::pi_children_file(&live));
+    let _ = std::fs::remove_file(live);
 }
 
 #[path = "spawn/acp.rs"]

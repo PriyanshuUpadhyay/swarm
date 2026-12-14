@@ -235,10 +235,19 @@ impl Command {
                 let (session_id, agent_id) = identity()?;
                 // A `run` pane can end before swarm stores it. This runs inside that pane, so the
                 // adapter's `self` names it. An id the session does not hold stays an error.
-                let pane = match swarm::store::pane_of(&connection, &session_id, &agent_id) {
-                    Ok(None) => own_pane()?,
-                    _ => swarm::store::require_pane(&connection, &session_id, &agent_id)?,
-                };
+                let row = swarm::store::agents(&connection, &session_id)?
+                    .into_iter()
+                    .find(|row| row.id == agent_id)
+                    .ok_or_else(|| format!("swarm: no agent {agent_id} in this session"))?;
+                // Once a launch was registered, a missing pane means it was already retired.
+                if row.pane.is_none() && row.profile.is_some() {
+                    return Ok(());
+                }
+                let recorded = row.pane;
+                let pane = own_pane()?;
+                if recorded.as_ref().is_some_and(|id| *id != pane) {
+                    return Ok(());
+                }
                 let text =
                     swarm::adapter::load(&root, &adapter_name())?.run("capture", &[("pane", &pane)])?;
                 let run_dir = root.join(format!("runs/{session_id}"));
@@ -249,7 +258,13 @@ impl Command {
                     "agent {agent_id} exited without a summary; screen log: {}",
                     log.display()
                 );
-                Bus::named(&mut connection, &root, &adapter_name(), &session_id).report_dead(&agent_id, &note)
+                let adapter = adapter_name();
+                let mut bus = Bus::named(&mut connection, &root, &adapter, &session_id);
+                if let Some(pane) = recorded {
+                    bus.report_dead_at(&agent_id, Some(&pane), &note)
+                } else {
+                    bus.report_dead(&agent_id, &note)
+                }
             }
             Sweep { every } => {
                 let (root, mut connection) = open_bus()?;

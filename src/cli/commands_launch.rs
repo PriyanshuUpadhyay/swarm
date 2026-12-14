@@ -26,6 +26,7 @@ pub(crate) fn launch(
     let LaunchOptions {
         agent_id,
         role,
+        replace_failed_pane,
         provider: mut requested_provider,
         model,
         effort,
@@ -42,7 +43,7 @@ pub(crate) fn launch(
         return Err(reason.into());
     }
     // Fail before any trust write, so a stray launch outside a session changes nothing.
-    session_id()?;
+    let session = session_id()?;
     let cli_default = matches!(mode, LaunchMode::CliDefault);
     let repeat_default =
         matches!(&mode, LaunchMode::Fresh { force: false, extra } if extra.is_empty());
@@ -118,6 +119,21 @@ pub(crate) fn launch(
     let cwd = std::fs::canonicalize(&cwd)
         .map_err(|error| format!("swarm: bad --cwd {}: {error}", cwd.display()))?;
 
+    let ordinary_profile = repeat_default
+        && requested_model.is_none()
+        && effort.is_none()
+        && matches!(account, AccountPick::Auto);
+    let replacement = if let Some(pane) = replace_failed_pane {
+        if !matches!(account, AccountPick::Auto) {
+            return Err("swarm: a replacement requires automatic account selection".into());
+        }
+        Some(FailedPane::check(
+            root, connection, &session, agent_id, role, &cwd, pane,
+        )?)
+    } else {
+        None
+    };
+
     // CLI-default mode keeps the one-off provider settings without using a role model.
     let model = requested_model.or(cli_default.then_some("default"));
     let (mut runner, probe): (swarm::config::Runner, Probe) = match model {
@@ -141,8 +157,12 @@ pub(crate) fn launch(
                         format!("swarm: {role}: profile has no runner; add --provider")
                     })?,
             };
-            let runner = swarm::config::one_off(profile, provider, model)
-                .map_err(|error| format!("swarm: {error}"))?;
+            let runner = if let Some(failed) = &replacement {
+                failed.runner(profile, provider, model, effort)?
+            } else {
+                swarm::config::one_off(profile, provider, model)
+                    .map_err(|error| format!("swarm: {error}"))?
+            };
             (runner, Probe::new(&config, Some(account.as_str())))
         }
         None => {
@@ -311,9 +331,10 @@ pub(crate) fn launch(
             // that id, and it reads the host contract from its system prompt (ADR 0086).
             let session = session_id()?;
             // A resume opens the stored session, which `session new` may have named.
-            let id = match &resume {
-                Some((_, id)) => id.clone(),
-                None => format!("{session}-{agent_id}"),
+            let id = match (&resume, &replacement) {
+                (Some((_, id)), _) => id.clone(),
+                (None, Some(failed)) => failed.pi_id.clone(),
+                (None, None) => format!("{session}-{agent_id}"),
             };
             let args = pi::launch_args(
                 root,
@@ -385,7 +406,7 @@ pub(crate) fn launch(
     // Every adapter's spawn verb opens the pane in the working directory it runs in.
     env::set_current_dir(&pane_dir)?;
 
-    spawn_agent(
+    let pane = spawn_agent(
         connection,
         root,
         agent_id,
@@ -396,9 +417,19 @@ pub(crate) fn launch(
             command: &command,
             runner: &runner,
             cli_default_model: cli_default,
+            replacement: replacement.as_ref(),
         },
         account_deadline,
     )?;
+    let path = root.join(format!("runs/{session}/{agent_id}.profile.json"));
+    if ordinary_profile && let Some(cwd) = cwd.to_str() {
+        let marker = serde_json::json!({"pane": pane, "cwd": cwd, "runner": runner.label()});
+        if let Err(error) = swarm::paths::write_atomic(&path, &marker.to_string()) {
+            eprintln!("swarm: could not record the profile launch: {error}");
+        }
+    } else if replacement.is_none() {
+        let _ = std::fs::remove_file(path);
+    }
     // A resumed chat is open again, and an imported one now has panes the app reaches.
     if resume.is_some() {
         let session = session_id()?;

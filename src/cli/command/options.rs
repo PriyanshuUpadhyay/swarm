@@ -435,6 +435,8 @@ impl AccountPick {
 pub(crate) struct LaunchOptions {
     pub(crate) agent_id: String,
     pub(crate) role: String,
+    #[arg(long, hide = true, requires_all = ["provider", "model", "effort", "cwd"], conflicts_with_all = ["force", "resume", "cli_default", "extra"])]
+    pub(crate) replace_failed_pane: Option<String>,
     #[arg(long, value_enum)]
     pub(crate) provider: Option<Provider>,
     #[arg(long)]

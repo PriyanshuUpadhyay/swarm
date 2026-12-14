@@ -18,13 +18,10 @@ pub(super) fn launch_args(
     }
     args.extend(extension_args(root, pi_dir, picked_codex_account, true)?);
 
-    // A file of an earlier run must not show as this run's text or activity (ADR 0131).
     let live = swarm::bus::pi_live_file(root, session, agent_id);
     if let Some(dir) = live.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let _ = std::fs::remove_file(&live);
-    let _ = std::fs::remove_file(swarm::bus::pi_children_file(&live));
     args.extend(["--swarm-live".into(), live.display().to_string()]);
     Ok(args)
 }
