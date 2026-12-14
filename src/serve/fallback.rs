@@ -284,18 +284,20 @@ impl Failure {
         // launch marker permits an automatic switch, even if the model names coincide.
         const RECOVERY_BUDGET: Duration = Duration::from_secs(90);
         let deadline = tokio::time::Instant::now() + RECOVERY_BUDGET;
-        let result = tokio::time::timeout_at(deadline, self.switch(app, seq))
+        let mut attempt = worker::Attempt::default();
+        let result = tokio::time::timeout_at(deadline, self.switch(app, seq, &mut attempt))
             .await
-            .unwrap_or_else(|_| {
-                Err(conflict(
-                    "Recovery timed out. Check the chat before retrying.",
-                ))
-            });
+            .unwrap_or_else(|_| Err(attempt.timeout(app, &self)));
         self.notice(app, &result);
         result.map(|_| Value::Null)
     }
 
-    async fn switch(&self, app: &App, seq: i64) -> Result<(String, String), ApiError> {
+    async fn switch(
+        &self,
+        app: &App,
+        seq: i64,
+        attempt: &mut worker::Attempt,
+    ) -> Result<(String, String), ApiError> {
         let path = self.marker(&app.root, &self.session)?;
         let bytes = tokio::fs::read(path)
             .await
@@ -331,7 +333,8 @@ impl Failure {
                 .ok_or_else(|| conflict("No continuation session"))?
                 .to_owned()
         } else {
-            self.replace_worker(app, &call, &route, &next, seq).await?;
+            self.replace_worker(app, &call, &route, &next, seq, attempt)
+                .await?;
 
             return Ok((self.session.clone(), label(&next)));
         };

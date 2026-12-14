@@ -287,10 +287,18 @@ export class AppStream {
 
   async reset(key: string) {
     this.app.pending.delete(key);
-    const chat = this.byKey(key);
+    let chat = this.byKey(key);
     if (!chat) return;
-    Object.assign(chat, this.app.reading.freshReaderState());
+    if (chat.agent === "chair") {
+      Object.assign(chat, this.app.reading.freshReaderState());
+    } else {
+      // Requests for the retired worker can still finish. Leave their old Chat detached.
+      this.app.readers.delete(chat.id);
+      chat = this.app.reading.newChat(chat.sessionId, chat.agent);
+      chat.loaded = true;
+    }
     await this.app.reading.loadTail(chat);
+    if (this.byKey(key) !== chat) return;
     // A replacement may not have written its first log yet. Retry when a snapshot has it.
     if (chat.agent !== "chair" && chat.state === "error") chat.loaded = false;
     this.app.sentKeys = "";

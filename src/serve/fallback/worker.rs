@@ -2,7 +2,62 @@
 
 use super::*;
 
+/// The outer deadline can interrupt launch after commit, or delivery after Enter.
+#[derive(Default)]
+pub(super) struct Attempt {
+    file: Option<PathBuf>,
+    launching: Option<Route>,
+}
+
+impl Attempt {
+    pub(super) fn timeout(self, app: &App, failure: &Failure) -> ApiError {
+        let Some(file) = self.file else {
+            return conflict("Recovery timed out. Check the chat before retrying.");
+        };
+        if let Some(route) = self.launching
+            && let Err(err) = failure.reconcile_worker(app, route)
+        {
+            eprintln!(
+                "swarm: cannot reconcile timed-out replacement: {}",
+                err.text()
+            );
+        }
+        conflict(&format!(
+            "Recovery timed out. Check the worker before retrying; delivery is uncertain. Saved handoff: {}",
+            file.display()
+        ))
+    }
+}
+
 impl Failure {
+    fn reconcile_worker(&self, app: &App, mut marker: Route) -> Result<Option<String>, ApiError> {
+        let installed = swarm::store::agents(&read_connection(&app.root)?, &self.session)?
+            .into_iter()
+            .find(|row| row.id == self.agent)
+            .ok_or_else(|| conflict("Worker disappeared during replacement"))?;
+        if installed.pane.as_ref() == Some(&self.pane) {
+            return Ok(None);
+        }
+
+        reset_worker(app, &format!("{}:{}", self.session, self.agent));
+        let pane = installed
+            .pane
+            .ok_or_else(|| conflict("Replacement exited"))?;
+        if installed.runner.as_ref() != Some(&marker.runner)
+            || installed.profile.as_ref() != Some(&self.profile)
+            || !crate::cli::handoff_held(&app.root, &self.session, &self.agent, &pane)
+        {
+            return Err(conflict("Another launch changed the worker"));
+        }
+
+        marker.pane.clone_from(&pane);
+        swarm::paths::write_atomic(
+            &self.marker(&app.root, &self.session)?,
+            &serde_json::to_string(&marker).map_err(|_| conflict("Invalid replacement route"))?,
+        )?;
+        Ok(Some(pane))
+    }
+
     pub(super) async fn replace_worker(
         &self,
         app: &App,
@@ -10,6 +65,7 @@ impl Failure {
         route: &Route,
         next: &Runner,
         seq: i64,
+        attempt: &mut Attempt,
     ) -> Result<(), ApiError> {
         let listing = run_cli(app, call.args(&["agents", "--json"]), None).await?;
         let rows: Value =
@@ -31,6 +87,11 @@ impl Failure {
         };
 
         // A first-turn bridge failure can leave only a synthetic inbox wake in the log.
+        if swarm::store::answered(&read_connection(&app.root)?, &self.session, &self.agent)? {
+            return Err(conflict(
+                "The worker already sent its summary. Check the reply before assigning more work.",
+            ));
+        }
         let pending: bool = read_connection(&app.root)?.query_row(
             "SELECT EXISTS(SELECT 1 FROM message m WHERE session_id=?1 AND recipient_id=?2
              AND NOT EXISTS(SELECT 1 FROM read_mark WHERE session_id=?1 AND message_seq=m.seq AND agent_id=?2))",
@@ -98,41 +159,19 @@ impl Failure {
             ))
         };
 
-        // Closing the previous pane can fail after the swap commits. Reconcile the
-        // reader and route even then, but do not dispatch to a partly retired seat.
-        let launched = run_cli(app, launch, None).await;
-        let installed = swarm::store::agents(&read_connection(&app.root)?, &self.session)
-            .map_err(|err| pending(conflict(&err.to_string())))?
-            .into_iter()
-            .find(|row| row.id == self.agent)
-            .ok_or_else(|| pending(conflict("Worker disappeared during replacement")))?;
-        let pane = installed
-            .pane
-            .ok_or_else(|| pending(conflict("Replacement exited")))?;
-        if pane == self.pane {
-            launched?;
-            return Err(conflict("Worker pane was not replaced"));
-        }
-
-        reset_worker(app, &format!("{}:{}", self.session, self.agent));
-        if installed.runner.as_deref() != Some(label(next).as_str())
-            || installed.profile.as_deref() != Some(self.profile.as_str())
-            || !crate::cli::handoff_held(&app.root, &self.session, &self.agent, &pane)
-        {
-            return Err(pending(conflict("Another launch changed the worker")));
-        }
-
+        // A failed close can follow a successful swap. Reconcile before reporting it.
         let marker = Route {
             runner: label(next),
-            pane: pane.clone(),
             ..route.clone()
         };
-        swarm::paths::write_atomic(
-            &self.marker(&app.root, &self.session)?,
-            &serde_json::to_string(&marker)
-                .map_err(|_| pending(conflict("Invalid replacement route")))?,
-        )
-        .map_err(|err| pending(conflict(&err.to_string())))?;
+        attempt.file = Some(file.clone());
+        attempt.launching = Some(marker.clone());
+        let launched = run_cli(app, launch, None).await;
+        attempt.launching = None;
+        let Some(pane) = self.reconcile_worker(app, marker).map_err(pending)? else {
+            launched?;
+            return Err(conflict("Worker pane was not replaced"));
+        };
         launched.map_err(pending)?;
 
         wait_ready(app, call, &self.agent, &pane)
@@ -151,7 +190,7 @@ impl Failure {
 
 fn reset_worker(app: &App, key: &str) {
     let mut hub = app.hub.lock().unwrap();
-    hub.transcript_epoch = hub.transcript_epoch.wrapping_add(1);
+    hub.transcript_reads.remove(key);
     if let Some(old) = hub.followers.remove(key) {
         let _ = old.stop.send(true);
         hub.retiring.insert(key.to_owned(), old.done);

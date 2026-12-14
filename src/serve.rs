@@ -203,7 +203,7 @@ struct Hub {
     followers: HashMap<String, Follower>,
     retiring: HashMap<String, watch::Receiver<bool>>,
     // In-flight transcript reads must not reinstall a retired worker after a reset.
-    transcript_epoch: u64,
+    transcript_reads: HashMap<String, Arc<()>>,
     row_cache: VecDeque<(String, ReaderRows)>,
     /// The `done` frames of the last chat starts, for a page whose stream was down (ADR 0149).
     starts_done: VecDeque<(String, Value)>,
@@ -281,6 +281,31 @@ struct Follower {
 }
 
 impl Hub {
+    /// Hold a generation only while a page or subscription is being prepared.
+    fn begin_read(&mut self, key: &str) -> Arc<()> {
+        self.transcript_reads
+            .retain(|_, token| Arc::strong_count(token) > 1);
+        self.transcript_reads
+            .entry(key.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn check_read(&self, key: &str, token: &Arc<()>) -> Result<(), ApiError> {
+        if self
+            .transcript_reads
+            .get(key)
+            .is_some_and(|active| Arc::ptr_eq(active, token))
+        {
+            Ok(())
+        } else {
+            Err(error(
+                StatusCode::CONFLICT,
+                "Worker changed during transcript read",
+            ))
+        }
+    }
+
     /// Marks a chat start running until its `done` frame (ADR 0149).
     fn begin_start(&mut self, id: String) {
         self.starts_running.insert(id);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Agent, Api, FindSnapshot, Row, RowPage, Session, SubscribeKey } from "./api";
+import { Api, type Agent, type FindSnapshot, type Row, type RowPage, type Session, type SubscribeKey } from "./api";
 import { App } from "./app";
 import { paneId } from "./app-types";
 import { attachCommand, chatWidth, columns, columnWidth, MAX_SPLIT_CHATS, movePane, paneCells, paneStatus, saveSplit, splitShare } from "./panes";
@@ -143,6 +143,21 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 const texts = (lines: { row: Row }[]) => lines.map((l) => l.row.text);
 
 describe("child columns", () => {
+  it("ignores a retired worker's tail when the old response arrives last", async () => {
+    let reply!: (response: Response) => void;
+    const slow = new Promise<Response>((resolve) => { reply = resolve; });
+    const tail = (end: number) => Response.json({ page: { start_offset: 0, end_offset: end }, rows: [], usage: null });
+    let initial = true;
+    const app = new App(new Api("test", async () => initial ? slow : tail(7)));
+    const worker = app.reading.newChat("session", "worker");
+    const old = app.reading.loadTail(worker);
+    initial = false;
+    await app.streaming.reset(worker.key);
+    reply(tail(900));
+    await old;
+    expect(app.reading.childChat("session", "worker").end).toBe(7);
+  });
+
   it("shows one cell per child and loads a column's rows only when it shows", async () => {
     const { app, rowCalls, subscriptions } = harness();
     app.navigation.openChat("chat");

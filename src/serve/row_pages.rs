@@ -196,12 +196,13 @@ pub(super) async fn transcript_rows(
     let session = query.session.clone();
     let agent = query.agent.clone();
 
-    let epoch = app.hub.lock().unwrap().transcript_epoch;
+    let key = format!("{session}:{agent}");
+    let read = app.hub.lock().unwrap().begin_read(&key);
     let segment = tokio::task::spawn_blocking(move || segment_page(&root, &query))
         .await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "rows task failed"))??;
     let (page, model) = if let Some(log) = &segment.log {
-        load_segment(&app, &agent, &segment, log, epoch).await?
+        load_segment(&app, &agent, &segment, log, &read).await?
     } else {
         (
             view::reader_rows::RowPage {
@@ -220,7 +221,7 @@ async fn load_segment(
     agent: &str,
     segment: &SegmentPage,
     log: &Log,
-    epoch: u64,
+    read: &Arc<()>,
 ) -> Result<(view::reader_rows::RowPage, Option<String>), ApiError> {
     let SegmentPage {
         start, end, before, ..
@@ -234,6 +235,9 @@ async fn load_segment(
 
     let recovery = {
         let hub = app.hub.lock().unwrap();
+        if agent != "chair" {
+            hub.check_read(&key, read)?;
+        }
         let cached = hub
             .followers
             .get(&key)
@@ -263,11 +267,8 @@ async fn load_segment(
     let page = read_row_window(log, start, end, true).await?;
     let page = {
         let mut hub = app.hub.lock().unwrap();
-        if agent != "chair" && hub.transcript_epoch != epoch {
-            return Err(error(
-                StatusCode::CONFLICT,
-                "Worker changed during transcript read",
-            ));
+        if agent != "chair" {
+            hub.check_read(&key, read)?;
         }
         let active = hub
             .followers

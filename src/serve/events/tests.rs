@@ -45,6 +45,20 @@ fn a_stalled_client_keeps_only_the_newest_live_text_of_each_key() {
     assert_eq!(texts, [json!(1998), json!(1999)]);
 }
 #[test]
+fn resetting_one_worker_only_invalidates_its_inflight_reads() {
+    let fixture = Fixture::new();
+    let mut hub = fixture.app.hub.lock().unwrap();
+    let old = hub.begin_read("s:worker");
+    let other = hub.begin_read("s:other");
+    hub.transcript_reads.remove("s:worker");
+    let new = hub.begin_read("s:worker");
+
+    assert!(hub.check_read("s:worker", &old).is_err());
+    assert!(hub.check_read("s:worker", &new).is_ok());
+    assert!(hub.check_read("s:other", &other).is_ok());
+}
+
+#[test]
 fn cold_row_cache_keeps_only_four_keys() {
     let fixture = Fixture::new();
     let mut hub = fixture.app.hub.lock().unwrap();
