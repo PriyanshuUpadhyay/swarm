@@ -215,16 +215,51 @@ async fn file_carry_keeps_the_error_from_an_unreadable_older_log() {
 }
 
 #[tokio::test]
+async fn unanswered_message_allows_switch_only_after_a_failure_or_live_limit_without_a_prompt() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        &fixture.log,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Check this\"}}\n",
+    )
+    .unwrap();
+
+    for chair in [
+        json!({"alive":true,"state":"working"}),
+        json!({"alive":true,"state":"done"}),
+        json!({"alive":true,"state":"error","prompt":{"question":"Continue?"}}),
+        json!({"alive":true,"state":"blocked","usage_limit":{},"prompt":{"question":"Continue?"}}),
+    ] {
+        let err = require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT, "{chair}");
+    }
+
+    for chair in [
+        json!({"alive":true,"state":"error","state_source":"hook","provider":"agy"}),
+        json!({"alive":true,"state":"working","usage_limit":{}}),
+    ] {
+        require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn idle_guard_reports_a_stored_log_read_failure() {
     let fixture = Fixture::new();
     std::fs::remove_file(&fixture.log).unwrap();
-    let chair = json!({"state": "done"});
-
-    let err = require_idle(&fixture.app, &fixture.session, &chair)
-        .await
-        .unwrap_err();
-    assert_eq!(err.status, StatusCode::NOT_FOUND);
-    assert_eq!(err.body.0["error"], "transcript log unavailable");
+    for chair in [
+        json!({"state":"done"}),
+        json!({"state":"error"}),
+        json!({"state":"working","usage_limit":{}}),
+    ] {
+        let err = require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::NOT_FOUND);
+        assert_eq!(err.body.0["error"], "transcript log unavailable");
+    }
 }
 
 #[tokio::test]

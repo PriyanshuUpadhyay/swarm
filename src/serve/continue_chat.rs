@@ -1,6 +1,7 @@
 //! Server continue chat.
 
 use super::*;
+use swarm::agent_state::AgentState;
 use swarm::providers::{Provider, StoredProvider};
 
 mod carry;
@@ -336,16 +337,16 @@ pub(super) async fn execute_continue_timed(
 }
 
 async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiError> {
-    // Only a chat with no log yet can skip the transcript check.
-    // The fresh listing omits the limit for a prompt, held send, or fresh hook work.
-    let limited = swarm::bus::has_live_usage_limit(chair) && chair["prompt"].is_null();
-    let active = if swarm::agent_state::AgentState::from_wire(&chair["state"])
-        == Some(swarm::agent_state::AgentState::Working)
-        && !limited
-    {
+    // A failure or live limit can end a turn without a reply in the transcript.
+    let state = AgentState::from_wire(&chair["state"]);
+    let stopped = chair["prompt"].is_null()
+        && (matches!(state, Some(AgentState::Failed(_)))
+            || swarm::bus::has_live_usage_limit(chair));
+    let active = if state == Some(AgentState::Working) && !stopped {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
-        view::is_active(&read_handoff_log(&log).await?)
+        let rows = read_handoff_log(&log).await?;
+        !stopped && view::is_active(&rows)
     } else {
         false
     };

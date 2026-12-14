@@ -6,7 +6,7 @@ import { createStore } from "./store";
 import { ApiError, hasLinkedHistory, sleep, type Snapshot } from "./api";
 import type { App } from "./app";
 import { RunCatalog } from "./run-catalog";
-import { chooseModel, endedCarry, savedCarry, switchOutcome, type Carry, type Run, type SwitchCarry } from "./composer";
+import { chooseModel, handoffCarry, runActive, savedCarry, switchOutcome, type Carry, type Run, type SwitchCarry } from "./composer";
 import {
   type NewOptions,
   type Issue,
@@ -225,7 +225,7 @@ export class Lifecycle {
 
   runBusy(session: string, limit = false) {
     const chair = this.app.composing.chair(session);
-    return (limit ? !chair.usageLimit : chair.running) || (!chair.unreachable && !!chair.disabled) || this.app.composing.input(session).stopping;
+    return (limit ? !chair.usageLimit : runActive(chair)) || (!chair.unreachable && !!chair.disabled) || this.app.composing.input(session).stopping;
   }
 
   pickRun(session: string, run: Run, limit = false) {
@@ -246,8 +246,9 @@ export class Lifecycle {
       return;
     }
     this.clearRunPick("pendingSwitch", session);
+    const carry = outcome === "resume" ? "resume" : handoffCarry(chair, savedCarry(this.app.draft.tree?.prefs), limit);
     // switchModel records the failure on the handoff or posts a notice.
-    void this.switchModel(session, run.provider, run.model, run.account, run.effort, outcome === "resume" ? "resume" : limit ? "file" : savedCarry(this.app.draft.tree?.prefs));
+    void this.switchModel(session, run.provider, run.model, run.account, run.effort, carry);
   }
 
   dismissSwitch(session: string) {
@@ -327,7 +328,7 @@ export class Lifecycle {
     const chair = this.app.composing.chair(session);
     if (provider === chair.provider) return "clean";
     if (!this.app.panes.chairHasLog(session) && !hasLinkedHistory(this.app.draft.snapshot, session)) return "clean";
-    return endedCarry(savedCarry(this.app.draft.tree?.prefs));
+    return handoffCarry(chair, savedCarry(this.app.draft.tree?.prefs));
   }
 
   /** An ended chat starts only on Resume, never while picking its next run. */
