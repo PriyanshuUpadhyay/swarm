@@ -104,6 +104,7 @@ fn a_codex_sign_in_is_read_from_auth_json_without_starting_codex() {
 #[test]
 fn a_merged_login_keeps_the_free_plan_of_its_dropped_home() {
     let home = fixture("codex-plan-merge");
+
     // URL-safe base64 of {"email":"a@example.com","https://api.openai.com/auth":{...}}: the
     // default home says `{"chatgpt_plan_type":"free"}`, the named home has no plan claim.
     for (dir, payload) in [
@@ -117,6 +118,7 @@ fn a_merged_login_keeps_the_free_plan_of_its_dropped_home() {
         ),
     ] {
         std::fs::create_dir_all(home.join(dir)).unwrap();
+
         let auth = serde_json::json!({"auth_mode":"chatgpt","tokens":{
             "id_token":format!("e30.{payload}.sig"),"account_id":"w1"}});
         std::fs::write(home.join(dir).join("auth.json"), auth.to_string()).unwrap();
@@ -128,6 +130,20 @@ fn a_merged_login_keeps_the_free_plan_of_its_dropped_home() {
     assert_eq!(rows.len(), 1, "{list}");
     assert_eq!(rows[0]["name"], "work");
     assert_eq!(rows[0]["plan"], "free");
+
+    // The merged default home is still the CLI's own login, so `auto` refuses it too.
+    let pick = swarm_command(
+        &home,
+        &["accounts", "pick", "--provider", "codex", "--json"],
+    )
+    .output()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&pick.stderr);
+    assert!(!pick.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("own login: account default is on the free Codex plan"),
+        "{stderr}"
+    );
 }
 
 #[test]

@@ -62,6 +62,13 @@ impl Probe {
         {
             return None;
         }
+
+        if self.account.is_none()
+            && let Some(skip) = scoped.as_ref().and_then(all_free_skip)
+        {
+            return Some(skip);
+        }
+
         let accounts = scoped
             .as_ref()
             .and_then(|list| account_states(list, self.account.as_deref(), model));
@@ -74,6 +81,28 @@ impl Probe {
         }
         swarm::config::account_skip(provider, accounts.as_deref(), self.min_usage_left_pct)
     }
+}
+
+/// With every signed-in account free, launch would refuse, so the next runner takes the work.
+pub(crate) fn all_free_skip(
+    list: &swarm::profiles::AccountList,
+) -> Option<(swarm::config::SkipCode, String)> {
+    let mut signed_in = list
+        .accounts
+        .iter()
+        .filter(|account| account.auth_state == swarm::profiles::AuthState::SignedIn)
+        .peekable();
+    let all_free =
+        signed_in.peek().is_some() && signed_in.all(swarm::profiles::Account::is_free_plan);
+    all_free.then(|| {
+        (
+            swarm::config::SkipCode::SignedOut,
+            format!(
+                "every signed-in {} account is on the free plan",
+                list.provider.id()
+            ),
+        )
+    })
 }
 
 /// Native authentication uncertainty remains a read failure for ADR 0032.

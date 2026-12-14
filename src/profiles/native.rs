@@ -363,6 +363,7 @@ fn load_inner(
             })
         })
         .collect();
+
     // A kept home with no plan claim takes the plan of a dropped home of the same login, so a
     // known free plan is not lost.
     let plans: Vec<Option<String>> = (0..homes.len())
@@ -381,6 +382,11 @@ fn load_inner(
             })
         })
         .collect();
+    list.default_plan = homes
+        .iter()
+        .position(|(name, _)| name == "default")
+        .and_then(|i| plans[i].clone());
+
     for ((((name, path), identity), keep), merged_plan) in
         homes.into_iter().zip(identities).zip(keep).zip(plans)
     {

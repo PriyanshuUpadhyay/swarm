@@ -18,6 +18,10 @@ pub struct AccountList {
     pub current_home: Option<String>,
     #[serde(skip)]
     pub meters: Vec<UsageMeter>,
+    /// Codex only: the plan of the CLI's own home, which a launch with no pick opens. Read before
+    /// skips and same-login merges, so neither can hide a free own login.
+    #[serde(skip)]
+    pub default_plan: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -82,6 +86,13 @@ impl Account {
     }
 }
 
+/// Why Swarm refuses the free-plan account `name`, with the refresh step for an old token.
+pub fn free_plan_refusal(name: &str) -> String {
+    format!(
+        "account {name} is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `codex --profile {name}` once to refresh the plan"
+    )
+}
+
 pub mod native;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +114,7 @@ pub fn empty_accounts(provider: Provider) -> AccountList {
         auto: None,
         current_home: None,
         meters: Vec::new(),
+        default_plan: None,
     }
 }
 
@@ -119,7 +131,10 @@ pub fn pick_auto(
     let fable = is_fable_model(model);
     let usable =
         |account: &&Account| account.auth_state == AuthState::SignedIn && !account.is_free_plan();
-    let signed_in: Vec<_> = accounts.iter().filter(usable).collect();
+    let signed_in: Vec<_> = accounts
+        .iter()
+        .filter(|account| account.auth_state == AuthState::SignedIn)
+        .collect();
     if fable && !signed_in.is_empty() && signed_in.iter().all(|account| account.fable_spent) {
         return Err("every signed-in Claude account has used its Fable limit".into());
     }
@@ -240,9 +255,7 @@ pub fn resolve_account<'a>(
         .find(|account| account.name == name)
         .ok_or_else(|| format!("unknown {} account {name}", accounts.provider))?;
     if account.is_free_plan() {
-        return Err(format!(
-            "account {name} is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `codex --profile {name}` once to refresh the plan"
-        ));
+        return Err(free_plan_refusal(name));
     }
     match account.auth_state {
         AuthState::SignedIn => Ok(account),

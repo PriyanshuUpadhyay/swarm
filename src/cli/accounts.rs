@@ -103,25 +103,20 @@ pub(crate) fn select_account(
         );
         return Ok(Some(account.clone()));
     }
+
     // With no paid pick, `auto` falls back to the CLI's own login, which may be a free account.
-    let free_own_login = accounts.as_ref().ok().and_then(|list| {
-        list.accounts
-            .iter()
-            .find(|account| {
-                Some(account.home.as_str()) == list.current_home.as_deref()
-                    && account.is_free_plan()
-            })
-            .map(|account| account.name.clone())
-    });
+    let free_own_login = accounts
+        .as_ref()
+        .is_ok_and(|list| list.default_plan.as_deref() == Some("free"));
+
     match accounts
         .and_then(|accounts| swarm::profiles::resolve_account(&accounts, requested).cloned())
     {
         Ok(account) => Ok(Some(account)),
-        Err(error) if requested == "auto" && free_own_login.is_some() => Err(format!(
-            "swarm: {error}, and the {} CLI's own login is account {} on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `codex --profile {}` once to refresh the plan",
+        Err(error) if requested == "auto" && free_own_login => Err(format!(
+            "swarm: {error}, and the {} CLI's own login: {}",
             provider.id(),
-            free_own_login.as_deref().unwrap_or_default(),
-            free_own_login.as_deref().unwrap_or_default()
+            swarm::profiles::free_plan_refusal("default")
         )),
         Err(error) if requested == "auto" => {
             eprintln!("swarm: {error}; {} uses its own login", provider.id());
@@ -450,17 +445,24 @@ mod tests {
         let mut list = swarm::profiles::empty_accounts(Provider::Codex);
         list.accounts = vec![account("merlin-in", Some(100), AuthState::SignedIn)];
         list.accounts[0].plan = Some("free".into());
+        // The own login's plan holds even when a skip or a merge hides the default home's row.
+        list.default_plan = Some("free".into());
         list.current_home = Some("/accounts/merlin-in".into());
+
         let error = select_account(Provider::Codex, "auto", None, 10, Ok(&list)).unwrap_err();
         assert!(
-            error.contains("own login is account merlin-in on the free Codex plan"),
+            error.contains("own login: account default is on the free Codex plan"),
             "{error}"
         );
         assert_eq!(
             super::super::roles::account_states(&list, None, None).map(|rows| rows.len()),
             Some(0)
         );
+        assert!(super::super::roles::all_free_skip(&list).is_some());
+
         list.accounts[0].plan = None;
+        assert_eq!(super::super::roles::all_free_skip(&list), None);
+        list.default_plan = None;
         assert_eq!(
             select_account(Provider::Codex, "auto", None, 10, Ok(&list))
                 .map(|account| account.map(|account| account.name)),
