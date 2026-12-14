@@ -10,6 +10,7 @@ use super::*;
 pub(super) fn codex_file_identity(home: &Path) -> Option<Identity> {
     let auth: Value = serde_json::from_slice(&std::fs::read(home.join("auth.json")).ok()?).ok()?;
     let tokens = &auth["tokens"];
+
     match auth["auth_mode"].as_str() {
         Some("chatgpt") => {
             let payload = tokens["id_token"].as_str()?.split('.').nth(1)?;
@@ -17,6 +18,7 @@ pub(super) fn codex_file_identity(home: &Path) -> Option<Identity> {
             let email = claims["email"]
                 .as_str()
                 .or(claims["https://api.openai.com/profile"]["email"].as_str())?;
+
             Some(Identity {
                 auth_state: AuthState::SignedIn,
                 email: Some(email.into()),

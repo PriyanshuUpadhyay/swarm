@@ -363,7 +363,27 @@ fn load_inner(
             })
         })
         .collect();
-    for (((name, path), identity), keep) in homes.into_iter().zip(identities).zip(keep) {
+    // A kept home with no plan claim takes the plan of a dropped home of the same login, so a
+    // known free plan is not lost.
+    let plans: Vec<Option<String>> = (0..homes.len())
+        .map(|i| {
+            let own = identities[i]
+                .as_ref()
+                .ok()
+                .and_then(|identity| identity.plan.clone());
+            own.or_else(|| {
+                let own_login = login(&identities[i])?;
+                identities.iter().find_map(|other| {
+                    (login(other).as_ref() == Some(&own_login))
+                        .then(|| other.as_ref().ok()?.plan.clone())
+                        .flatten()
+                })
+            })
+        })
+        .collect();
+    for ((((name, path), identity), keep), merged_plan) in
+        homes.into_iter().zip(identities).zip(keep).zip(plans)
+    {
         if !keep {
             continue;
         }
@@ -376,7 +396,7 @@ fn load_inner(
             email,
             api_key,
             login,
-            plan,
+            ..
         } = identity.unwrap_or(Identity {
             auth_state: AuthState::Unavailable,
             email: None,
@@ -404,7 +424,7 @@ fn load_inner(
             fable_spent: false,
             renewable: false,
             login,
-            plan,
+            plan: merged_plan,
         });
     }
     if include_usage {

@@ -53,6 +53,15 @@ impl Probe {
         {
             return Some((swarm::config::SkipCode::FableSpent, reason));
         }
+        // Launch refuses a named free account; routing must not move it to another runner first.
+        if let (Some(name), Some(list)) = (&self.account, &scoped)
+            && list
+                .accounts
+                .iter()
+                .any(|account| &account.name == name && account.is_free_plan())
+        {
+            return None;
+        }
         let accounts = scoped
             .as_ref()
             .and_then(|list| account_states(list, self.account.as_deref(), model));
@@ -78,6 +87,8 @@ pub(crate) fn account_states(
         .iter()
         .filter(|account| !account.invalid_home())
         .filter(|account| only.is_none_or(|name| account.name == name))
+        // A free account is never picked, so its usage left cannot keep this runner.
+        .filter(|account| !account.is_free_plan())
         .filter(|account| !swarm::profiles::is_fable_model(model) || !account.fable_spent)
         .collect();
     if rows

@@ -103,10 +103,25 @@ pub(crate) fn select_account(
         );
         return Ok(Some(account.clone()));
     }
+    // With no paid pick, `auto` falls back to the CLI's own login, which may be a free account.
+    let free_own_login = accounts.as_ref().ok().and_then(|list| {
+        list.accounts
+            .iter()
+            .find(|account| {
+                Some(account.home.as_str()) == list.current_home.as_deref()
+                    && account.is_free_plan()
+            })
+            .map(|account| account.name.clone())
+    });
     match accounts
         .and_then(|accounts| swarm::profiles::resolve_account(&accounts, requested).cloned())
     {
         Ok(account) => Ok(Some(account)),
+        Err(error) if requested == "auto" && free_own_login.is_some() => Err(format!(
+            "swarm: {error}, and the {} CLI's own login is account {} on the free Codex plan; Swarm does not use free accounts",
+            provider.id(),
+            free_own_login.unwrap_or_default()
+        )),
         Err(error) if requested == "auto" => {
             eprintln!("swarm: {error}; {} uses its own login", provider.id());
             Ok(None)
@@ -428,5 +443,28 @@ mod tests {
         assert_eq!(named(&list), Err(refusal.into()));
         list.accounts[0].plan = None;
         assert_eq!(named(&list), Ok(Some("merlin-in".into())));
+    }
+
+    #[test]
+    fn auto_refuses_a_free_own_login_and_routing_ignores_free_usage() {
+        let mut list = swarm::profiles::empty_accounts(Provider::Codex);
+        list.accounts = vec![account("merlin-in", Some(100), AuthState::SignedIn)];
+        list.accounts[0].plan = Some("free".into());
+        list.current_home = Some("/accounts/merlin-in".into());
+        let error = select_account(Provider::Codex, "auto", None, 10, Ok(&list)).unwrap_err();
+        assert!(
+            error.contains("own login is account merlin-in on the free Codex plan"),
+            "{error}"
+        );
+        assert_eq!(
+            super::super::roles::account_states(&list, None, None).map(|rows| rows.len()),
+            Some(0)
+        );
+        list.accounts[0].plan = None;
+        assert_eq!(
+            select_account(Provider::Codex, "auto", None, 10, Ok(&list))
+                .map(|account| account.map(|account| account.name)),
+            Ok(Some("merlin-in".into()))
+        );
     }
 }

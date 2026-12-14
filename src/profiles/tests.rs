@@ -295,29 +295,19 @@ fn fable_windows_affect_only_claude_fable_models_and_stay_out_of_json() {
 
 #[test]
 fn auto_never_picks_a_free_plan_account() {
-    let free = |mut account: Account| {
-        account.plan = Some("free".into());
-        account
-    };
     let mut rows = vec![
-        free(account(
-            "merlin-in",
-            AuthState::SignedIn,
-            "fresh",
-            Some(100),
-        )),
+        account("merlin-in", AuthState::SignedIn, "fresh", Some(100)),
         account("work", AuthState::SignedIn, "fresh", Some(40)),
     ];
-    assert_eq!(
-        pick_auto(&rows, None, None, 5).unwrap().as_deref(),
-        Some("work")
-    );
+    rows[0].plan = Some("free".into());
+    assert_eq!(pick_auto(&rows, None, None, 5), Ok(Some("work".into())));
+
+    // A free account with room left does not beat a paid account that is spent.
     rows[0].usage_state = "stale".into();
     rows[1].remaining_pct = Some(0);
-    assert_eq!(
-        pick_auto(&rows, None, None, 5).unwrap().as_deref(),
-        Some("work")
-    );
+    assert_eq!(pick_auto(&rows, None, None, 5), Ok(Some("work".into())));
+
+    // With every account free, neither renewal nor the current home gives a pick.
     rows[0].renewable = true;
     rows[1].plan = Some("free".into());
     assert_eq!(
