@@ -86,8 +86,8 @@ for line in sys.stdin:
         log_file: log_file.to_string_lossy().into_owned(),
         session_file: session_file.to_string_lossy().into_owned(),
         root: dir.to_string_lossy().into_owned(),
-        session: String::new(),
-        agent: String::new(),
+        session: "test".into(),
+        agent: "orchestrator".into(),
         swarm_bin: None,
     };
 
@@ -126,6 +126,9 @@ for line in sys.stdin:
         let Some(Child::Acp(acp)) = guard.get(&1) else {
             panic!("expected AcpChild");
         };
+        // A turn started after listing must still block a guarded write.
+        assert!(!acp.ready_chair("test"));
+        assert!(acp.submit("review", Some("test")).is_err());
         acp.interrupt().unwrap();
     }
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -151,7 +154,7 @@ for line in sys.stdin:
         let Some(Child::Acp(acp)) = guard.get(&1) else {
             panic!("expected AcpChild");
         };
-        acp.send_prompt("ask").unwrap();
+        acp.submit("ask", Some("test")).unwrap();
     }
     let deadline = Instant::now() + Duration::from_secs(1);
     let prompt = loop {
@@ -457,7 +460,9 @@ for line in sys.stdin:
     .unwrap();
 
     let children = Children::default();
-    let config = python_acp_config(&dir, &script, &seen_prompts);
+    let mut config = python_acp_config(&dir, &script, &seen_prompts);
+    config.session = "test".into();
+    config.agent = "orchestrator".into();
     // Long backoff guarantees `interrupt()` lands during the backoff window without timing flakes.
     let sid = spawn_with_retry_delay("pty:test:cancel", config, children.clone(), 3, || {
         Duration::from_secs(10)
@@ -480,9 +485,12 @@ for line in sys.stdin:
         std::thread::sleep(Duration::from_millis(5));
     }
 
+    let ready_during_retry = with_acp(&children, 3, |acp| acp.ready_chair("test"));
     with_acp(&children, 3, |acp| {
+        assert!(acp.submit("review", Some("test")).is_err());
         acp.interrupt().unwrap();
         assert_eq!(acp.status().state, "idle");
+        assert!(acp.ready_chair("test"));
     });
 
     let seen = std::fs::read_to_string(&seen_prompts).unwrap_or_default();
@@ -492,4 +500,5 @@ for line in sys.stdin:
         acp.close();
     }
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(!ready_during_retry);
 }

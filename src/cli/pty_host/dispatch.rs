@@ -90,7 +90,7 @@ fn handle(
                         Child::Pty(pty) if pty.chair && pty.foreground_job().is_some() => {
                             " chair=pty"
                         }
-                        Child::Acp(acp) if acp.ready_chair(session) => " chair=acp",
+                        Child::Acp(acp) if acp.ready_chair(session) => " chair=idle-acp",
                         Child::Pty(_) | Child::Acp(_) => "",
                     };
                     format!("pty:{session}:{n} - activity={active}{chair}\n")
@@ -99,6 +99,7 @@ fn handle(
         }
 
         Ring { n, .. }
+        | FlowRing { n, .. }
         | Interrupt { n }
         | Status { n }
         | Answer { n, .. }
@@ -122,6 +123,10 @@ fn handle(
     let child = children.get(&n).ok_or_else(missing)?;
     match child {
         Child::Acp(acp) => match request {
+            FlowRing { text, .. } => {
+                acp.submit(&text, Some(session))?;
+                Ok("acp".into())
+            }
             Ring { text, .. } | Write { text, .. } => {
                 acp.send_prompt(&text)?;
                 Ok("acp".into())
@@ -153,7 +158,10 @@ fn handle(
         },
         Child::Pty(hosted) => {
             let (bytes, reply_out) = match request {
-                Ring { text, .. } => (text.into_bytes(), "pty"),
+                FlowRing { .. } if !hosted.chair || hosted.foreground_job().is_none() => {
+                    return Err("swarm: cannot verify the running chair".into());
+                }
+                Ring { text, .. } | FlowRing { text, .. } => (text.into_bytes(), "pty"),
                 Write { text, .. } => (text.into_bytes(), ""),
                 Interrupt { .. } => (
                     key_bytes("Escape", lock(&hosted.parser).screen().application_cursor()),

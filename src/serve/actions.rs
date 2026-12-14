@@ -17,6 +17,8 @@ pub(super) struct SendAction {
     pub(super) text: String,
     #[serde(default)]
     pub(super) flow_followup: bool,
+    #[serde(skip, default = "std::time::Instant::now")]
+    pub(super) received: std::time::Instant,
 }
 
 #[derive(Deserialize)]

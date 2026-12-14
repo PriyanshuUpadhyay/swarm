@@ -6,6 +6,33 @@ mod cases {
     use super::*;
     use crate::cli::test_support::*;
 
+    #[test]
+    fn flow_chair_requires_a_successful_lookup_before_relaunch() {
+        let session = uuid::Uuid::now_v7().to_string();
+        let shipped = swarm::adapter::shipped("tmux-swarm").unwrap();
+        let mut adapter = swarm::adapter::parse("tmux-swarm", shipped).unwrap();
+        adapter.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        // No tmux on PATH, and the PTY client fails. Neither host can confirm absence.
+        adapter.list = format!("PATH=/dev/null; SWARM_EXE=false; {}", adapter.list);
+        assert_eq!(adapter.run("list", &[]).unwrap(), "");
+        for pane in [format!("pty:{session}:1"), "%1".to_owned()] {
+            assert!(
+                flow_chair(&adapter, &session, &pane, Provider::Pi).is_err(),
+                "{pane}"
+            );
+        }
+
+        // A stopped tmux server, unlike a missing executable, confirms the pane is gone.
+        adapter.list = format!(
+            "tmux() {{ echo 'no server running on /tmp/test' >&2; return 1; }}; {}",
+            adapter.list
+        );
+        assert!(matches!(
+            flow_chair(&adapter, &session, "%1", Provider::Pi),
+            Ok(FlowChair::Missing)
+        ));
+    }
+
     /// A fake pi pane that draws its input box on the third read, keeps the text unsent in the
     /// box as a starting pi does, and starts a turn on Enter.
     #[test]

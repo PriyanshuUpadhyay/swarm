@@ -195,6 +195,7 @@ impl Start {
                 agent: "orchestrator".into(),
                 text,
                 flow_followup: false,
+                received: std::time::Instant::now(),
             };
 
             // The chat runs, so a failed send leaves the prompt to the owner and still opens it.

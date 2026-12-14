@@ -270,6 +270,14 @@ async fn flow_resume_keeps_the_archive_on_failure_and_reuses_a_live_chair() {
     assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
     assert_eq!(archive_time(), Some(42));
 
+    db.execute("UPDATE session SET chair_provider = 'agy'", [])
+        .unwrap();
+    listed(&format!("%1 agy {chair}"), r"────\n> unsent note\n────\n");
+    assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
+    assert_eq!(archive_time(), Some(42));
+    db.execute("UPDATE session SET chair_provider = 'claude'", [])
+        .unwrap();
+
     let hosted = format!("pty:{}:1", fixture.session);
     swarm::store::set_pane(&db, &fixture.session, "orchestrator", &hosted).unwrap();
     listed(&format!("{hosted} - activity=0"), composer);
@@ -307,23 +315,37 @@ async fn flow_send_checks_the_chair_again_before_typing() {
         )
     };
 
-    let pane = |command: &str, agent: &str| {
+    let pane = |command: &str, agent: &str, before_screen: &str| {
         let config = format!(
             r#"list = echo "%1 {command} session=swarm_${{SWARM_SESSION_ID}}_{agent}"
 capture = printf '────\n❯\n────\n'
-screen = printf '────\n❯\n────\n'
+screen = {before_screen}printf '────\n❯\n────\n'
 ring = printf '%s' "$SWARM_TEXT" >> "$SWARM_HOME/delivered"
 "#
         );
         std::fs::write(fixture.app.root.join("adapters/tmux-swarm.conf"), config).unwrap();
     };
     for (command, agent) in [("swarm", "worker"), ("zsh", "orchestrator")] {
-        pane(command, agent);
+        pane(command, agent, "");
         assert_eq!(send().await.unwrap_err().status, StatusCode::CONFLICT);
         assert!(!delivered.exists());
     }
 
-    pane("swarm", "orchestrator");
+    // The CLI keeps its working directory when the saved folder moves during readiness.
+    let cwd = fixture.dir.join("home/chat");
+    std::fs::create_dir(&cwd).unwrap();
+    db.execute("UPDATE session SET cwd = ?1", [cwd.to_str().unwrap()])
+        .unwrap();
+    pane(
+        "swarm",
+        "orchestrator",
+        r#"mv "$SWARM_HOME/chat" "$SWARM_HOME/moved" && "#,
+    );
+    assert_eq!(send().await.unwrap_err().status, StatusCode::CONFLICT);
+    assert!(!delivered.exists());
+    std::fs::rename(fixture.dir.join("home/moved"), &cwd).unwrap();
+
+    pane("swarm", "orchestrator", "");
     let _ = send().await.unwrap();
     assert_eq!(std::fs::read_to_string(delivered).unwrap(), "review");
 }

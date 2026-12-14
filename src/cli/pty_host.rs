@@ -81,6 +81,11 @@ enum Request {
         n: u64,
         text: String,
     },
+    // A distinct request makes older hosts reject the send instead of ignoring a guard.
+    FlowRing {
+        n: u64,
+        text: String,
+    },
     Interrupt {
         n: u64,
     },

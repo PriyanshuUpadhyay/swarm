@@ -90,12 +90,34 @@ async fn check_flow_workspace(app: &App, session: &str) -> Result<(), ApiError> 
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(error(StatusCode::CONFLICT, "The chat folder is missing."));
         }
-        refuse_read_only_workspace(&app, &cwd.to_string_lossy(), "chat")
+
+        // The saved path and its symlink destination can belong to different workspaces.
+        let resolved = cwd
+            .canonicalize()
+            .map_err(|_| error(StatusCode::CONFLICT, "Cannot resolve the chat folder."))?;
+        refuse_read_only_paths(
+            &app,
+            &[&cwd.to_string_lossy(), &resolved.to_string_lossy()],
+            "chat",
+        )
     })
     .await?
 }
 
 async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
+    // Reserve the full CLI budget (including Enter) and a second for the HTTP reply
+    // inside the Flow client's 25 seconds. Queueing and workspace checks share the rest.
+    let latest_start = body.received + Duration::from_secs(4);
+    let expired = || {
+        error(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Flow follow-up expired before typing.",
+        )
+    };
+    if body.flow_followup && std::time::Instant::now() >= latest_start {
+        return Err(expired());
+    }
+
     let empty = || error(StatusCode::BAD_REQUEST, "swarm: empty text");
     if body.text.trim().is_empty() {
         return Err(empty());
@@ -115,12 +137,20 @@ async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
 
     // The source can change while Flow reads history after resume.
     if body.flow_followup {
-        check_flow_workspace(app, &body.session).await?;
+        tokio::time::timeout_at(
+            latest_start.into(),
+            check_flow_workspace(app, &body.session),
+        )
+        .await
+        .map_err(|_| expired())??;
         let current = current_source(app, &body.session)?;
         if current.cwd != call.cwd || current.adapter != call.adapter {
             return Err(error(StatusCode::CONFLICT, "The chat's target changed."));
         }
 
+        if std::time::Instant::now() >= latest_start {
+            return Err(expired());
+        }
         let send = current.args(&["type", &agent, "--flow-followup"]);
         run_cli_in_cwd(app, send, Some(text.clone()), ACTION_TIMEOUT).await?;
         tokio::spawn(name_chat_worktree(app.clone(), current.cwd, text));

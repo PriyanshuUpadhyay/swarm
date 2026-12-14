@@ -34,7 +34,7 @@ class ArchiveTests(unittest.TestCase):
         if path == '/api/snapshot':
             return self.snapshot
         if path == '/api/tree':
-            return {'chats': []}
+            return {'chats': [{'selection': {'chat': s['id']}} for s in self.snapshot['sessions']]}
         if path == '/api/sessions/archived':
             return {'sessions': [dict(s, title=self.title) for s in self.snapshot['archived']]}
 
@@ -143,6 +143,20 @@ class ArchiveTests(unittest.TestCase):
                 if not change:
                     self.snapshot['sessions'] = [{'id': 'new', 'continuation_of': 'review'}]
                 with self.assertRaises(RuntimeError):
+                    self.followup()
+                self.assertEqual(self.posts, [])
+
+    def test_live_imported_chat_is_not_a_followup_target(self):
+        self.snapshot['sessions'] = self.snapshot.pop('archived')
+        self.snapshot['agents']['review'] = [{'id': 'orchestrator', 'alive': True}]
+
+        for adapter in ('tmux', None):
+            with self.subTest(adapter=adapter):
+                self.review['adapter'] = adapter
+                row, = flow_ctl.list_chats(self.store, self.swarm)['chats']
+                self.assertTrue(row['chair_alive'])
+                self.assertFalse(row['resumable'])
+                with self.assertRaisesRegex(RuntimeError, 'cannot resume'):
                     self.followup()
                 self.assertEqual(self.posts, [])
 

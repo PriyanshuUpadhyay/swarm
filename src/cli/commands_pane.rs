@@ -7,6 +7,10 @@
 )]
 
 use super::*;
+use std::time::{Duration, Instant};
+
+// Serve allows 20 s for the CLI. Leave 1 s for startup and returning the result.
+const FLOW_WRITE_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub(crate) fn pane_commands(connection: &rusqlite::Connection, agent_id: &str) -> CliResult {
     let session_id = session_id()?;
@@ -55,6 +59,7 @@ fn require_flow_chair(
     session: &str,
     agent: &str,
     pane: &str,
+    ready_by: Instant,
 ) -> CliResult {
     if agent != "orchestrator" || adapter.name != "tmux-swarm" {
         return Err("swarm: Flow can only send to this chat's chair".into());
@@ -64,8 +69,7 @@ fn require_flow_chair(
 
     // A fresh launch may still be drawing its input box. A timeout must never
     // fall through to typing, even if the terminal itself still exists.
-    let deadline = std::time::Instant::now() + RING_READY_TIMEOUT;
-    adapter.deadline = Some(deadline);
+    adapter.deadline = Some(ready_by);
 
     loop {
         match flow_chair(adapter, session, pane, provider)? {
@@ -74,17 +78,33 @@ fn require_flow_chair(
                 return Err("swarm: cannot verify the running chair".into());
             }
             FlowChair::Starting => {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let left = ready_by.saturating_duration_since(Instant::now());
                 std::thread::sleep(RING_POLL.min(left));
             }
         }
     }
 
+    let (archived, continued) = swarm::store::continuation_source_state(connection, session)?;
+    if archived {
+        return Err("This chat is archived. Unarchive it first.".into());
+    }
+    if continued {
+        return Err(swarm::store::CHAT_CONTINUED_MESSAGE.into());
+    }
     if swarm::store::require_pane(connection, session, agent)? != pane
         || swarm::store::provider_of(connection, session, agent)? != Some(provider)
-        || swarm::store::continuation_source_state(connection, session)? != (false, false)
     {
         return Err("swarm: the chat's target changed".into());
+    }
+
+    // The inherited directory survives a rename. The saved path must still name it.
+    let cwd = swarm::store::session_cwd(connection, session)?.ok_or("swarm: unknown chat")?;
+    let path = std::path::Path::new(&cwd);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err("The chat folder is missing.".into());
+    }
+    if path.canonicalize()? != std::env::current_dir()? {
+        return Err("The chat folder changed.".into());
     }
     Ok(())
 }
@@ -95,6 +115,7 @@ pub(crate) fn type_into(
     agent_id: &str,
     flow_followup: bool,
 ) -> CliResult {
+    let ready_by = Instant::now() + RING_READY_TIMEOUT;
     let text = std::io::read_to_string(std::io::stdin())?;
     if text.trim().is_empty() {
         return Err("swarm: empty text".into());
@@ -104,7 +125,14 @@ pub(crate) fn type_into(
     let pane = swarm::store::require_pane(connection, &session_id, agent_id)?;
     let mut adapter = swarm::adapter::load(root, &adapter_name())?;
     if flow_followup {
-        require_flow_chair(connection, &mut adapter, &session_id, agent_id, &pane)?;
+        require_flow_chair(
+            connection,
+            &mut adapter,
+            &session_id,
+            agent_id,
+            &pane,
+            ready_by,
+        )?;
     } else if !adapter.has_pane(&pane)? {
         return Err("swarm: this chat's pane has closed; start a new chat or switch model".into());
     }
@@ -114,9 +142,16 @@ pub(crate) fn type_into(
     swarm::store::mark_sent(connection, &session_id, agent_id, Some(now))?;
 
     let typed = if flow_followup {
-        adapter
-            .run("ring", &[("pane", &pane), ("text", &text)])
-            .map(|_| ())
+        // Never start a late write. Once it starts, allow time for both text and Enter.
+        adapter.check_deadline().and_then(|()| {
+            adapter.deadline = Some(ready_by + FLOW_WRITE_TIMEOUT);
+            let vars = [
+                ("pane", pane.as_str()),
+                ("text", text.as_str()),
+                ("flow_followup", "1"),
+            ];
+            adapter.run("ring", &vars).map(|_| ())
+        })
     } else {
         type_text(
             connection,

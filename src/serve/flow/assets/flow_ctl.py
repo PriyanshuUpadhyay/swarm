@@ -71,11 +71,13 @@ def _chat_state(
     cwd = session.get("cwd") or ""
     exists = bool(cwd and os.path.isdir(cwd))
     saved = session.get("chair_provider") and session.get("chair_id")
-    compatible = session.get("adapter") in (None, "tmux-swarm")
+    adapter = session.get("adapter")
+    # A stopped chair can acquire the default adapter at launch. A live send cannot.
+    compatible = adapter == "tmux-swarm" or (adapter is None and not alive)
     return {
         "session_id": sid, "archived": archived, "cwd": cwd, "cwd_exists": exists,
         "chair_alive": alive, "chair_state": state,
-        "resumable": exists and (alive or (compatible and bool(saved))),
+        "resumable": exists and compatible and (alive or bool(saved)),
     }
 
 
@@ -344,10 +346,10 @@ def followup_chat(
     resumed = False
     if not state["cwd_exists"]:
         raise RuntimeError("worktree missing; spawn a new chat with the prior context")
-    if was_archived or not state["chair_alive"]:
-        if not state["resumable"]:
-            raise RuntimeError("cannot resume this chair; spawn a new chat with the prior context")
+    if not state["resumable"]:
+        raise RuntimeError("cannot resume this chair; spawn a new chat with the prior context")
 
+    if was_archived or not state["chair_alive"]:
         result = swarm.resume_chat(session_id, flow_archived=was_archived)
         resumed = result["resumed"]
 

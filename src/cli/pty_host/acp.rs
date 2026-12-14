@@ -1,8 +1,7 @@
 //! ACP-backed AGY child inside `swarm pty host` (ADR 0184).
 //!
-//! Runs `agy acp` over JSON-RPC stdio, streams live thought/text chunks to `runs/<session>/<agent>.live`,
-//! tracks exact turn state and pending `elicitation/create` or `session/request_permission` dialogs,
-//! and serves structured `Status`, `Answer`, `Ring`, `Interrupt`, `Attach`, and `Close` requests.
+//! Runs `agy acp` over JSON-RPC stdio, streams output to `runs/<session>/<agent>.live`,
+//! and tracks turn state and pending dialogs.
 
 #![deny(
     clippy::wildcard_enum_match_arm,
@@ -325,13 +324,22 @@ pub(super) fn spawn_with_retry_delay(
 
 impl AcpChild {
     pub(super) fn send_prompt(&self, text: &str) -> Result<(), String> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let req = prompt_request(id, &self.session_id, text);
-        let _ = write_atomic(&self.live_file, "");
-        store_host_state(&self.store_ctx, &AgentState::Working);
+        self.submit(text, None)
+    }
+
+    pub(super) fn submit(&self, text: &str, flow_session: Option<&str>) -> Result<(), String> {
         {
             let mut guard = lock(&self.state);
+            if flow_session.is_some_and(|id| !self.idle_chair(id, &guard)) {
+                return Err("swarm: the ACP chair is not idle".into());
+            }
+
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let req = prompt_request(id, &self.session_id, text);
             send_rpc(&self.stdin, &req)?;
+            let _ = write_atomic(&self.live_file, "");
+            store_host_state(&self.store_ctx, &AgentState::Working);
+
             guard.retried_not_found = false;
             guard.last_chunk_was_not_found_404 = false;
             guard.retry_generation = guard.retry_generation.wrapping_add(1);
@@ -398,9 +406,15 @@ impl AcpChild {
     }
 
     pub(super) fn ready_chair(&self, session: &str) -> bool {
+        self.idle_chair(session, &lock(&self.state))
+    }
+
+    fn idle_chair(&self, session: &str, state: &AcpState) -> bool {
         self.store_ctx.session == session
             && self.store_ctx.agent == "orchestrator"
-            && lock(&self.state).pending.is_none()
+            && state.agent_state == AgentState::Idle
+            && state.active_prompt_id.is_none()
+            && state.pending.is_none()
     }
 
     pub(super) fn status(&self) -> AcpWireStatus {

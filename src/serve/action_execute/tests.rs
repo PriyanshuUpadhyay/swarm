@@ -60,6 +60,46 @@ async fn flow_rejects_missing_folders_and_read_only_workspaces_before_acting() {
 }
 
 #[tokio::test]
+async fn queued_flow_send_expires_before_typing() {
+    let fixture = action_fixture();
+    let mut send: SendAction = decode(json!({
+        "session": fixture.session, "agent": "chair", "text": "review", "flow_followup": true,
+    }))
+    .unwrap();
+    send.received -= Duration::from_secs(35);
+
+    let error = enqueue_action(&fixture.app, Action::Send(send))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::GATEWAY_TIMEOUT);
+    assert!(action_calls(&fixture).is_empty());
+}
+
+#[tokio::test]
+async fn flow_rejects_a_link_into_an_archived_workspace() {
+    let dir = std::env::temp_dir().join(format!("flow-link-{}", uuid::Uuid::now_v7()));
+    let fixture = action_fixture_at(Fixture::at(dir));
+    let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
+    fixture.chat_in_archived_workspace();
+    let link = fixture.dir.join("review");
+    std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &link).unwrap();
+    db.execute(
+        "UPDATE session SET cwd = ?1 WHERE id = ?2",
+        (link.to_str().unwrap(), &fixture.session),
+    )
+    .unwrap();
+
+    let send = json!({
+        "session": fixture.session, "agent": "chair", "text": "review", "flow_followup": true,
+    });
+    let error = call_action(&fixture, "/api/chat/send", send)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::CONFLICT);
+    assert!(action_calls(&fixture).is_empty());
+}
+
+#[tokio::test]
 async fn send_cleans_claude_only_and_refuses_empty_cleaned_text() {
     let fixture = action_fixture();
     let text = "soft\u{ad}hyphen a\u{200c}b c\u{200b}d e\u{85}f 🏴\u{e0067}\u{e007f}";

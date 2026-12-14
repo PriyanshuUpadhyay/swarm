@@ -26,11 +26,15 @@ fn request_within(
         .map_err(|error| format!("swarm pty: no host at {}: {error}", socket.display()))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
+    let listing = matches!(request, Request::List);
     write_request(&stream, request)?;
     let mut line = String::new();
     std::io::BufReader::new(&stream).read_line(&mut line)?;
     let reply: serde_json::Value = serde_json::from_str(&line)?;
     match reply["ok"].as_bool() {
+        Some(true) if listing && !reply["out"].is_string() => {
+            Err("swarm pty: bad list reply".into())
+        }
         Some(true) => Ok(reply["out"].as_str().unwrap_or_default().to_string()),
         _ => Err(reply["error"]
             .as_str()
@@ -146,6 +150,17 @@ pub(crate) fn client(verb: &str) -> Result<String, Box<dyn std::error::Error>> {
         );
     }
     if verb == "list" {
+        let target = var("LIST_PANE");
+        if !target.is_empty() {
+            let (session, _) = pane_of(&target)?;
+            let socket = socket_of(session)?;
+            // A stopped host removes its socket. An existing host must answer for itself.
+            if !socket.try_exists()? {
+                return Ok(String::new());
+            }
+            return request(&socket, Request::List);
+        }
+
         // Every live host of this user, as tmux lists every pane on its server.
         let mut out = String::new();
         for entry in std::fs::read_dir(socket_dir()?)?.flatten() {
@@ -163,14 +178,20 @@ pub(crate) fn client(verb: &str) -> Result<String, Box<dyn std::error::Error>> {
     match verb {
         "ring" => {
             let text = var("TEXT");
-            match send(Request::Ring {
-                n,
-                text: text.clone(),
-            }) {
+            let guarded = var("FLOW_FOLLOWUP") == "1";
+            let ring = if guarded {
+                Request::FlowRing { n, text }
+            } else {
+                Request::Ring { n, text }
+            };
+            match send(ring) {
                 Ok(mode) if mode == "acp" => return Ok(String::new()),
                 Ok(_) => {}
-                Err(error) if is_legacy_host_error(&*error) => {
-                    send(Request::Write { n, text })?;
+                Err(error) if !guarded && is_legacy_host_error(&*error) => {
+                    send(Request::Write {
+                        n,
+                        text: var("TEXT"),
+                    })?;
                 }
                 Err(error) => return Err(error),
             }

@@ -421,8 +421,16 @@ fn read_only_error(what: &str) -> ApiError {
 
 /// Refuses a new `what` (a chat, a shell) in an archived, missing, or removed workspace.
 pub(super) fn refuse_read_only_workspace(app: &App, cwd: &str, what: &str) -> Result<(), ApiError> {
+    refuse_read_only_paths(app, &[cwd], what)
+}
+
+pub(super) fn refuse_read_only_paths(
+    app: &App,
+    paths: &[&str],
+    what: &str,
+) -> Result<(), ApiError> {
     let (tree, saved) = fresh_lifecycle_tree(app, true)?;
-    if is_read_only(&tree, &saved, cwd) {
+    if paths.iter().any(|cwd| is_read_only(&tree, &saved, cwd)) {
         return Err(read_only_error(what));
     }
     Ok(())

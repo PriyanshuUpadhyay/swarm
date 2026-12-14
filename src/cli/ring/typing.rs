@@ -26,7 +26,8 @@ pub(crate) fn flow_chair(
 ) -> CliResult<FlowChair> {
     use FlowChair::*;
 
-    let list = adapter.run("list", &[])?;
+    // Only a complete answer from this pane's host can authorize a relaunch.
+    let list = adapter.run("list", &[("list_pane", pane)])?;
     let mut matches = list.lines().filter_map(|line| {
         let mut words = line.split_whitespace();
         (words.next()? == pane).then_some(words)
@@ -50,9 +51,11 @@ pub(crate) fn flow_chair(
             return Ok(Unverified);
         }
     } else if hosted {
-        if marker == "chair=acp" && provider == Provider::Agy {
+        // Older hosts marked busy chairs as chair=acp and cannot guard the write.
+        if marker == "chair=idle-acp" && provider == Provider::Agy {
             return Ok(Ready);
         }
+
         if marker != "chair=pty" {
             return Ok(Unverified);
         }
@@ -70,7 +73,7 @@ pub(crate) fn flow_chair(
     let Some(held) = swarm::screen::composer(provider, &rows) else {
         return Ok(Starting);
     };
-    if (provider == Provider::Pi && !held.is_empty())
+    if (matches!(provider, Provider::Pi | Provider::Agy) && !held.is_empty())
         || (provider == Provider::Codex && !swarm::screen::codex_input_ready(&rows))
     {
         return Ok(Unverified);

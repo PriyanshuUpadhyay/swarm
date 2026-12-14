@@ -5,7 +5,11 @@ use super::Adapter;
 impl Adapter {
     fn command(&self, line: &str, vars: &[(&str, &str)]) -> std::process::Command {
         let mut command = std::process::Command::new("sh");
-        command.arg("-c").arg(line);
+        command
+            .arg("-c")
+            .arg(line)
+            .env_remove("SWARM_LIST_PANE")
+            .env_remove("SWARM_FLOW_FOLLOWUP");
         if let Some(session_id) = &self.session_id {
             command
                 .env("SWARM_SESSION_ID", session_id)
