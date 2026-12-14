@@ -232,6 +232,30 @@ fn cached_waiting_worker() -> (Fixture, rusqlite::Connection, BTreeMap<String, V
 }
 
 #[test]
+fn missed_listings_still_show_and_clear_an_answerable_swarm_question() {
+    let (fixture, connection, mut previous) = cached_waiting_worker();
+    let root = &fixture.app.root;
+    let session = &fixture.session;
+    let listings = BTreeMap::new();
+    let mut rows = agent_snapshot(&connection, &listings, &mut previous);
+    let questions = swarm::question::parse_questions_args(&json!({
+        "questions": [{"question": "Which branch?"}]
+    }))
+    .unwrap();
+    let id = swarm::question::add_request(root, session, "worker", std::process::id(), questions)
+        .unwrap();
+
+    refresh_unlisted_questions(root, &listings, &mut rows);
+    let prompt = &rows[session][0]["prompt"];
+    assert_eq!(prompt["question"], "Which branch?");
+    assert_eq!(prompt["id"], format!("q:{id}"));
+
+    swarm::question::answer_single_text(root, session, "worker", &id, "main").unwrap();
+    refresh_unlisted_questions(root, &listings, &mut rows);
+    assert!(rows[session][0]["prompt"].is_null());
+}
+
+#[test]
 fn a_missed_listing_shows_new_agents_and_drops_removed_agents() {
     let (fixture, connection, mut previous) = cached_waiting_worker();
     swarm::store::add_agent(&connection, &fixture.session, "new-worker", "code").unwrap();

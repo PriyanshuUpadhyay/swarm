@@ -78,66 +78,11 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         }
     }
 
-    let (version, mut agents) = {
+    let (version, agents) = {
         let hub = app.hub.lock().unwrap();
         (hub.version, hub.agents.clone())
     };
-    refresh_questions(&app.root, &connection, &mut agents);
     Ok(json!({"version": version, "sessions": sessions, "archived": archived, "agents": agents}))
-}
-
-// The waiting notice can reach the owner before the next pane listing. Read the same
-// published requests as the HUD, even when the listing missed its deadline.
-fn refresh_questions(root: &Path, connection: &rusqlite::Connection, agents: &mut Value) {
-    let Some(sessions) = agents.as_object_mut() else {
-        return;
-    };
-    let running = match swarm::store::running_agents(connection) {
-        Ok(agents) => agents,
-        Err(err) => {
-            eprintln!("swarm serve: waiting agents: {err}");
-            return;
-        }
-    };
-
-    let waiting: std::collections::HashSet<_> = running
-        .into_iter()
-        .filter(|agent| matches!(agent.state, swarm::agent_state::AgentState::Waiting { .. }))
-        .map(|agent| agent.session)
-        .collect();
-
-    for (session, rows) in sessions {
-        let Some(rows) = rows.as_array_mut() else {
-            continue;
-        };
-        if !waiting.contains(session) && !rows.iter().any(has_saved_prompt) {
-            continue;
-        }
-        let mut prompts = match swarm::question::pending_prompts(root, session) {
-            Ok(prompts) => prompts,
-            Err(err) => {
-                eprintln!("swarm serve: pending questions: {err}");
-                continue;
-            }
-        };
-
-        for agent in rows {
-            if agent["alive"] == false {
-                continue;
-            }
-            if let Some(prompt) = agent["id"].as_str().and_then(|id| prompts.remove(id)) {
-                agent["prompt"] = json!(prompt);
-            } else if has_saved_prompt(agent) {
-                agent["prompt"] = Value::Null;
-            }
-        }
-    }
-}
-
-fn has_saved_prompt(agent: &Value) -> bool {
-    agent["prompt"]["id"]
-        .as_str()
-        .is_some_and(|id| id.starts_with(swarm::question::PROMPT_ID_PREFIX))
 }
 
 // A changing clock belongs to the HTTP reply, not the tree cache or its revision.

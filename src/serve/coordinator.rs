@@ -50,6 +50,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
             ) {
                 Ok(listings) => {
                     let mut value = agent_snapshot(&connection, &listings, &mut last_listings);
+                    refresh_unlisted_questions(&app.root, &listings, &mut value);
                     running.mark(&mut value);
                     let mut hub = app.hub.lock().unwrap();
                     if hub.agents != value {
@@ -117,6 +118,57 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
     });
 }
 
+fn has_pane_observation(listing: &crate::cli::AgentListOutput) -> bool {
+    listing.agents.iter().any(|agent| agent.alive.is_some())
+}
+
+// A missed screen deadline must not hide a file-backed question or keep an answered
+// card alive. Successful listings already read these requests during the same pass.
+fn refresh_unlisted_questions(
+    root: &Path,
+    listings: &BTreeMap<String, crate::cli::AgentListOutput>,
+    agents: &mut Value,
+) {
+    let Some(sessions) = agents.as_object_mut() else {
+        return;
+    };
+    for (session, rows) in sessions {
+        if listings.get(session).is_some_and(has_pane_observation) {
+            continue;
+        }
+        let Some(rows) = rows.as_array_mut() else {
+            continue;
+        };
+
+        let mut live = rows
+            .iter_mut()
+            .filter(|agent| agent["pane"].is_string() && agent["alive"] != false)
+            .peekable();
+        if live.peek().is_none() {
+            continue;
+        }
+
+        let requests = match swarm::question::active_by_agent(root, session) {
+            Ok(requests) => requests,
+            Err(err) => {
+                eprintln!("swarm serve: pending questions: {err}");
+                continue;
+            }
+        };
+
+        for agent in live {
+            if let Some(request) = agent["id"].as_str().and_then(|id| requests.get(id)) {
+                agent["prompt"] = json!(swarm::question::to_prompt(request));
+            } else if agent["prompt"]["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(swarm::question::PROMPT_ID_PREFIX))
+            {
+                agent["prompt"] = Value::Null;
+            }
+        }
+    }
+}
+
 fn agent_snapshot(
     connection: &rusqlite::Connection,
     listings: &BTreeMap<String, crate::cli::AgentListOutput>,
@@ -131,7 +183,7 @@ fn agent_snapshot(
         for session in sessions {
             let rows = if let Some(listing) = listings
                 .get(&session.id)
-                .filter(|listing| listing.agents.iter().any(|agent| agent.alive.is_some()))
+                .filter(|listing| has_pane_observation(listing))
             {
                 serde_json::to_value(&listing.agents)
                     .inspect(|rows| {

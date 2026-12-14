@@ -12,8 +12,7 @@ mod files;
 
 pub use files::{
     QuestionPoll, QuestionRequest, active_by_agent, add_request, answer_request,
-    answer_single_choice, answer_single_text, cancel_for_agent, pending_prompts, poll_request,
-    remove_request,
+    answer_single_choice, answer_single_text, cancel_for_agent, poll_request, remove_request,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
