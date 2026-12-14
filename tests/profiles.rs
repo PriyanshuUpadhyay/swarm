@@ -189,6 +189,60 @@ fn a_runner_whose_cli_is_not_on_path_is_skipped_and_named() {
 }
 
 #[test]
+fn roles_get_skips_exhausted_agy_gemini_without_blocking_claude() {
+    let home = Home::marked("agy-quota");
+    write_profiles(
+        &home,
+        r#"{"version":1,"profiles":[
+          {"name":"chat","runners":[
+            {"provider":"agy","model":"gemini-3-pro","effort":"high"},
+            {"provider":"agy","model":"claude-sonnet-4-5","effort":"high"}
+          ]}
+        ]}"#,
+    );
+    let bin = clis(&home, &["agy"]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let meters: Vec<_> = [
+        ("Gemini", "gemini-5h", 300, 25),
+        ("Gemini", "gemini-weekly", 10080, 100),
+        ("Claude & GPT", "3p-5h", 300, 0),
+    ]
+    .into_iter()
+    .map(|(label, window, minutes, used)| {
+        serde_json::json!({
+            "provider": "agy", "account": null, "label": label,
+            "window": window, "window_minutes": minutes, "used_pct": used,
+            "reset_time_seconds": null, "state": "fresh", "source": "agy_cli",
+            "reason": null, "reason_code": null, "as_of_seconds": now
+        })
+    })
+    .collect();
+    std::fs::write(
+        home.join(".swarm/agy-usage.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "accounts": [{"home": "agy", "meters": meters}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let output = swarm(&home, &[("PATH", &bin)], &["roles", "get", "chat"]);
+
+    let resolved = json(&output);
+    assert_eq!(resolved["runnerId"], "chat#2");
+    assert_eq!(resolved["provider"], "agy");
+    assert_eq!(resolved["model"], "claude-sonnet-4-5");
+    assert_eq!(resolved["substitutedFor"], "chat#1");
+    assert_eq!(resolved["skipped"].as_array().unwrap().len(), 1);
+    assert_eq!(resolved["skipped"][0]["code"], "low_usage");
+    assert!(!resolved["skipped"][0]["text"].as_str().unwrap().is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("skipped agy/gemini-3-pro/high"));
+}
+
+#[test]
 fn save_writes_through_a_link_keeps_a_backup_and_refuses_a_stale_revision() {
     let home = Home::marked("save");
     // The previous importer added this metadata to an otherwise valid profiles file.

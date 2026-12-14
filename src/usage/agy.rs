@@ -2,6 +2,51 @@
 use super::*;
 
 const AGY_CACHE_HOME: &str = "agy";
+const GEMINI: &str = "Gemini";
+const CLAUDE_GPT: &str = "Claude & GPT";
+
+/// A profile probe shares one AGY login and at most one refresh across all runners.
+#[derive(Default)]
+pub struct AgyQuota {
+    meters: Option<Vec<UsageMeter>>,
+    refreshed: bool,
+}
+
+impl AgyQuota {
+    pub fn limiting_window(&mut self, model: &str, deadline: Instant) -> Option<&UsageMeter> {
+        let group = match model.split('-').next()? {
+            "gemini" => GEMINI,
+            "claude" | "gpt" => CLAUDE_GPT,
+            _ => return None,
+        };
+        let meters = self.meters.get_or_insert_with(|| read_agy(now_seconds()));
+        let current = |meter: &UsageMeter| {
+            meter.state == "fresh"
+                && meter
+                    .reset_time_seconds
+                    .is_none_or(|reset| reset > now_seconds())
+        };
+        let mut windows = meters
+            .iter()
+            .filter(|meter| meter.label == group)
+            .peekable();
+        if !self.refreshed
+            && Instant::now() < deadline
+            && (windows.peek().is_none() || windows.any(|meter| !current(meter)))
+        {
+            self.refreshed = true;
+            if let Ok(usage) = refresh_agy(deadline)
+                && usage.meters.iter().any(|meter| meter.state == "fresh")
+            {
+                *meters = usage.meters;
+            }
+        }
+        meters
+            .iter()
+            .filter(|meter| meter.label == group && current(meter))
+            .max_by_key(|meter| meter.used_pct)
+    }
+}
 
 fn agy_installed() -> bool {
     std::env::var_os("SWARM_AGY_CMD").is_some_and(|cmd| !cmd.is_empty())
@@ -129,9 +174,9 @@ fn fresh_agy(deadline: Instant) -> Result<Vec<UsageMeter>, String> {
 
 fn group_label(name: &str) -> String {
     if name.eq_ignore_ascii_case("Gemini Models") {
-        "Gemini".into()
+        GEMINI.into()
     } else if name.eq_ignore_ascii_case("Claude and GPT models") {
-        "Claude & GPT".into()
+        CLAUDE_GPT.into()
     } else {
         name.into()
     }
