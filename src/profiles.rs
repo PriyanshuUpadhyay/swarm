@@ -82,14 +82,26 @@ impl Account {
 
     /// A free ChatGPT plan lacks the Sol and Astra models, so Swarm does not use the account.
     pub fn is_free_plan(&self) -> bool {
-        self.plan.as_deref() == Some("free")
+        is_free(self.plan.as_deref())
     }
 }
 
-/// Why Swarm refuses the free-plan account `name`, with the refresh step for an old token.
-pub fn free_plan_refusal(name: &str) -> String {
+impl AccountList {
+    /// The CLI's own login, which a launch with no pick opens, is on the free plan.
+    pub fn own_login_is_free(&self) -> bool {
+        is_free(self.default_plan.as_deref())
+    }
+}
+
+fn is_free(plan: Option<&str>) -> bool {
+    plan == Some("free")
+}
+
+/// Why Swarm refuses the free-plan account `name` in `home`. `codex login` with `CODEX_HOME` set
+/// skips the shell wrapper's account pick, which would refuse the old token, and mints a new one.
+pub fn free_plan_refusal(name: &str, home: &str) -> String {
     format!(
-        "account {name} is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `codex --profile {name}` once to refresh the plan"
+        "account {name} is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `CODEX_HOME={home} codex login` once to refresh the plan"
     )
 }
 
@@ -256,7 +268,7 @@ pub fn resolve_account<'a>(
         .ok_or_else(|| format!("unknown {} account {name}", accounts.provider))?;
 
     if account.is_free_plan() {
-        return Err(free_plan_refusal(name));
+        return Err(free_plan_refusal(name, &account.home));
     }
 
     match account.auth_state {

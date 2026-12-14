@@ -63,15 +63,18 @@ impl Probe {
             return None;
         }
 
-        if self.account.is_none()
-            && let Some(skip) = scoped.as_ref().and_then(all_free_skip)
-        {
-            return Some(skip);
-        }
-
         let accounts = scoped
             .as_ref()
             .and_then(|list| account_states(list, self.account.as_deref(), model));
+        // After the read-failure check above: an unreadable list still counts as "can run".
+        if self.account.is_none()
+            && accounts.is_some()
+            && let Some(skip) = scoped
+                .as_ref()
+                .and_then(|list| free_own_login_skip(list, model, self.min_usage_left_pct))
+        {
+            return Some(skip);
+        }
         // A named account belongs to one provider; another provider's runner cannot use it.
         if let (Some(name), Some([])) = (&self.account, accounts.as_deref()) {
             return Some((
@@ -83,22 +86,25 @@ impl Probe {
     }
 }
 
-/// With every signed-in account free, launch would refuse, so the next runner takes the work.
-pub(crate) fn all_free_skip(
+/// Launch refuses `auto` when no account can be picked and the CLI's own login is free, so the
+/// probe skips that runner and the next one takes the work.
+pub(crate) fn free_own_login_skip(
     list: &swarm::profiles::AccountList,
+    model: Option<&str>,
+    min_usage_left_pct: u8,
 ) -> Option<(swarm::config::SkipCode, String)> {
-    let mut signed_in = list
-        .accounts
-        .iter()
-        .filter(|account| account.auth_state == swarm::profiles::AuthState::SignedIn)
-        .peekable();
-    let all_free =
-        signed_in.peek().is_some() && signed_in.all(swarm::profiles::Account::is_free_plan);
-    all_free.then(|| {
+    let pick = swarm::profiles::pick_auto(
+        &list.accounts,
+        list.current_home.as_deref(),
+        model,
+        min_usage_left_pct,
+    );
+
+    (list.own_login_is_free() && pick == Ok(None)).then(|| {
         (
-            swarm::config::SkipCode::SignedOut,
+            swarm::config::SkipCode::FreePlan,
             format!(
-                "every signed-in {} account is on the free plan",
+                "no {} account can be picked and its own login is on the free plan",
                 list.provider.id()
             ),
         )

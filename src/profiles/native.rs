@@ -357,22 +357,28 @@ fn load_inner(
         })
         .collect();
 
-    // A kept home with no plan claim takes the plan of a dropped home of the same login, so a
-    // known free plan is not lost.
+    // Homes of one login share one plan. A known free claim wins over an older pro claim, so a
+    // merge never makes a free login usable; else the home's own claim, else another home's.
+    let plan_of = |identity: &Result<Identity, NativeReadError>| {
+        identity
+            .as_ref()
+            .ok()
+            .and_then(|identity| identity.plan.clone())
+    };
     let plans: Vec<Option<String>> = (0..homes.len())
         .map(|i| {
-            let own = identities[i]
-                .as_ref()
-                .ok()
-                .and_then(|identity| identity.plan.clone());
-            own.or_else(|| {
-                let own_login = login(&identities[i])?;
-                identities.iter().find_map(|other| {
-                    (login(other).as_ref() == Some(&own_login))
-                        .then(|| other.as_ref().ok()?.plan.clone())
-                        .flatten()
-                })
-            })
+            let same: Vec<_> = match login(&identities[i]) {
+                Some(own) => identities
+                    .iter()
+                    .filter(|other| login(other).as_ref() == Some(&own))
+                    .filter_map(plan_of)
+                    .collect(),
+                None => Vec::new(),
+            };
+
+            let free = same.iter().find(|plan| plan.as_str() == "free").cloned();
+            free.or_else(|| plan_of(&identities[i]))
+                .or_else(|| same.into_iter().next())
         })
         .collect();
     list.default_plan = homes

@@ -270,7 +270,8 @@ A save writes through a symlink, so `profiles.json` can live in a dotfiles check
 A launch takes the first runner that can run (ADR 0032). It skips a runner whose CLI is not on
 PATH (code `cli_missing`), whose accounts are all signed out (`signed_out`), whose best account has
 less usage left than `min_usage_left_pct` (default 5, `low_usage`), or, for a Fable model, whose
-signed-in accounts have all used the Fable limit (`fable_spent`). The account read has a 2 s deadline; a read that fails, times
+signed-in accounts have all used the Fable limit (`fable_spent`), or, for Codex, where no account
+can be picked and the CLI's own login is on the free plan (`free_plan`). The account read has a 2 s deadline; a read that fails, times
 out, or finds no accounts counts as "can run". Each skip is one stderr line, such as
 `swarm: code.complex: skipped claude/opus/high: usage 2% left (threshold 5%)`, and a launch where
 no runner can run fails with one line per runner.

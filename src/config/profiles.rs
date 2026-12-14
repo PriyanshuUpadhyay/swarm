@@ -221,6 +221,7 @@ pub enum SkipCode {
     SignedOut,
     LowUsage,
     FableSpent,
+    FreePlan,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

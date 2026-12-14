@@ -107,7 +107,7 @@ pub(crate) fn select_account(
     // With no paid pick, `auto` falls back to the CLI's own login, which may be a free account.
     let free_own_login = accounts
         .as_ref()
-        .is_ok_and(|list| list.default_plan.as_deref() == Some("free"));
+        .is_ok_and(swarm::profiles::AccountList::own_login_is_free);
 
     match accounts
         .and_then(|accounts| swarm::profiles::resolve_account(&accounts, requested).cloned())
@@ -116,7 +116,7 @@ pub(crate) fn select_account(
         Err(error) if requested == "auto" && free_own_login => Err(format!(
             "swarm: {error}, and the {} CLI's own login: {}",
             provider.id(),
-            swarm::profiles::free_plan_refusal("default")
+            swarm::profiles::free_plan_refusal("default", "~/.codex")
         )),
         Err(error) if requested == "auto" => {
             eprintln!("swarm: {error}; {} uses its own login", provider.id());
@@ -432,7 +432,7 @@ mod tests {
             select_account(Provider::Codex, "merlin-in", None, 10, Ok(list))
                 .map(|account| account.map(|account| account.name))
         };
-        let refusal = "swarm: account merlin-in is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `codex --profile merlin-in` once to refresh the plan";
+        let refusal = "swarm: account merlin-in is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `CODEX_HOME=/accounts/merlin-in codex login` once to refresh the plan";
         assert_eq!(named(&list), Err(refusal.into()));
         list.accounts[0].auth_state = AuthState::SignedOut;
         assert_eq!(named(&list), Err(refusal.into()));
@@ -458,10 +458,13 @@ mod tests {
             super::super::roles::account_states(&list, None, None).map(|rows| rows.len()),
             Some(0)
         );
-        assert!(super::super::roles::all_free_skip(&list).is_some());
+        assert!(super::super::roles::free_own_login_skip(&list, None, 10).is_some());
 
         list.accounts[0].plan = None;
-        assert_eq!(super::super::roles::all_free_skip(&list), None);
+        assert_eq!(
+            super::super::roles::free_own_login_skip(&list, None, 10),
+            None
+        );
         list.default_plan = None;
         assert_eq!(
             select_account(Provider::Codex, "auto", None, 10, Ok(&list))

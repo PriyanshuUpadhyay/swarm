@@ -108,43 +108,40 @@ fn a_codex_sign_in_is_read_from_auth_json_without_starting_codex() {
 
 #[test]
 fn a_merged_login_keeps_the_free_plan_of_its_dropped_home() {
-    let home = fixture("codex-plan-merge");
+    // URL-safe base64 of {"email":"a@example.com","https://api.openai.com/auth":{...}} with
+    // `{"chatgpt_plan_type":"free"}`, `{"chatgpt_plan_type":"pro"}`, and `{}` as the auth claim.
+    let free = "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJmcmVlIn19";
+    let pro = "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJwcm8ifX0";
+    let none = "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ";
 
-    // URL-safe base64 of {"email":"a@example.com","https://api.openai.com/auth":{...}}: the
-    // default home says `{"chatgpt_plan_type":"free"}`, the named home has no plan claim.
-    for (dir, payload) in [
-        (
-            ".codex",
-            "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJmcmVlIn19",
-        ),
-        (
-            ".codex-work",
-            "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ",
-        ),
+    // The default home merges into the named `work` home of the same login.
+    for (tag, default, work, plan) in [
+        ("free-none", free, none, "free"),
+        ("free-pro", free, pro, "free"),
+        ("pro-none", pro, none, "pro"),
     ] {
-        write_codex_login(&home, dir, payload);
+        let home = fixture(&format!("codex-plan-merge-{tag}"));
+        write_codex_login(&home, ".codex", default);
+        write_codex_login(&home, ".codex-work", work);
+        tool(&home, "codex", "exit 1");
+
+        let list = accounts(&home, "codex", &[]);
+        let rows = list["accounts"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{tag}: {list}");
+        assert_eq!(rows[0]["name"], "work", "{tag}");
+        assert_eq!(rows[0]["plan"], plan, "{tag}");
+
+        // The merged default home is still the CLI's own login, so `auto` refuses a free one.
+        let pick = swarm_command(
+            &home,
+            &["accounts", "pick", "--provider", "codex", "--json"],
+        )
+        .output()
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&pick.stderr);
+        let refused = stderr.contains("own login: account default is on the free Codex plan");
+        assert_eq!(refused, plan == "free", "{tag}: {stderr}");
     }
-    tool(&home, "codex", "exit 1");
-
-    let list = accounts(&home, "codex", &[]);
-    let rows = list["accounts"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "{list}");
-    assert_eq!(rows[0]["name"], "work");
-    assert_eq!(rows[0]["plan"], "free");
-
-    // The merged default home is still the CLI's own login, so `auto` refuses it too.
-    let pick = swarm_command(
-        &home,
-        &["accounts", "pick", "--provider", "codex", "--json"],
-    )
-    .output()
-    .unwrap();
-    let stderr = String::from_utf8_lossy(&pick.stderr);
-    assert!(!pick.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("own login: account default is on the free Codex plan"),
-        "{stderr}"
-    );
 }
 
 #[test]
