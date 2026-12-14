@@ -154,6 +154,11 @@ pub(crate) fn owner_prompt(
             return swarm::screen::screen_prompt(&rows);
         }
 
+        // A visible-only Claude permission card would lose its request nonce (ADR 0121).
+        if provider != Some(Provider::Codex) {
+            return None;
+        }
+
         // Without history, bind the answer to the exact visible screen, including digits.
         let mut card = swarm::screen::screen_prompt(screen)?;
         card.id = format!("{VISIBLE_ID_PREFIX}{:x}", sha2::Sha256::digest(screen));
@@ -170,17 +175,18 @@ mod tests {
 
     #[test]
     fn owner_prompt_falls_back_to_visible_screen_when_capture_is_unavailable() {
+        let waiting = AgentState::waiting(None);
+        let without_history =
+            |provider, screen| owner_prompt(Some(provider), Some(&waiting), screen, || None, None);
         let screen = include_str!("../../tests/fixtures/screens/codex-trust.txt");
-        let prompt = owner_prompt(
-            Some(Provider::Codex),
-            Some(&AgentState::waiting(None)),
-            screen,
-            || None,
-            None,
-        )
-        .expect("visible screen should still produce a screen card when capture fails");
+        let prompt = without_history(Provider::Codex, screen)
+            .expect("visible screen should still produce a screen card when capture fails");
         assert!(prompt.screen);
         assert!(prompt.question.contains("Folder access"));
+
+        let permission = include_str!("../../tests/fixtures/screens/claude-waiting.txt");
+        let (_, cut) = permission.split_once('\n').unwrap();
+        assert!(without_history(Provider::Claude, cut).is_none());
     }
 
     fn serve_pty_reads(listener: UnixListener, deadline: Instant) {

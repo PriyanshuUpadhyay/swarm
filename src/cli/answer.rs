@@ -8,6 +8,12 @@
 
 use super::*;
 
+fn capture_matches_screen(rows: &str, screen: &str) -> bool {
+    rows.trim_end_matches('\n')
+        .strip_suffix(screen.trim_end_matches('\n'))
+        .is_some_and(|above| above.is_empty() || above.ends_with('\n'))
+}
+
 pub(crate) fn answer(
     root: &std::path::Path,
     connection: &mut rusqlite::Connection,
@@ -105,16 +111,21 @@ pub(crate) fn answer(
     let read = || {
         let pane = [("pane", pane.as_str())];
         let screen = adapter.screen(&pane, std::time::Duration::from_secs(1))?;
+
+        let captured = std::cell::OnceCell::new();
+        let capture = || adapter.capture_within(&pane, std::time::Duration::from_secs(1));
         let prompt = super::read_screen::owner_prompt(
             provider,
             agent.state.as_ref(),
             &screen,
-            || adapter.capture_within(&pane, std::time::Duration::from_secs(1)),
+            || captured.get_or_init(capture).clone(),
             agent.log.as_deref(),
         )?;
-        Some((prompt, screen))
+        Some((prompt, screen, captured.into_inner().flatten()))
     };
-    let (mut prompt, screen) = read().ok_or(format!("swarm: {agent_id} shows no question now"))?;
+
+    let (mut prompt, screen, captured) =
+        read().ok_or(format!("swarm: {agent_id} shows no question now"))?;
 
     let request = if provider == Some(Provider::Claude) && !prompt.screen {
         swarm::permission::permission_for_prompt(
@@ -128,10 +139,11 @@ pub(crate) fn answer(
         None
     };
 
-    // History can recover after listing, but a permission nonce must always take priority.
+    // Reuse a visible card only if the later capture still shows those exact rows.
     if request.is_none()
         && prompt_id.starts_with(super::read_screen::VISIBLE_ID_PREFIX)
         && prompt.id != prompt_id
+        && captured.is_some_and(|rows| capture_matches_screen(&rows, &screen))
         && let Some(visible) = super::read_screen::owner_prompt(
             provider,
             agent.state.as_ref(),
@@ -248,7 +260,7 @@ pub(crate) fn answer(
     let settled = |cursor: usize| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
-            if read().is_some_and(|(now, _)| now.id == prompt.id && now.cursor == cursor) {
+            if read().is_some_and(|(now, ..)| now.id == prompt.id && now.cursor == cursor) {
                 return true;
             }
             if std::time::Instant::now() >= deadline {
