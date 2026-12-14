@@ -287,6 +287,19 @@ export default function (pi: ExtensionAPI) {
     type: "string",
     description: "The swarm binary that checks each bash call",
   });
+  // Pi 1.10 renders model before cwd, but Claude Bridge reorders those sections on replay.
+  // Flatten only an exact match on the request copy, keeping Pi's replayed tool declarations.
+  pi.on("context_with_system", async (event, ctx) => {
+    if (ctx.model?.provider !== "claude-bridge") return;
+    const ai = await import("@earendil-works/pi-ai");
+    if (!ai.getCurrentSystemMessage || !ai.getSystemMessageText) return;
+    const head = ai.getCurrentSystemMessage(event.messages);
+    if (!head?.sections?.model || !head.sections.cwd) return;
+    const content = ai.getSystemMessageText(head);
+    if (content !== ctx.getSystemPrompt()) return;
+    const { sections, ...system } = head;
+    return { messages: [{ ...system, content }, ...event.messages.filter((m) => m.role !== "system")] };
+  });
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "bash" && event.toolName !== "process") return;
     const bin = pi.getFlag("swarm-bin");
