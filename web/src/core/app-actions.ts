@@ -33,19 +33,21 @@ export class AppActions {
    *  a guard, the chat opens only if the owner still wants it after the listing check. */
   async openNew(session: string, shouldOpen = () => true) {
     await this.waitForListing(session);
-    if (shouldOpen()) this.app.navigation.openChat(session);
+    if (!shouldOpen()) return;
+    // A failed or exhausted poll may still leave a usable transcript, but not a safe tab write.
+    this.app.navigation.openChat(session, undefined, { write: this.canSaveStart(session) });
+  }
+
+  private canSaveStart(session: string) {
+    return !this.app.draft.error && !this.app.writing && this.app.listsChat(session)
+      && this.app.revision === this.app.draft.tree?.revision;
   }
 
   private async waitForListing(session: string) {
-    // A push can list the new chat before the launch reply or between polls.
-    if (this.app.snapshotBusy) await this.app.snapshotBusy;
-    // A concurrent write can leave a displayed tree whose revision was not accepted.
-    const listed = () => this.app.revision === this.app.draft.tree?.revision
-      && this.app.listsChat(session) && !this.app.composing.chair(session).unreachable;
-
-    for (let i = 0; i < LIST_POLLS && !listed(); i++) {
-      await this.app.navigation.refreshSnapshot();
-      if (this.app.listsChat(session)) break;
+    if (!this.app.snapshotBusy && this.canSaveStart(session) && !this.app.composing.chair(session).unreachable) return;
+    for (let i = 0; i < LIST_POLLS; i++) {
+      await this.app.navigation.readListing();
+      if (this.canSaveStart(session) || this.app.draft.error) return;
       await sleep(LIST_POLL_MS);
     }
   }

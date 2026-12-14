@@ -84,13 +84,14 @@ describe("choices during recovery", () => {
     expect(writes.map((op) => op.op)).toEqual(["pin"]);
   });
 
-  it("saves an earlier session of a live continuation after a busy startup read", async () => {
+  it.each(["earlier", "sibling"])("saves a live continuation link after a busy read (%s session)", async (link) => {
     const catalog = { ...tree, chats: [
       { ...row, kind: "chat" as const, id: "chat:first", selection: { workspace, chat: "other", agentSession: null, agent: null } },
     ] };
+    const parent = link === "earlier" ? "old" : "first";
     const linked = { ...snapshot, sessions: [
       { ...snapshot.sessions[0], id: "first" },
-      ...snapshot.sessions.map((s) => ({ ...s, continuation_of: s.id === "other" ? "old" : s.id === "old" ? "first" : null })),
+      ...snapshot.sessions.map((s) => ({ ...s, continuation_of: s.id === "other" ? parent : s.id === "old" ? "first" : null })),
     ] };
     const { app, writes } = harness({ tree: catalog, snapshot: () => Promise.resolve(linked) });
     app.draft.snapshot = linked;
@@ -103,6 +104,18 @@ describe("choices during recovery", () => {
     expect(writes.map((op) => op.op)).toEqual(["open_tab", "selected_chat"]);
   });
 
+  it("does not replace a confirmed favorite if the updated list cannot be read", async () => {
+    const { app, writes } = harness();
+    app.draft.tree = tree;
+    app.api.tree = () => Promise.reject(new Error("offline"));
+    const warnings: string[] = [];
+    app.notice = (text) => warnings.push(text);
+
+    await Promise.all(["a", "b"].map((model) => app.settings.toggleFavorite({ provider: "pi", model })));
+    expect(writes).toHaveLength(1);
+    expect(warnings.join(" ")).toContain("offline");
+  });
+
   it("reports one conflict for queued favorites without replaying the second click", async () => {
     const pending = deferred<TabsView>();
     const warnings: string[] = [];
@@ -110,6 +123,7 @@ describe("choices during recovery", () => {
       tabs: () => pending.promise,
       choice: () => Promise.reject(new ApiError(409, "choices revision is stale")),
     });
+    app.draft.tree = tree;
     app.notice = (text) => warnings.push(text);
 
     await Promise.all(["a", "b"].map((model) => app.settings.toggleFavorite({ provider: "pi", model })));

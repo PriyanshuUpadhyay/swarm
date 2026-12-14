@@ -201,9 +201,9 @@ function handleComposerKey(args: KeyArgs) {
 /** Bottom chat composer shown while the chat starts; matches ComposerBox layout so the swap to the
  *  live chat keeps the box in place and preserves the owner's draft. */
 function StartingComposer({ app, start, statusLabel }: { app: App; start: Starting; statusLabel: string }) {
-  const sendKey = useSyncExternalStore(app.subscribe, () => sendKeyOf(app.state.tree?.prefs), () => sendKeyOf(app.state.tree?.prefs));
-  const savedRun = useSyncExternalStore(app.subscribe, () => defaultRun(app.state.tree?.prefs), () => defaultRun(app.state.tree?.prefs));
-  const run = start.run.run ?? savedRun;
+  const prefs = useSyncExternalStore(app.subscribe, () => app.state.tree?.prefs, () => app.state.tree?.prefs);
+  const sendKey = sendKeyOf(prefs);
+  const run = start.run.run ?? defaultRun(prefs);
   const provider = run?.provider ?? null;
   const cwd = start.workspace ?? start.cwd;
 

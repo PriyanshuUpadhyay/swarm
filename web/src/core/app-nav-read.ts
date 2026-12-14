@@ -1,12 +1,26 @@
+import { ApiError } from "./api";
 import type { App } from "./app";
-import { shareTree, type Tabs } from "./nav";
+import { shareTree, type TabsView } from "./nav";
 
 export type NavRead = { workspace: string; writeSeq: number; navSeq: number };
 
 const CLOSE_READ_TIMEOUT_MS = 5_000;
 
+export async function readSnapshot(app: App) {
+  try {
+    const [snap, read] = await Promise.all([app.api.snapshot(), loadNav(app)]);
+    app.streaming.applySnapshot(snap);
+    app.navigation.afterNav(read);
+    app.draft.error = null;
+  } catch (err) {
+    app.draft.error = String(err);
+    if (err instanceof ApiError && err.status === 401) app.unauthorized();
+  }
+  app.notify();
+}
+
 /** Reads the tree and strip, with the sequences that show whether the strip is still fresh. */
-export async function loadNav(app: App): Promise<NavRead | null> {
+async function loadNav(app: App): Promise<NavRead | null> {
   const seq = app.writeSeq;
   const navSeq = app.navSeq;
   const name = app.draft.treeName;
@@ -44,13 +58,19 @@ export function liveChatIn(app: App, workspace: string, session: string): boolea
   const parents = new Map(snapshot?.sessions
     .filter((s) => (s.workspace ?? s.cwd) === workspace)
     .map((s) => [s.id, s.continuation_of]));
-  if (!parents.has(session)) return false;
+  // An archived continuation can be restored alongside a newer sibling.
+  const ancestors = new Set<string>();
+  let ancestor: string | null | undefined = session;
+  while (ancestor && parents.has(ancestor) && !ancestors.has(ancestor)) {
+    ancestors.add(ancestor);
+    ancestor = parents.get(ancestor);
+  }
 
   for (const row of live) {
     let id = row.selection?.chat;
     while (id && parents.has(id)) {
       const parent = parents.get(id);
-      if (parent === session) return true;
+      if (parent && ancestors.has(parent)) return true;
       parents.delete(id); // Visit each link once, including cycles.
       id = parent;
     }
@@ -58,11 +78,16 @@ export function liveChatIn(app: App, workspace: string, session: string): boolea
   return false;
 }
 
-export async function readCloseStrip(app: App, workspace: string): Promise<Tabs | null> {
+/** A push can advance the revision while a tab read is in flight, even without a conflict. */
+export function currentStrip(app: App, reply: TabsView | null) {
+  return reply && reply.revision === app.revision ? reply.view : null;
+}
+
+export async function readCloseStrip(app: App, workspace: string): Promise<TabsView | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      app.api.tabs(workspace).then((tabs) => tabs.view),
+      app.api.tabs(workspace),
       // A stalled strip read must release the close queue.
       new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CLOSE_READ_TIMEOUT_MS); }),
     ]);

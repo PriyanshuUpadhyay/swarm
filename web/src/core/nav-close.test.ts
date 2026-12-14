@@ -99,6 +99,22 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
 }
 
 describe("stale tab reads", () => {
+  it.each(["close", "select"])("does not reopen an old %s selection on a newer revision", async (action) => {
+    const { app, writes } = harness();
+    const previous = app.draft.tabs;
+    if (!previous) throw new Error("Expected a tab strip");
+    vi.spyOn(app.api, "tabs").mockImplementationOnce(() => {
+      app.revision = "rev-3";
+      return Promise.resolve({ version: 2, revision: "rev-2", view: { ...previous, selectedChat: "older" } });
+    });
+
+    if (action === "close") await app.navigation.closeTab();
+    else await app.navigation.selectWorkspace(workspace);
+    await app.snapshotBusy;
+    await app.writes;
+    expect(writes).not.toContainEqual({ op: "open_tab", workspace, chat: "older" });
+  });
+
   it.each(["close", "select"])("ignores a %s reply that crosses a choice conflict", async (action) => {
     const reading = deferred();
     const strip = deferred();
@@ -118,6 +134,7 @@ describe("stale tab reads", () => {
     await app.navigation.choose({ op: "pin", workspace });
     strip.resolve();
     await operation;
+    expect(app.draft.openId).toBe(action === "close" ? null : "open");
     recovery.resolve();
     await app.snapshotBusy;
     await app.writes;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Api } from "./api";
 import { App } from "./app";
+import { chair, session } from "./chat-fixtures";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -45,6 +46,24 @@ describe("new chat starting drafts and queue", () => {
     expect(sent).toEqual(["First queued"]);
     expect(app.composing.draft("chat-9")).toBe("Second queued\n\nStill typing");
     expect(notices).toEqual(["Your next message did not send: chair is gone. It is in the chat's text box."]);
+  });
+
+  it("keeps queued text when the chair asks a question between messages", async () => {
+    const sent: string[] = [];
+    const { app } = makeApp((text) => {
+      sent.push(text);
+      app.draft.snapshot = { version: 2, sessions: [session({ id: "chat-9" })], agents: { "chat-9": [chair({ state: "blocked" })] } };
+      return jsonResponse({ ok: true });
+    });
+    await app.newChat.start("/hub/wt/main", "", { kind: "here" }, { run: null });
+    for (const text of ["First", "Second"]) {
+      app.newChat.setDraft("s1", text);
+      app.newChat.queue("s1");
+    }
+
+    await app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "chat-9" });
+    expect(sent).toEqual(["First"]);
+    expect(app.composing.draft("chat-9")).toBe("Second");
   });
 
   it("pulls queued messages back into an empty draft for editing", async () => {

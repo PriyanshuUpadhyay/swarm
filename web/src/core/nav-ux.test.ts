@@ -25,6 +25,9 @@ const snapshot: Snapshot = { version: 1, agents: { two: [chair()] }, sessions: [
 })) };
 function harness() {
   const api = { snapshot: async () => snapshot, tree: async (name: string) => name === "archived" ? { ...tree, view: "archived", sections: [] } : tree,
+    tabs: () => Promise.resolve({ version: 1, revision: "r1", view: {
+      workspace, tabs: [], history: [], selectedChat: null, previousRecent: null, nextRecent: null, stepTargets: {},
+    } }),
     rows: async () => ({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
     choice: async () => ({ version: 2, revision: "r2" }),
   } as unknown as Api;
@@ -45,6 +48,33 @@ describe("opening a new chat", () => {
     expect(refresh).not.toHaveBeenCalled();
     expect(app.draft.openId).toBe("two");
     await app.actions.openNew("one", () => false);
+    expect(app.draft.error).toBeNull();
+    expect(app.draft.openId).toBe("two");
+  });
+
+  it("opens on a matching read without waiting for a later push to finish", async () => {
+    const app = harness();
+    let release = () => {};
+    const later = new Promise<Snapshot>((resolve) => { release = () => resolve(snapshot); });
+    vi.spyOn(app.api, "snapshot").mockResolvedValueOnce(snapshot).mockReturnValueOnce(later);
+    const draining = app.navigation.refreshSnapshot();
+    const pushed = app.navigation.refreshSnapshot();
+
+    await app.actions.openNew("two");
+    expect(app.draft.openId).toBe("two");
+    release();
+    await Promise.all([draining, pushed]);
+  }, 1_000);
+
+  it("does not save a listed chat against a revision rejected by the refresh", async () => {
+    const app = harness();
+    app.revision = "older";
+    const choice = vi.spyOn(app.api, "choice");
+    vi.spyOn(app.api, "tree").mockRejectedValue(new Error("offline"));
+
+    await app.actions.openNew("two");
+    await app.writes;
+    expect(choice).not.toHaveBeenCalled();
     expect(app.draft.openId).toBe("two");
   });
 

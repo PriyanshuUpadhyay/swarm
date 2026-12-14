@@ -46,6 +46,7 @@ describe("new chat composer", () => {
       },
       actions: { openNew: (session: string, shouldOpen: () => boolean) => Promise.resolve(void calls.push(`open ${session} ${shouldOpen()}`)) },
       composing: {
+        chair: () => ({ waiting: false }),
         draft: () => "",
         setDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
         replaceDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
@@ -198,7 +199,7 @@ describe("new chat composer", () => {
       revision: tree.revision,
       api: { post: async () => ({ start: "s1" }) },
       navigation: {
-        refreshSnapshot: () => { reads++; return treeRead; },
+        readListing: () => { reads++; return treeRead; },
         openChat: (id: string) => {
           opened.push(id);
           app.navSeq++;

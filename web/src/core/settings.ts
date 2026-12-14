@@ -207,7 +207,16 @@ export class Settings {
     const current = this.app.choiceGuard();
     this.favoriteWrites = this.favoriteWrites.then(async () => {
       if (!current()) return;
-      const favorites = this.app.draft.tree?.prefs.favoriteModels ?? [];
+      // This preference replaces the entire list. Do not overwrite a newer saved toggle.
+      if (this.app.draft.tree?.revision !== this.app.revision) await this.app.navigation.refreshSnapshot();
+      if (!current()) return;
+      const { tree, error } = this.app.draft;
+      if (!tree || tree.revision !== this.app.revision) {
+        this.app.notice(error ?? tree?.choicesError ?? "Favorites are reloading. Try again.", true);
+        return;
+      }
+
+      const favorites = tree.prefs.favoriteModels ?? [];
       const same = (item: typeof pair) => item.provider === pair.provider && item.model === pair.model;
       await this.setPref("favoriteModels", favorites.some(same) ? favorites.filter((item) => !same(item)) : [...favorites, pair]);
     });

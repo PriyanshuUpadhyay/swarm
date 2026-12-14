@@ -1,12 +1,11 @@
-import { ApiError } from "./api";
 import { measure, type PerfKind } from "./perf";
 import { chatFromPath, chatPath, FLOW_PATH, resolveChat, shortId } from "./route";
-import { chatRows, currentRow, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type Tabs } from "./nav";
+import { chatRows, currentRow, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type TabsView } from "./nav";
 import { markable } from "./app-types";
 import type { App } from "./app";
 
 import { writeChoice } from "./app-nav-write";
-import { liveChatIn, loadNav, readCloseStrip, type NavRead } from "./app-nav-read";
+import { currentStrip, liveChatIn, readSnapshot, readCloseStrip, type NavRead } from "./app-nav-read";
 
 const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, id]);
 
@@ -75,6 +74,14 @@ export class AppNavigation {
     this.app.notify();
   }
 
+  private listing: Promise<void> | null = null;
+
+  /** One published pass, even if pushes keep the refresh queue busy. */
+  readListing() {
+    const drain = this.app.snapshotBusy ?? this.refreshSnapshot();
+    return this.listing ?? drain;
+  }
+
   refreshSnapshot(): Promise<void> {
     if (this.app.snapshotBusy) {
       this.app.snapshotAgain = true;
@@ -83,17 +90,10 @@ export class AppNavigation {
     this.app.snapshotBusy = (async () => {
       do {
         this.app.snapshotAgain = false;
-        try {
-          const [snap, read] = await Promise.all([this.app.api.snapshot(), loadNav(this.app)]);
-          this.app.streaming.applySnapshot(snap);
-          this.afterNav(read);
-          this.app.draft.error = null;
-        } catch (err) {
-          this.app.draft.error = String(err);
-          if (err instanceof ApiError && err.status === 401) this.app.unauthorized();
-        }
-        this.app.notify();
+        this.listing = readSnapshot(this.app);
+        await this.listing;
       } while (this.app.snapshotAgain);
+      this.listing = null;
       this.app.snapshotBusy = null;
     })();
     return this.app.snapshotBusy;
@@ -171,19 +171,14 @@ export class AppNavigation {
     this.app.notify();
   }
 
-  /** A workspace row, ⌃⌘↓ or ⌃⌘↑: the workspace's remembered chat, else its landing
-   *  (SessionsWindowModel.selectWorkspace). */
+  /** Open the remembered chat or the workspace landing. */
   async selectWorkspace(path: string, e?: KeyboardEvent) {
     const seq = ++this.app.navSeq;
     const current = this.app.choiceGuard();
     if (this.app.draft.tree && !(await this.choose({ op: "selected_chat", workspace: path, chat: null }))) return;
-    let tabs: Tabs | null = null;
-    try {
-      tabs = (await this.app.api.tabs(path)).view;
-    } catch {
-      // No strip: the landing shows.
-    }
+    const reply = await this.app.api.tabs(path).catch(() => null);
     if (seq !== this.app.navSeq || !current()) return;
+    const tabs = currentStrip(this.app, reply);
     if (tabs) this.app.draft.tabs = tabs;
     if (tabs?.selectedChat) return this.openChat(tabs.selectedChat, e);
     this.app.draft.surface = "chats";
@@ -192,6 +187,7 @@ export class AppNavigation {
     this.app.draft.workspace = path;
     if (this.app.draft.rows.some((r) => r.id === path)) this.app.draft.selected = path;
     this.app.notify();
+    if (reply && !tabs) await this.refreshSnapshot();
   }
 
   /** An archived chat leaves the page; its workspace's landing shows. */
@@ -259,7 +255,7 @@ export class AppNavigation {
           if (seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
             && liveChatIn(this.app, workspace, sessionId)) save();
         };
-        // Request a read after this click even if a prior read is busy. It reports its own errors.
+        // Refresh coalesces reads and reports errors.
         void this.refreshSnapshot();
       }
     } else if (moved) void this.refreshSnapshot();
@@ -398,13 +394,18 @@ export class AppNavigation {
     if (!wasOpen) return;
 
     const next = await readCloseStrip(this.app, workspace);
-    if (current()) this.finishTabClose(workspace, tab.session, seq, next);
+    this.finishTabClose(workspace, tab.session, seq, next, current());
   }
 
-  private finishTabClose(workspace: string, session: string, seq: number, next: Tabs | null) {
+  private finishTabClose(workspace: string, session: string, seq: number, strip: TabsView | null, current: boolean) {
     if (this.app.draft.openId !== session || this.app.draft.workspace !== workspace) return;
     const keepSurface = this.app.draft.surface === "flow";
     if (seq !== this.app.navSeq && !keepSurface) return;
+
+    // The close succeeded. Discard only the stale selection, not the close itself.
+    const next = current ? currentStrip(this.app, strip) : null;
+    // Refresh reports its own errors.
+    if (current && strip && !next) void this.refreshSnapshot();
     if (next) this.app.draft.tabs = next;
     if (next?.selectedChat) return this.openChat(next.selectedChat, undefined, { keepSurface });
 

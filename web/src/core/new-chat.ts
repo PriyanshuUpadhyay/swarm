@@ -375,10 +375,12 @@ export class NewChat {
     });
   }
 
-  /** Sends queued messages one by one; on failure, puts the unsent messages ahead of any draft. */
+  /** Keep unsent messages ahead of any draft. */
   private async sendQueued(session: string, queued: string[], fallbackDraft: string) {
     for (const [i, text] of queued.entries()) {
       try {
+        const chair = this.app.composing.chair(session);
+        if (chair.waiting) throw new Error(chair.disabled ?? "Answer the question first");
         await this.app.api.action("/api/chat/send", { session, agent: "chair", text });
       } catch (err) {
         const live = this.app.composing.draft(session) || fallbackDraft;
