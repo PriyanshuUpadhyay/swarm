@@ -17,6 +17,25 @@ const session = (extra: Partial<Session> = {}): Session => ({
 const agent = (id: string, extra: Partial<Agent> = {}): Agent => ({ id, role: "code.small", state: null, alive: true, pane: `%${id}`, provider: "claude", log: `/logs/${id}.jsonl`, ...extra });
 const chair = agent("orchestrator", { role: "orchestrator" });
 
+describe("linked chat reader", () => {
+  it("clears the older-page spinner when a stale reply arrives after linkage", async () => {
+    let reply!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { reply = resolve; });
+    const app = new App(new Api("test", () => response));
+    const chat = app.reading.newChat("leaf");
+    app.draft.openId = chat.id;
+    Object.assign(chat, { loaded: true, state: "ready", older: 12, linkedTail: false });
+    const older = app.reading.loadOlder();
+    expect(app.state.chair.loadingOlder).toBe(true);
+
+    Object.assign(chat, { linkedTail: true, older: "leaf:12" });
+    app.notify();
+    reply(Response.json({ page: { start_offset: 0, end_offset: 12 }, rows: [], usage: null }));
+    await older;
+    expect(app.state.chair.loadingOlder).toBe(false);
+  });
+});
+
 describe("pane cells", () => {
   it("reads one status per agent: no pane or not alive is ended, and no state is done", () => {
     for (const [fields, status] of [

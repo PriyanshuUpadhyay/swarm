@@ -315,6 +315,7 @@ impl Failure {
         let session = if self.agent == "orchestrator" {
             let body = ContinueChat {
                 old_session: self.session.clone(),
+                attempt: Some(uuid::Uuid::now_v7().to_string()),
                 provider: next.provider.into(),
                 model: Some(next.model.clone()),
                 effort: Some(next.effort.clone()),
@@ -416,7 +417,8 @@ pub(super) async fn wait_ready(
     tokio::time::timeout(READY_BUDGET, async {
         loop {
             tokio::time::sleep(POLL_INTERVAL).await;
-            let listing = run_cli(app, call.args(&["agents", "--json"]), None).await?;
+            let listing =
+                run_cli(app, call.args(&["agents", "--json", "--for-switch"]), None).await?;
             let rows: Value =
                 serde_json::from_str(&listing).map_err(|_| conflict("Invalid runner listing"))?;
             let row = rows["agents"]

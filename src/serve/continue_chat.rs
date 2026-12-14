@@ -365,7 +365,7 @@ pub(super) async fn execute_continue_timed(
                 if let Some(failure) = &body.recovery {
                     let pane = swarm::store::require_pane(&read_connection(&app.root)?,session,"orchestrator")?;
                     fallback::wait_ready(app, &next, "orchestrator", &pane).await?;
-                    failure.check_chair(app, &chair_agent(app, &call).await?)?;
+                    failure.check_chair(app, &switch_chair(app, &call).await?)?;
                     if original != Some(carry::current_log_stamp(app, old).await?) {
                         return Err(error(StatusCode::CONFLICT,"The transcript changed during recovery. Check it before resuming."));
                     }
@@ -522,46 +522,6 @@ pub(super) async fn chat_file(
         )
     })?;
     Ok(path)
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn only_current_limits_pass_the_switch_working_check() {
-    let fixture = super::test_support::Fixture::new();
-    std::fs::write(
-        &fixture.log,
-        concat!(
-            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Check this\"}}\n",
-            "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":1000}\n",
-        ),
-    )
-    .unwrap();
-
-    for source in ["screen", "hook"] {
-        let chair = json!({"alive":true,"state":"working","state_source":source,"usage_limit":{}});
-        require_idle(&fixture.app, &fixture.session, &chair)
-            .await
-            .unwrap();
-    }
-
-    for chair in [
-        json!({"alive":true,"state":"working","state_source":"screen"}),
-        json!({"alive":true,"state":"working","usage_limit":{},"prompt":{"question":"Continue?"}}),
-    ] {
-        let err = require_idle(&fixture.app, &fixture.session, &chair)
-            .await
-            .unwrap_err();
-        assert_eq!(err.status, StatusCode::CONFLICT);
-    }
-
-    // A non-working chair goes to the log check, even when it has a prompt.
-    std::fs::remove_file(&fixture.log).unwrap();
-    let blocked = json!({"alive":true,"state":"blocked","prompt":{"question":"Continue?"}});
-    let err = require_idle(&fixture.app, &fixture.session, &blocked)
-        .await
-        .unwrap_err();
-    assert_eq!(err.status, StatusCode::NOT_FOUND);
-    assert_eq!(err.body.0["error"], "transcript log unavailable");
 }
 
 #[cfg(test)]

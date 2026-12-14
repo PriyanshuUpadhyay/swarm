@@ -309,7 +309,8 @@ fn collect_agents(
         };
 
         // The old warning may still be visible while a newer send or hook starts a turn.
-        let usage_limit = usage_limit.filter(|_| switch_state.is_none() && current_warning(&row, now));
+        let usage_limit =
+            usage_limit.filter(|_| switch_state.is_none() && current_warning(&row, now));
 
         let (state, write) = if switch_state.is_some() {
             (switch_state, None)

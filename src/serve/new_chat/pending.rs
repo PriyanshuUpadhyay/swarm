@@ -84,7 +84,7 @@ pub(in crate::serve) async fn new_chat_now(
 ) -> Result<(Value, Pending), ApiError> {
     let (_, launch) = checked_start(app, body).await?;
     let cwd = &launch.body.cwd;
-    let session = open_session(app, cwd).await?;
+    let session = open_session(app, cwd, None).await?;
 
     let mut pending = Pending {
         app: app.clone(),
@@ -94,12 +94,11 @@ pub(in crate::serve) async fn new_chat_now(
     };
     if let Err(err) = launch_chair(
         app,
-        &launch.body,
-        &launch.role,
-        launch.account.as_deref(),
+        &launch,
         cwd,
         &session,
         launch.body.model.is_none(),
+        None,
     )
     .await
     {

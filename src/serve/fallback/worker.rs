@@ -67,7 +67,7 @@ impl Failure {
         seq: i64,
         attempt: &mut Attempt,
     ) -> Result<(), ApiError> {
-        let listing = run_cli(app, call.args(&["agents", "--json"]), None).await?;
+        let listing = run_cli(app, call.args(&["agents", "--json", "--for-switch"]), None).await?;
         let rows: Value =
             serde_json::from_str(&listing).map_err(|_| conflict("Invalid worker listing"))?;
         let row = rows["agents"]
