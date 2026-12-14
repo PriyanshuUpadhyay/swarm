@@ -54,6 +54,10 @@ class ArchiveTests(unittest.TestCase):
             return {'ok': True, 'resumed': not self.live_pane}
         return {'ok': True}
 
+    def test_lead_restart_uses_the_automated_resume_path(self):
+        self.swarm.resume_chat('lead')
+        self.assertEqual(self.posts, [('/api/chat/resume', {'session': 'lead', 'flow_archived': False})])
+
     def test_recent_archives_and_chair_history(self):
         self.store.set_meta('lead_session_id', 'lead')
         self.review['continuation_of'] = 'previous'

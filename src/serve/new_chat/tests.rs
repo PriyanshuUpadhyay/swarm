@@ -321,15 +321,16 @@ async fn flow_resume_keeps_the_archive_on_failure_and_reuses_a_live_chair() {
     );
     assert_eq!(archive_time(), Some(42));
 
-    std::fs::write(&fixture.app.cli, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
-    assert_eq!(resume(true).await.unwrap_err().text(), "refused");
+    std::fs::write(&fixture.app.cli, "#!/bin/sh\necho \"$*\" >&2\nexit 1\n").unwrap();
+    let automated = "launch orchestrator chat --resume --automated";
+    assert_eq!(resume(true).await.unwrap_err().text(), automated);
     assert_eq!(archive_time(), Some(42));
 
     // A stopped host may have left its old pane id. Only a live pane avoids launch.
     let adapter = fixture.app.root.join("adapters/tmux-swarm.conf");
     swarm::store::set_pane(&db, &fixture.session, "orchestrator", "%1").unwrap();
     std::fs::write(&adapter, "list = true\n").unwrap();
-    assert_eq!(resume(true).await.unwrap_err().text(), "refused");
+    assert_eq!(resume(true).await.unwrap_err().text(), automated);
     assert_eq!(archive_time(), Some(42));
 
     let listed = |line: &str, screen: &str| {

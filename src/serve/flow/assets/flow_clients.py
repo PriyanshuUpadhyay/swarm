@@ -333,10 +333,9 @@ class SwarmClient:
             payload["flow_followup"] = True
         self._req("POST", "/api/chat/send", payload, timeout=SEND_TIMEOUT_SECS)
 
-    def resume_chat(self, session_id: str, *, flow_archived: bool | None = None) -> dict[str, Any]:
-        body: dict[str, Any] = {"session": session_id}
-        if flow_archived is not None:
-            body["flow_archived"] = flow_archived
+    def resume_chat(self, session_id: str, *, flow_archived: bool = False) -> dict[str, Any]:
+        # Omitting flow_archived selects a manual restart, even for the persistent Lead.
+        body = {"session": session_id, "flow_archived": flow_archived}
         res = self._req("POST", "/api/chat/resume", body, timeout=RESUME_TIMEOUT_SECS)
         return res if isinstance(res, dict) else {}
 

@@ -24,7 +24,9 @@ pub(super) async fn run(
         Target::Live(pane) => Ok((pane, false)),
         Target::Launch(call) => {
             // The CLI unarchives after spawn. Never undo a separate owner's unarchive on failure.
-            let output = run_cli_in_cwd(app, launch(&call), None, remaining(deadline)?).await?;
+            let mut restart = launch(&call);
+            restart.args.push(swarm::bus::AUTOMATED_FLAG.into());
+            let output = run_cli_in_cwd(app, restart, None, remaining(deadline)?).await?;
             Ok((output, true))
         }
     }
