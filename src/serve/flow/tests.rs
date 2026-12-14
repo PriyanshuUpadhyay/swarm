@@ -91,6 +91,21 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
     let _ = post_route(
         &fixture.app,
         "/api/flow/setup",
+        json!({
+            "step": "monitor",
+            "enabled": true,
+            "channel_ids": ["C0BQULE3LAY"],
+            "include_patterns": ["new spike"],
+            "exclude_patterns": [],
+            "reply_in_thread": true
+        }),
+    )
+    .await
+    .unwrap();
+
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/setup",
         json!({ "step": "bridge_install" }),
     )
     .await
@@ -103,6 +118,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
     assert!(dir.join("config.json").is_file());
     assert!(dir.join("prompts/lead.md").is_file());
     assert!(dir.join("prompts/slack-mention.md").is_file());
+    assert!(dir.join("prompts/slack-monitor.md").is_file());
     assert!(dir.join("prompts/linear-task.md").is_file());
     assert!(dir.join("prompts/pr-review.md").is_file());
 
@@ -122,7 +138,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
     );
 
     let rows = setup_json["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 9);
 
     for id in [
         "composio_project",
@@ -130,6 +146,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
         "slack",
         "github",
         "linear",
+        "monitor",
         "prompts",
         "bridge",
     ] {
@@ -151,6 +168,17 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
     .await
     .unwrap_err();
     assert_eq!(bad_proj.status, StatusCode::BAD_REQUEST);
+
+    for ch in ["D04GJUU8820", "bad-chan", ""] {
+        let bad_mon = post_route(
+            &fixture.app,
+            "/api/flow/setup",
+            json!({ "step": "monitor", "enabled": true, "channel_ids": [ch] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_mon.status, StatusCode::BAD_REQUEST, "channel={ch}");
+    }
 
     for repo in ["not-a-repo", "acme/..", "acme/bad repo"] {
         let bad_repo = post_route(

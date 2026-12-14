@@ -21,6 +21,7 @@ pub(in crate::serve::flow) struct SetupPrefill {
     pub(in crate::serve::flow) slack_role: String,
     pub(in crate::serve::flow) linear_role: String,
     pub(in crate::serve::flow) github_role: String,
+    pub(in crate::serve::flow) monitor_role: String,
     pub(in crate::serve::flow) slack_enabled: bool,
     pub(in crate::serve::flow) slack_team_id: String,
     pub(in crate::serve::flow) slack_workspace_url: String,
@@ -38,6 +39,12 @@ pub(in crate::serve::flow) struct SetupPrefill {
     pub(in crate::serve::flow) linear_label_id: String,
     pub(in crate::serve::flow) linear_label_name: String,
     pub(in crate::serve::flow) linear_poll_interval_secs: u64,
+    pub(in crate::serve::flow) monitor_enabled: bool,
+    pub(in crate::serve::flow) monitor_channel_ids: String,
+    pub(in crate::serve::flow) monitor_include_patterns: String,
+    pub(in crate::serve::flow) monitor_exclude_patterns: String,
+    pub(in crate::serve::flow) monitor_reply_in_thread: bool,
+    pub(in crate::serve::flow) monitor_poll_interval_secs: u64,
     pub(in crate::serve::flow) prompts_dir: String,
 }
 
@@ -177,11 +184,12 @@ fn workspace_row(cfg: &FlowConfig, config_err: Option<&str>) -> (bool, Value) {
 
     if ws_ok {
         let detail = format!(
-            "{} · {} ({}) · roles {}/{}/{}",
+            "{} · {} ({}) · roles {}/{}/{}/{}",
             cfg.github.repo,
             cfg.swarm.project_cwd,
             cfg.github.base_branch,
             cfg.swarm.roles.slack_mention,
+            cfg.swarm.roles.slack_monitor,
             cfg.swarm.roles.linear,
             cfg.swarm.roles.github_pr
         );
@@ -326,8 +334,48 @@ fn linear_row(cfg: &FlowConfig) -> Value {
     )
 }
 
+fn monitor_row(cfg: &FlowConfig) -> Value {
+    const TITLE: &str = "7. Monitoring channels (optional)";
+    let poll = cfg.monitor_poll_interval_secs;
+    if !cfg.monitor.enabled {
+        return row_json(
+            "monitor",
+            TITLE,
+            "ok",
+            format!("Optional · disabled (polls Slack alert channels every {poll} s via Composio)"),
+            ("monitor", "Enable"),
+        );
+    }
+
+    if !cfg.monitor.channel_ids.is_empty() {
+        let mode = if cfg.monitor.reply_in_thread {
+            "auto-replies in thread"
+        } else {
+            "self-DM only"
+        };
+        return row_json(
+            "monitor",
+            TITLE,
+            "ok",
+            format!(
+                "Channels {} · {mode} ({poll} s poll)",
+                cfg.monitor.channel_ids.join(", ")
+            ),
+            ("monitor", "Edit"),
+        );
+    }
+
+    row_json(
+        "monitor",
+        TITLE,
+        "needs_action",
+        "Enabled, but no Slack monitoring channel ID is configured",
+        ("monitor", "Configure"),
+    )
+}
+
 fn prompts_row(prompts_dir: &Path) -> Value {
-    const TITLE: &str = "7. Multi-agent prompts";
+    const TITLE: &str = "8. Multi-agent prompts";
     let missing: Vec<&str> = PROMPT_FILES
         .iter()
         .filter(|(name, _)| !prompts_dir.join(name).is_file())
@@ -362,7 +410,7 @@ fn bridge_row(
     probes: &LiveProbes,
     ready_to_install: bool,
 ) -> Value {
-    const TITLE: &str = "8. Bridge & listener";
+    const TITLE: &str = "9. Bridge & listener";
     let current = bridge_assets_current(&env.bridge_dir);
 
     if probes.bridge_ok && (!cfg.slack.enabled || probes.listener_ok) && current {
@@ -433,6 +481,7 @@ fn build_prefill(
         slack_role: cfg.swarm.roles.slack_mention.clone(),
         linear_role: cfg.swarm.roles.linear.clone(),
         github_role: cfg.swarm.roles.github_pr.clone(),
+        monitor_role: cfg.swarm.roles.slack_monitor.clone(),
 
         slack_enabled: cfg.slack.enabled,
         slack_team_id: cfg.slack.team_id.clone(),
@@ -453,6 +502,12 @@ fn build_prefill(
         linear_label_id: cfg.linear.label_id.clone(),
         linear_label_name: cfg.linear.label_name.clone(),
         linear_poll_interval_secs: cfg.linear_poll_interval_secs,
+        monitor_enabled: cfg.monitor.enabled,
+        monitor_channel_ids: cfg.monitor.channel_ids.join(", "),
+        monitor_include_patterns: cfg.monitor.include_patterns.join(", "),
+        monitor_exclude_patterns: cfg.monitor.exclude_patterns.join(", "),
+        monitor_reply_in_thread: cfg.monitor.reply_in_thread,
+        monitor_poll_interval_secs: cfg.monitor_poll_interval_secs,
         prompts_dir: prompts_dir.to_string_lossy().into_owned(),
     }
 }
@@ -503,6 +558,7 @@ pub(in crate::serve::flow) fn read_setup(env: &FlowEnv) -> Value {
             row_slack,
             github_row(&cfg, probes.gh_login.as_deref()),
             linear_row(&cfg),
+            monitor_row(&cfg),
             prompts_row(&prompts_dir),
             bridge_row(env, &cfg, &probes, ready_to_install),
         ],

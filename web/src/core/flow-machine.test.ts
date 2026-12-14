@@ -38,6 +38,7 @@ function richFlowSnapshot(): FlowSnapshot {
       makeFlowItem({ item_key: "github_pr:2527", source: "github_pr", status: "open", holding_worker_ids: ["worker-perm", "reviewer-diff", "worker-null"], title: "Review PR #2527", swarm_session_id: "sess-2527", swarm_workspace: "/tmp/work/demo/wt/feat-artifact-pics", source_url: "https://github.com/acme/demo/pull/2527", created_unix_secs: NOW - 100 }),
       makeFlowItem({ item_key: "slack_mention:C1:90", source: "slack_mention", status: "waiting", title: "Slack #eng: undated fallback", swarm_session_id: "sess-wait", swarm_workspace: "/tmp/work/demo/wt/mcp-undated", created_unix_secs: NOW - 150 }),
       makeFlowItem({ item_key: "slack_mention:C2:50", source: "slack_mention", status: "skipped", title: "Slack #design: check typo", swarm_session_id: "sess-chair-skip", swarm_workspace: "/tmp/work/demo/wt/check-copy", created_unix_secs: NOW - 250, replied_unix_secs: NOW - 220 }),
+      makeFlowItem({ item_key: "slack_monitor:C0BQULE3LAY:1797213618.104159", source: "slack_monitor", status: "replied", title: "Monitor #cf-monitoring: llm call failures", swarm_session_id: "sess-mon", swarm_workspace: "/tmp/work/demo/wt/rca-llm", draft_pr_url: "https://github.com/acme/demo/pull/3001", created_unix_secs: NOW - 210, replied_unix_secs: NOW - 190 }),
       makeFlowItem({ item_key: "github_pr:2522", source: "github_pr", status: "done", title: "Review PR #2522", swarm_session_id: "sess-done", swarm_workspace: "/tmp/work/demo/wt/refactor-cal", created_unix_secs: NOW - 300, replied_unix_secs: NOW - 280 }),
       makeFlowItem({ item_key: "github_pr:2519", source: "github_pr", status: "delivery_failed", title: "Review PR #2519", swarm_session_id: "sess-deliv-fail", swarm_workspace: "/tmp/work/demo/wt/feat-people", created_unix_secs: NOW - 400, replied_unix_secs: NOW - 350 }),
     ],
@@ -72,7 +73,7 @@ describe("Flow state-machine model", () => {
     expect(model.preLeadExits.map((e) => e.badge)).toEqual(["Intake failed", "Lead failed", "Seeded"]);
     expect(model.preLeadExits.map((e) => e.canResend)).toEqual([false, true, false]);
     expect(model.preLeadExits[1].track).toEqual(["done", "failed", "todo", "todo", "todo"]);
-    expect(model.counts).toEqual({ all: 8, active: 2, needsInput: 1, failed: 1 });
+    expect(model.counts).toEqual({ all: 9, active: 2, needsInput: 1, failed: 1 });
 
     const pr2527 = rowByKey(model.decisionRows, "github_pr:2527");
     expect(pr2527.badge).toBe("Follow-up");
@@ -83,13 +84,17 @@ describe("Flow state-machine model", () => {
 
     expect(rowByKey(model.decisionRows, "github_pr:2532")).toMatchObject({ badge: "Starting", sessionId: null });
     expect(rowByKey(model.decisionRows, "slack_mention:C2:50")).toMatchObject({ track: ["done", "done", "done", "ended", "bypass"], sessionId: "sess-chair-skip" });
+    expect(rowByKey(model.decisionRows, "slack_monitor:C0BQULE3LAY:1797213618.104159").stages[4]).toMatchObject({
+      headline: "Delivered (replied)",
+      detail: "Slack thread + Draft PR",
+    });
     // Title falls back to the linked intake event when the standalone skip event carries title=null.
     expect(rowByKey(model.decisionRows, "slack_mention:C9:12")).toMatchObject({ kind: "lead_skip", title: "Slack #general: thanks!", track: ["done", "done", "ended", "bypass", "bypass"] });
     expect(rowByKey(model.decisionRows, "slack_mention:C4:81")).toMatchObject({ kind: "notify_dm", track: ["done", "done", "done", "bypass", "done"] });
     expect(rowByKey(model.decisionRows, "github_pr:2522").track).toEqual(["done", "done", "done", "done", "ended"]);
     expect(rowByKey(model.decisionRows, "github_pr:2519")).toMatchObject({ track: ["done", "done", "done", "done", "failed"], sessionId: "sess-deliv-fail" });
 
-    expect(filterDecisionRows(model.decisionRows, "all", true)).toHaveLength(6);
+    expect(filterDecisionRows(model.decisionRows, "all", true)).toHaveLength(7);
     expect(filterDecisionRows(model.decisionRows, "needs_input", false)).toHaveLength(1);
     expect(filterDecisionRows(model.decisionRows, "failed", false)).toHaveLength(1);
     expect(filterDecisionRows(model.decisionRows, "active", false)).toHaveLength(2);

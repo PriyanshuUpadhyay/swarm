@@ -46,6 +46,9 @@ fn default_base_branch() -> String {
 fn default_label_name() -> String {
     DEFAULT_LABEL_NAME.into()
 }
+fn default_monitor_include_patterns() -> Vec<String> {
+    vec!["new spike".into()]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(in crate::serve::flow) struct RolesConfig {
@@ -55,6 +58,8 @@ pub(in crate::serve::flow) struct RolesConfig {
     pub(in crate::serve::flow) linear: String,
     #[serde(default = "default_chat_role")]
     pub(in crate::serve::flow) github_pr: String,
+    #[serde(default = "default_chat_role")]
+    pub(in crate::serve::flow) slack_monitor: String,
 }
 
 impl Default for RolesConfig {
@@ -63,6 +68,7 @@ impl Default for RolesConfig {
             slack_mention: default_chat_role(),
             linear: default_build_role(),
             github_pr: default_chat_role(),
+            slack_monitor: default_chat_role(),
         }
     }
 }
@@ -187,6 +193,32 @@ impl Default for GithubSection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(in crate::serve::flow) struct MonitorSection {
+    #[serde(default)]
+    pub(in crate::serve::flow) enabled: bool,
+    #[serde(default)]
+    pub(in crate::serve::flow) channel_ids: Vec<String>,
+    #[serde(default = "default_monitor_include_patterns")]
+    pub(in crate::serve::flow) include_patterns: Vec<String>,
+    #[serde(default)]
+    pub(in crate::serve::flow) exclude_patterns: Vec<String>,
+    #[serde(default = "default_true")]
+    pub(in crate::serve::flow) reply_in_thread: bool,
+}
+
+impl Default for MonitorSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            channel_ids: Vec::new(),
+            include_patterns: default_monitor_include_patterns(),
+            exclude_patterns: Vec::new(),
+            reply_in_thread: default_true(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(in crate::serve::flow) struct FlowConfig {
     #[serde(default = "default_host")]
     pub(in crate::serve::flow) listen_host: String,
@@ -208,6 +240,8 @@ pub(in crate::serve::flow) struct FlowConfig {
     pub(in crate::serve::flow) linear_poll_interval_secs: u64,
     #[serde(default = "default_poll_secs")]
     pub(in crate::serve::flow) github_poll_interval_secs: u64,
+    #[serde(default = "default_poll_secs")]
+    pub(in crate::serve::flow) monitor_poll_interval_secs: u64,
     #[serde(default = "default_watcher_secs")]
     pub(in crate::serve::flow) watcher_interval_secs: u64,
     #[serde(default)]
@@ -218,6 +252,8 @@ pub(in crate::serve::flow) struct FlowConfig {
     pub(in crate::serve::flow) linear: LinearSection,
     #[serde(default)]
     pub(in crate::serve::flow) github: GithubSection,
+    #[serde(default)]
+    pub(in crate::serve::flow) monitor: MonitorSection,
 }
 
 pub(in crate::serve::flow) fn default_pause_file(dir: &Path) -> PathBuf {
@@ -243,6 +279,7 @@ impl FlowConfig {
             webhook_secret_keychain_service: default_keychain_service(),
             linear_poll_interval_secs: default_poll_secs(),
             github_poll_interval_secs: default_poll_secs(),
+            monitor_poll_interval_secs: default_poll_secs(),
             watcher_interval_secs: default_watcher_secs(),
             swarm: SwarmSection {
                 api_url: env.swarm_api_url.clone(),
@@ -252,6 +289,7 @@ impl FlowConfig {
             slack: SlackSection::default(),
             linear: LinearSection::default(),
             github: GithubSection::default(),
+            monitor: MonitorSection::default(),
         }
     }
 
@@ -392,6 +430,21 @@ pub(super) fn validate_branch(branch: &str) -> Result<String, StepError> {
             .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
         return Err(StepError::BadRequest("Invalid base branch name.".into()));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub(super) fn validate_monitor_channel_id(id: &str) -> Result<String, StepError> {
+    let trimmed = id.trim();
+    let valid = (2..=32).contains(&trimmed.len())
+        && matches!(trimmed.as_bytes().first(), Some(b'C' | b'G'))
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    if !valid {
+        return Err(StepError::BadRequest(format!(
+            "Invalid Slack monitoring channel ID `{trimmed}` (expected C... or G..., not a DM)."
+        )));
     }
     Ok(trimmed.to_owned())
 }

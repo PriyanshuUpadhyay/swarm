@@ -33,6 +33,7 @@ from flow_intake import (
     run_linear_poll_once as _run_linear_poll_once,
 )
 from flow_lead import pump_lead_queue_once as _pump_lead_queue_once
+from flow_monitor import run_monitor_poll_once as _run_monitor_poll_once
 from flow_store import Store
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -208,6 +209,9 @@ class Bridge:
     def run_github_poll_once(self) -> int:
         return _run_github_poll_once(self)
 
+    def run_monitor_poll_once(self) -> int:
+        return _run_monitor_poll_once(self)
+
     def poll_completions_once(self, now_unix_secs: float | None = None) -> int:
         return _poll_completions_once(self, now_unix_secs=now_unix_secs)
 
@@ -344,6 +348,7 @@ def _start_poll_threads(bridge: Bridge, config: dict[str, Any], stop_event: thre
         ("completions", bridge.poll_completions_once, max(10, int(config["watcher_interval_secs"])), 0),
         ("linear", bridge.run_linear_poll_once, max(30, int(config["linear_poll_interval_secs"])), 15),
         ("github", bridge.run_github_poll_once, max(30, int(config["github_poll_interval_secs"])), 5),
+        ("monitor", bridge.run_monitor_poll_once, max(30, int(config.get("monitor_poll_interval_secs", 60))), 10),
     ]
     for name, fn, interval, delay in threads:
         threading.Thread(target=loop, args=(name, fn, interval, delay), daemon=True).start()

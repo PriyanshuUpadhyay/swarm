@@ -99,6 +99,7 @@ def _render_lead_bootstrap(bridge: Bridge, batch_text: str) -> str:
         "slack_role": bridge.swarm_role("slack_mention"),
         "linear_role": bridge.swarm_role("linear"),
         "github_role": bridge.swarm_role("github_pr"),
+        "monitor_role": bridge.swarm_role("slack_monitor"),
         "initial_triggers": batch_text,
     }
     return render_template(bridge.load_prompt_template("lead.md"), values)

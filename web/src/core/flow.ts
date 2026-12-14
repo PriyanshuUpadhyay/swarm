@@ -109,6 +109,7 @@ export type SetupPrefill = {
   slack_role: string;
   linear_role: string;
   github_role: string;
+  monitor_role: string;
   slack_enabled: boolean;
   slack_team_id: string;
   slack_workspace_url: string;
@@ -126,6 +127,12 @@ export type SetupPrefill = {
   linear_label_id: string;
   linear_label_name: string;
   linear_poll_interval_secs: number;
+  monitor_enabled: boolean;
+  monitor_channel_ids: string;
+  monitor_include_patterns: string;
+  monitor_exclude_patterns: string;
+  monitor_reply_in_thread: boolean;
+  monitor_poll_interval_secs: number;
   prompts_dir: string;
 };
 
@@ -163,6 +170,7 @@ export function waitingCount(snapshot: FlowSnapshot | null): number | null {
 export function sourceLabel(source: string): string {
   switch (source) {
     case "slack_mention": return "Slack";
+    case "slack_monitor": return "Monitor";
     case "github_pr": return "GitHub PR";
     case "linear": return "Linear";
     default: return source.replaceAll("_", " ");

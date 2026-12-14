@@ -116,25 +116,29 @@ function isFinishedChatStatus(status: string): status is FinishedChatStatus {
 
 function describeFinishedChat(
   status: FinishedChatStatus,
+  source: string,
   glyph: ReturnType<typeof itemGlyph>,
   draftPrUrl: string | null,
   wt: string | null,
   base: ChatStatusBase,
 ): ChatStatusView {
   switch (status) {
-    case "replied":
+    case "replied": {
+      const isMonitor = source === "slack_monitor";
+      const deliveredTarget = isMonitor ? "Slack thread" : "Self-DM";
       return {
         ...base,
         track: ["done", "done", "done", "done", "done"],
         badge: glyph.label,
         badgeTone: "done",
         glyphStatus: glyph.status,
-        detail: [wt, draftPrUrl ? "Draft PR attached" : "Self-DM replied"].filter(Boolean).join(" · "),
+        detail: [wt, draftPrUrl ? "Draft PR attached" : `${deliveredTarget} replied`].filter(Boolean).join(" · "),
         chatDetail: "Finished · reply recorded",
         deliverHeadline: "Delivered (replied)",
-        deliverDetail: draftPrUrl ? "Self-DM + Draft PR" : "Self-DM delivered",
-        deliverConn: "DM",
+        deliverDetail: draftPrUrl ? `${deliveredTarget} + Draft PR` : `${deliveredTarget} delivered`,
+        deliverConn: isMonitor ? "Thread" : "DM",
       };
+    }
 
     case "done":
       return {
@@ -190,7 +194,7 @@ function describeChatStatus(
   };
 
   if (isFinishedChatStatus(item.status)) {
-    return describeFinishedChat(item.status, glyph, item.draft_pr_url, wt, base);
+    return describeFinishedChat(item.status, item.source, glyph, item.draft_pr_url, wt, base);
   }
   if (glyph.status === "error") return describeFailedChat(item.status, glyph.label, wt);
   if (item.status === "open") return describeOpenChat(wt, hasFollowup, workers, holdingWorkers);

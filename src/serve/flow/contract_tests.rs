@@ -336,7 +336,9 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "webhook_secret_keychain_service",
         "linear_poll_interval_secs",
         "github_poll_interval_secs",
+        "monitor_poll_interval_secs",
         "watcher_interval_secs",
+        "monitor",
     ] {
         assert!(cfg_json.get(key).is_some(), "FlowConfig missing key {key}");
     }

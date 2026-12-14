@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "../components/ui/button";
+import { BridgeDialog, MonitorDialog, PromptsDialog } from "./flow-setup-dialogs-ops";
 import { CopyLine, DialogShell, Field, SaveFooter, StepBox, SwitchRow, type StepProps } from "./flow-setup-shared";
 
 function ComposioCliDialog({ busy, onClose, onCheck }: StepProps) {
@@ -74,6 +75,7 @@ function WorkspaceDialog({ prefill, busy, submit, onClose }: StepProps) {
   const [slackRole, setSlackRole] = useState(prefill.slack_role);
   const [linearRole, setLinearRole] = useState(prefill.linear_role);
   const [githubRole, setGithubRole] = useState(prefill.github_role);
+  const [monitorRole, setMonitorRole] = useState(prefill.monitor_role);
   const [failure, setFailure] = useState<string | null>(null);
 
   async function save() {
@@ -86,6 +88,7 @@ function WorkspaceDialog({ prefill, busy, submit, onClose }: StepProps) {
       slack_role: slackRole.trim() || prefill.slack_role,
       linear_role: linearRole.trim() || prefill.linear_role,
       github_role: githubRole.trim() || prefill.github_role,
+      monitor_role: monitorRole.trim() || prefill.monitor_role,
     });
     if (error) setFailure(error); else onClose();
   }
@@ -100,9 +103,11 @@ function WorkspaceDialog({ prefill, busy, submit, onClose }: StepProps) {
         placeholder="org/repo" disabled={busy} onChange={setRepo} />
       <Field label="Base branch for Draft PRs and PR diffs" value={baseBranch}
         placeholder={prefill.base_branch} disabled={busy} onChange={setBaseBranch} />
-      <div className="grid gap-2 sm:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-2">
         <Field label="Lead & Slack role" value={slackRole}
           placeholder={prefill.slack_role} disabled={busy} onChange={setSlackRole} />
+        <Field label="Monitor RCA Chair role" value={monitorRole}
+          placeholder={prefill.monitor_role} disabled={busy} onChange={setMonitorRole} />
         <Field label="Linear Chair role" value={linearRole}
           placeholder={prefill.linear_role} disabled={busy} onChange={setLinearRole} />
         <Field label="PR review Chair role" value={githubRole}
@@ -270,72 +275,6 @@ function LinearDialog({ prefill, busy, submit, onClose }: StepProps) {
   </DialogShell>;
 }
 
-function PromptsDialog({ prefill, busy, submit, onClose }: StepProps) {
-  const [failure, setFailure] = useState<string | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
-
-  async function write(overwrite: boolean) {
-    setFailure(null);
-    const { error } = await submit({ step: "prompts", overwrite });
-    if (error) setFailure(error); else onClose();
-  }
-
-  return <DialogShell title="7. Multi-agent prompts"
-    description="Your persistent Flow Lead (lead.md) triages every trigger and delegates to worker chats following editable Markdown prompts: Chair plans, spawns Coder (code.complex) and Checker (checker) panes, runs independent Reviewer seats (review.check + review.deep) up to 3 rounds, and opens a Draft PR only after checks and review pass."
-    busy={busy} onClose={onClose} failure={failure} footer={confirmReset ? <>
-      <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmReset(false)}>Keep my edits</Button>
-      <Button type="button" variant="outline" disabled={busy} className="text-failed hover:text-failed"
-        onClick={() => {
-          // write handles errors into local failure state.
-          void write(true);
-        }}>Overwrite all prompts</Button>
-    </> : <>
-      <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Close</Button>
-      <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmReset(true)}>Reset all defaults</Button>
-      <Button type="button" disabled={busy} onClick={() => {
-        // write handles errors into local failure state.
-        void write(false);
-      }}>{busy ? "Writing…" : "Write missing defaults"}</Button>
-    </>}>
-    <div className="grid gap-2">
-      <p className="text-xs text-muted-foreground">Prompt folder (lead.md, slack-mention.md, linear-task.md, pr-review.md):</p>
-      <CopyLine text={prefill.prompts_dir} what="prompts folder path" />
-      {confirmReset && <p role="alert" className="text-xs text-failed">
-        Overwriting replaces your local edits in lead.md, slack-mention.md, linear-task.md, and pr-review.md with Swarm defaults.
-      </p>}
-    </div>
-  </DialogShell>;
-}
-
-function BridgeDialog({ listenUrl, busy, submit, onClose }: StepProps) {
-  const [failure, setFailure] = useState<string | null>(null);
-
-  async function run(step: "bridge_install" | "bridge_uninstall") {
-    setFailure(null);
-    const { error } = await submit({ step });
-    if (error) setFailure(error); else onClose();
-  }
-
-  return <DialogShell title="8. Install & start local Flow bridge"
-    description={`Writes Swarm's bundled bridge.py, run-listener.sh, config.json, and missing prompt files, stores a random HMAC signing secret in macOS Keychain, and loads both local LaunchAgents (flow-composio-bridge on ${listenUrl} and flow-composio-listener).`}
-    busy={busy} onClose={onClose} failure={failure} footer={<>
-      <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
-      <Button type="button" variant="outline" disabled={busy} className="text-failed hover:text-failed"
-        onClick={() => {
-          // run handles errors into local failure state.
-          void run("bridge_uninstall");
-        }}>Stop & remove jobs</Button>
-      <Button type="button" disabled={busy} onClick={() => {
-        // run handles errors into local failure state.
-        void run("bridge_install");
-      }}>{busy ? "Installing…" : "Install & start"}</Button>
-    </>}>
-    <p className="text-xs text-muted-foreground">
-      Triggered chats run as your normal macOS user in fresh git worktrees using your local tools. The prompt templates instruct every chat to open draft PRs and draft replies only and wait for your approval before merging or posting publicly.
-    </p>
-  </DialogShell>;
-}
-
 export function SetupDialog(props: StepProps & { step: string }) {
   switch (props.step) {
     case "composio_cli": return <ComposioCliDialog {...props} />;
@@ -344,6 +283,7 @@ export function SetupDialog(props: StepProps & { step: string }) {
     case "slack": return <SlackDialog {...props} />;
     case "github": return <GithubDialog {...props} />;
     case "linear": return <LinearDialog {...props} />;
+    case "monitor": return <MonitorDialog {...props} />;
     case "prompts": return <PromptsDialog {...props} />;
     case "bridge_install": return <BridgeDialog {...props} />;
     default: return null;

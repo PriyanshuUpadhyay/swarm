@@ -16,8 +16,9 @@ pub(super) use rows::read_setup;
 
 use config::{
     DEFAULT_LABEL_NAME, RolesConfig, default_api_url, default_build_role, default_chat_role,
-    default_true, effective_composio_project, save_config, validate_branch, validate_project_name,
-    validate_repo, validate_role, validate_safe_path,
+    default_true, effective_composio_project, save_config, validate_branch,
+    validate_monitor_channel_id, validate_project_name, validate_repo, validate_role,
+    validate_safe_path,
 };
 use install::{
     BRIDGE_LABEL, LISTENER_LABEL, PROMPT_FILES, ensure_keychain_secret, install_launch_agent,
@@ -82,6 +83,8 @@ pub(in crate::serve) enum SetupRequest {
         linear_role: String,
         #[serde(default = "default_chat_role")]
         github_role: String,
+        #[serde(default = "default_chat_role")]
+        monitor_role: String,
     },
     Slack {
         enabled: bool,
@@ -116,6 +119,17 @@ pub(in crate::serve) enum SetupRequest {
         label_id: String,
         #[serde(default)]
         label_name: String,
+    },
+    Monitor {
+        enabled: bool,
+        #[serde(default)]
+        channel_ids: Vec<String>,
+        #[serde(default)]
+        include_patterns: Vec<String>,
+        #[serde(default)]
+        exclude_patterns: Vec<String>,
+        #[serde(default = "default_true")]
+        reply_in_thread: bool,
     },
     Prompts {
         #[serde(default)]
@@ -188,6 +202,7 @@ fn apply_workspace(
     cfg.swarm.roles.slack_mention = validate_role(&roles.slack_mention)?;
     cfg.swarm.roles.linear = validate_role(&roles.linear)?;
     cfg.swarm.roles.github_pr = validate_role(&roles.github_pr)?;
+    cfg.swarm.roles.slack_monitor = validate_role(&roles.slack_monitor)?;
 
     save_config(&env.bridge_dir, cfg)?;
     Ok(json!({ "notice": "Saved target workspace and Swarm roles." }))
@@ -324,6 +339,53 @@ fn apply_linear(
     Ok(json!({ "notice": notice }))
 }
 
+fn clean_unique_strings(items: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+fn apply_monitor(
+    env: &FlowEnv,
+    cfg: &mut FlowConfig,
+    enabled: bool,
+    channel_ids: Vec<String>,
+    include_patterns: Vec<String>,
+    exclude_patterns: Vec<String>,
+    reply_in_thread: bool,
+) -> Result<Value, StepError> {
+    cfg.monitor.enabled = enabled;
+    if enabled {
+        let mut valid_channels = Vec::new();
+        for raw in clean_unique_strings(channel_ids) {
+            valid_channels.push(validate_monitor_channel_id(&raw)?);
+        }
+        if valid_channels.is_empty() {
+            return Err(StepError::BadRequest(
+                "When Monitoring channels are enabled, add at least one Slack channel ID (C... or G...)."
+                    .into(),
+            ));
+        }
+        cfg.monitor.channel_ids = valid_channels;
+        cfg.monitor.include_patterns = clean_unique_strings(include_patterns);
+        cfg.monitor.exclude_patterns = clean_unique_strings(exclude_patterns);
+        cfg.monitor.reply_in_thread = reply_in_thread;
+    }
+
+    save_config(&env.bridge_dir, cfg)?;
+    let notice = if enabled {
+        "Saved Slack monitoring channel RCA settings."
+    } else {
+        "Disabled Slack monitoring channel intake."
+    };
+    Ok(json!({ "notice": notice }))
+}
+
 fn apply_bridge_install(env: &FlowEnv, cfg: &mut FlowConfig) -> Result<Value, StepError> {
     if cfg.swarm.project_cwd.trim().is_empty() || cfg.github.repo.trim().is_empty() {
         return Err(StepError::BadRequest(
@@ -454,6 +516,7 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
             slack_role,
             linear_role,
             github_role,
+            monitor_role,
         } => with_config_lock(env, |cfg| {
             apply_workspace(
                 env,
@@ -465,6 +528,7 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
                     slack_mention: slack_role,
                     linear: linear_role,
                     github_pr: github_role,
+                    slack_monitor: monitor_role,
                 },
             )
         }),
@@ -516,6 +580,24 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
             label_name,
         } => with_config_lock(env, |cfg| {
             apply_linear(env, cfg, enabled, team_id, label_id, label_name)
+        }),
+
+        SetupRequest::Monitor {
+            enabled,
+            channel_ids,
+            include_patterns,
+            exclude_patterns,
+            reply_in_thread,
+        } => with_config_lock(env, |cfg| {
+            apply_monitor(
+                env,
+                cfg,
+                enabled,
+                channel_ids,
+                include_patterns,
+                exclude_patterns,
+                reply_in_thread,
+            )
         }),
 
         SetupRequest::Prompts { overwrite } => with_config_lock(env, |cfg| {

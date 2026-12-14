@@ -93,6 +93,7 @@ describe("Swarm-native Flow helpers", () => {
 
   it("formats sources and worktree labels", () => {
     expect(sourceLabel("slack_mention")).toBe("Slack");
+    expect(sourceLabel("slack_monitor")).toBe("Monitor");
     expect(sourceLabel("github_pr")).toBe("GitHub PR");
     expect(sourceLabel("linear")).toBe("Linear");
     expect(sourceLabel("custom_hook")).toBe("custom hook");

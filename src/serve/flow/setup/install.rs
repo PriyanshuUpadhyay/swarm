@@ -17,11 +17,15 @@ const LEGACY_LABELS: [&str; 3] = [
     "io.github.priyanshuupadhyay.swarm.flow-proxy",
 ];
 
-pub(super) const PROMPT_FILES: [(&str, &str); 4] = [
+pub(super) const PROMPT_FILES: [(&str, &str); 5] = [
     ("lead.md", include_str!("../assets/prompts/lead.md")),
     (
         "slack-mention.md",
         include_str!("../assets/prompts/slack-mention.md"),
+    ),
+    (
+        "slack-monitor.md",
+        include_str!("../assets/prompts/slack-monitor.md"),
     ),
     (
         "linear-task.md",
@@ -65,6 +69,11 @@ pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 10] = [
     (
         "flow_intake.py",
         include_str!("../assets/flow_intake.py"),
+        0o600,
+    ),
+    (
+        "flow_monitor.py",
+        include_str!("../assets/flow_monitor.py"),
         0o600,
     ),
     (

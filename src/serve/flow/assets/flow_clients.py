@@ -26,8 +26,10 @@ MAX_LINEAR_PAGES = 10
 
 REPLY_PREFIX = "[Flow]"
 SKIP_MARKER = "ACTION: SKIP"
+NEEDS_INPUT_MARKER = "ACTION: NEEDS_INPUT"
 SOURCE_GITHUB_PR = "github_pr"
 SOURCE_SLACK_MENTION = "slack_mention"
+SOURCE_SLACK_MONITOR = "slack_monitor"
 SOURCE_LINEAR = "linear"
 
 # Wire state words emitted by Swarm's AgentState::as_sql (src/agent_state.rs).
