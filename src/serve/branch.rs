@@ -215,6 +215,7 @@ pub(super) async fn branch_chat(
     let create = app.chat_create.lock().await;
     let output = run_cli(&app, new.args(&["session", "new", "lane"]), None).await?;
     drop(create);
+
     let session = output.trim().to_owned();
     if uuid::Uuid::parse_str(&session).is_err() {
         return Err(error(
@@ -223,6 +224,7 @@ pub(super) async fn branch_chat(
         ));
     }
     new.session = Some(session.clone());
+
     // A branch from the first message has no history, so its chat starts new.
     let mut cut_file: Option<CutFile> = None;
     let launched = async {
@@ -238,6 +240,7 @@ pub(super) async fn branch_chat(
                     uuid::Uuid::now_v7().to_string()
                 }
             };
+
             cut_file = Some(cut_guarded(log.path.clone(), offset, provider, id.clone()).await?);
             let chair_arg = format!("{provider}:{id}");
             run_cli(
@@ -248,6 +251,7 @@ pub(super) async fn branch_chat(
             .await?;
             launch.push("--resume");
         }
+
         for (flag, key) in [
             ("--model", "model"),
             ("--effort", "effort"),
@@ -257,12 +261,14 @@ pub(super) async fn branch_chat(
                 launch.extend([flag, value]);
             }
         }
+
         let output = run_cli(&app, new.args(&launch), None).await?;
         first_line(&output)
             .map(str::to_owned)
             .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "swarm returned no pane"))
     }
     .await;
+
     // The cut file is only the new chat's start. A chat that did not start leaves no file behind,
     // but a launch that failed after its pane opened keeps the file that the pane resumes. A
     // request dropped during the write or the launch drops `cut_file`, which removes it.
@@ -282,9 +288,11 @@ pub(super) async fn branch_chat(
             return Err(err);
         }
     };
+
     if let Some(file) = &mut cut_file {
         file.keep();
     }
+
     app.wake_coordinator();
     Ok(Json(
         json!({"ok": true, "session": session, "agent": "orchestrator", "pane": pane, "text": text}),

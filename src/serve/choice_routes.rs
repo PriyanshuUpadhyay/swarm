@@ -102,6 +102,7 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     let saved = choices_store::load(&app.root, false).map_err(choice_error)?;
     let (mut snapshot, discovery) = discover_tree_snapshot(app, &saved.owner, false)?;
     snapshot.as_object_mut().unwrap().remove("version");
+
     let first_tree = tree::build(&snapshot, &saved.owner);
     let mut discovered_owner = saved.owner.clone();
     remember_projects(&mut discovered_owner, &first_tree);
@@ -111,6 +112,7 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     } else {
         first_tree
     };
+
     let mut normalized_state = saved.state.clone();
     normalized_state.record_first_sight(&tree);
     let needs_tabs = tree.projects.iter().flat_map(|p| &p.workspaces).any(|w| {
@@ -119,11 +121,13 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
         })
     });
     let needs_keys = saved.owner.clone().forget_gone_chats(&tree);
+
     let saved = if normalized_state != saved.state || needs_tabs || needs_projects || needs_keys {
         choices_store::update(&app.root, Some(&saved.revision), |owner, state| {
             state.record_first_sight(&tree);
             owner.forget_gone_chats(&tree);
             remember_projects(owner, &tree);
+
             for p in &tree.projects {
                 for w in &p.workspaces {
                     let strip = owner
@@ -139,6 +143,7 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     } else {
         saved
     };
+
     let mut cache = app.tree_cache.lock().unwrap();
     cache.discovery = discovery;
     if cache.snapshot != snapshot || cache.revision != saved.revision {

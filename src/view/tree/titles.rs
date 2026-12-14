@@ -17,17 +17,6 @@ pub fn archived_chats(
     SessionIndex::new(snapshot).archived_chats(workspace, owner)
 }
 
-/// Resolve the archive picker’s titles against the same history as the sidebar.
-pub fn archived_titles(snapshot: &Value, owner: &OwnerChoices) -> BTreeMap<String, String> {
-    let index = SessionIndex::new(snapshot);
-    index
-        .archived
-        .keys()
-        .flat_map(|workspace| index.archived_chats(workspace, owner))
-        .map(|chat| (chat.id, chat.title))
-        .collect()
-}
-
 pub(super) struct SessionIndex<'a> {
     by_id: BTreeMap<&'a str, &'a Value>,
     archived: BTreeMap<&'a str, Vec<&'a Value>>,
@@ -37,6 +26,7 @@ impl<'a> SessionIndex<'a> {
     pub(super) fn new(snapshot: &'a Value) -> Self {
         let mut by_id = BTreeMap::new();
         let mut archived = BTreeMap::<_, Vec<_>>::new();
+
         for list in ["sessions", "archived"] {
             for s in snapshot[list].as_array().into_iter().flatten() {
                 if let Some(id) = s["id"].as_str() {
@@ -49,6 +39,7 @@ impl<'a> SessionIndex<'a> {
                 }
             }
         }
+
         Self { by_id, archived }
     }
 
@@ -60,6 +51,7 @@ impl<'a> SessionIndex<'a> {
             .by_id
             .range::<&str, _>((Excluded(id), Unbounded))
             .next();
+
         let mut length = 8.min(id.len());
         for (other, _) in [before, after].into_iter().flatten() {
             while length < id.len() && other.starts_with(&id[..length]) {
@@ -97,6 +89,7 @@ impl<'a> SessionIndex<'a> {
             .flatten()
             .filter_map(|s| {
                 let id = s["id"].as_str()?.to_owned();
+
                 let title = nonblank(owner.chat_names.get(self.key(&id)).map(String::as_str))
                     .or_else(|| nonblank(s["title"].as_str()))
                     .unwrap_or_else(|| {
@@ -106,6 +99,7 @@ impl<'a> SessionIndex<'a> {
                             self.short_id(&id)
                         )
                     });
+
                 Some(ArchivedChat {
                     title,
                     archived_at: s["archivedAt"].as_i64().unwrap_or_default(),
@@ -113,6 +107,7 @@ impl<'a> SessionIndex<'a> {
                 })
             })
             .collect();
+
         chats.sort_by(|a, b| {
             b.archived_at
                 .cmp(&a.archived_at)

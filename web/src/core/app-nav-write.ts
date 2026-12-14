@@ -9,6 +9,7 @@ import { navRows, type ChoiceOp } from "./nav";
 export function writeChoice(app: App, op: ChoiceOp): Promise<boolean> {
   const hadRevision = app.revision !== null;
   app.writing++;
+
   const run = app.writes.then(async () => {
     try {
       if (app.revision === null) {
@@ -16,6 +17,7 @@ export function writeChoice(app: App, op: ChoiceOp): Promise<boolean> {
         if (hadRevision) return false;
         throw new Error("The sidebar has not loaded yet.");
       }
+
       const done = await app.api.choice(app.revision, op);
       app.revision = done.revision;
       app.writeSeq++;
@@ -26,12 +28,15 @@ export function writeChoice(app: App, op: ChoiceOp): Promise<boolean> {
         app.revision = null;
         app.writeSeq++; // A read started before the conflict cannot restore the stale revision.
       }
+
       app.folds.clear();
       app.draft.rows = navRows(app.draft.treeName === "archived" ? app.archivedTree : app.draft.tree, app.folds);
       app.notice(
         stale ? "Your choices changed elsewhere. Pending changes were not saved. Try again after the list reloads." : message(err),
         true,
       );
+
+      // refreshSnapshot reports its own errors. Recovery waits until the queue drains.
       if (app.revision !== null) void app.navigation.refreshSnapshot();
       return false;
     } finally {

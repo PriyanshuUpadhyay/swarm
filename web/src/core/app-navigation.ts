@@ -12,6 +12,7 @@ const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, i
 
 export class AppNavigation {
   private closes: Promise<void> = Promise.resolve();
+  private pendingOpen: (() => void) | null = null;
   private readonly queuedExplicit = new Set<string>();
   private closing: string | null = null;
 
@@ -115,10 +116,12 @@ export class AppNavigation {
         }
       }
     }
+
     if (!draft.selected || !draft.rows.some((r) => r.id === draft.selected)) draft.selected = currentRow(draft.rows, draft.openId, draft.workspace, draft.treeName === "workspaces" ? tree : null) ?? draft.rows[0]?.id ?? null;
     // A picked chat that left the tree (archived, ended elsewhere) must not come back picked.
     const kept = new Set(draft.rows.filter((r) => draft.marked.has(r.id) && markable(r)).map((r) => r.id));
     if (kept.size !== draft.marked.size) draft.marked = kept;
+
     if (!this.app.restored) {
       this.app.restored = true;
       const asked = this.app.urlChat && resolveChat(this.app.urlChat, this.app.chatIds());
@@ -134,6 +137,15 @@ export class AppNavigation {
         if (draft.workspace) void this.refreshSnapshot();
       }
     }
+
+    if (this.pendingOpen) {
+      if (this.app.revision === null) return;
+      const save = this.pendingOpen;
+      this.pendingOpen = null;
+      save();
+      return;
+    }
+
     const tabs = draft.tabs;
     // The snapshot can finish after the strip, so freshness is checked after both reads.
     if (draft.surface !== "flow" && read && this.app.writing === 0 && read.writeSeq === this.app.writeSeq && read.navSeq === this.app.navSeq
@@ -229,18 +241,27 @@ export class AppNavigation {
       }
     }
 
-    if (workspace && this.app.revision !== null && opts.write !== false) {
-      // Open the tab before selecting it. Only a workspace change opens its project.
-      const project = workspaceRow(draft.tree, workspace)?.projectPath;
-      const section = workspaceSection(draft.tree?.sections ?? [], workspace, project);
-      // The choice queue orders expansion before the tab writes and shows a refused write.
-      if (moved && section && !section.expanded) void this.choose({ op: "expand", id: section.collapseId });
-      void this.choose({ op: "open_tab", workspace, chat: sessionId });
-      void this.choose({ op: "selected_chat", workspace, chat: sessionId, recording_history: opts.history !== false });
-    } else if (moved || (workspace && opts.write !== false && !this.app.snapshotBusy)) {
-      // A later open can recover from a failed reload, without replaying the refused writes.
-      void this.refreshSnapshot();
-    }
+    this.pendingOpen = null;
+    if (workspace && opts.write !== false) {
+      const save = () => {
+        const project = workspaceRow(draft.tree, workspace)?.projectPath;
+        const section = workspaceSection(draft.tree?.sections ?? [], workspace, project);
+        // The queue orders expansion before the tab writes and reports a refusal.
+        if (moved && section && !section.expanded) void this.choose({ op: "expand", id: section.collapseId });
+        void this.choose({ op: "open_tab", workspace, chat: sessionId });
+        void this.choose({ op: "selected_chat", workspace, chat: sessionId, recording_history: opts.history !== false });
+      };
+
+      if (this.app.revision !== null) save();
+      else {
+        // Only a new open during recovery can wait for a fresh revision. Never replay a refusal.
+        this.pendingOpen = () => {
+          if (seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
+            && workspaceOf(draft.tree, draft.snapshot, sessionId) === workspace) save();
+        };
+        if (moved || !this.app.snapshotBusy) void this.refreshSnapshot();
+      }
+    } else if (moved) void this.refreshSnapshot();
 
     this.app.reading.touch(sessionId);
     let chat = this.app.chats.get(sessionId);

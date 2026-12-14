@@ -312,6 +312,10 @@ export function workspaceRow(tree: TreeView | null, path: string | null): Worksp
   return path && tree && Object.hasOwn(tree.workspaces, path) ? tree.workspaces[path] : undefined;
 }
 
+function sessionsById(snapshot: Snapshot | null) {
+  return new Map(snapshot?.sessions.map((s) => [s.id, s]));
+}
+
 /** Last activity in seconds, including agent state changes. */
 function recency(snapshot: Snapshot | null, s: Session | undefined): number | null {
   if (!s) return null;
@@ -338,13 +342,14 @@ export function projectTitle(tree: TreeView | null, path: string | undefined): s
 
 /** The listed chats across all projects, newest activity first, at most `limit` (HomeModel.recentWork). */
 export function recentWork(tree: TreeView | null, snapshot: Snapshot | null, limit = 8): RecentChat[] {
-  const sessions = new Map<string, Session>();
+  const sessions = sessionsById(snapshot);
+  const titles = new Map(tree?.projects.map((p) => [p.path, p.title]));
   const projects = new Map<string, string | null>();
-  for (const s of snapshot?.sessions ?? []) {
-    sessions.set(s.id, s);
+  for (const s of sessions.values()) {
     const path = s.workspace ?? s.cwd;
     if (!projects.has(path)) projects.set(path, s.project);
   }
+
   const seen = new Set<string>();
   const out: (RecentChat & { at: number })[] = [];
   for (const row of chatRows(tree)) {
@@ -353,7 +358,8 @@ export function recentWork(tree: TreeView | null, snapshot: Snapshot | null, lim
     seen.add(session);
     const path = row.selection?.workspace ?? "";
     const ws = workspaceRow(tree, path);
-    const project = projectTitle(tree, ws?.projectPath) ?? projects.get(path)?.split("/").pop() ?? "";
+    const project = (ws && titles.get(ws.projectPath)) ?? projects.get(path)?.split("/").pop() ?? "";
+
     out.push({
       session,
       title: row.title,
@@ -366,6 +372,7 @@ export function recentWork(tree: TreeView | null, snapshot: Snapshot | null, lim
       at: recency(snapshot, sessions.get(session)) ?? 0,
     });
   }
+
   out.sort((a, b) => b.at - a.at || (a.session < b.session ? -1 : 1));
   return out.slice(0, limit).map(({ at: _, ...r }) => r);
 }
@@ -428,7 +435,7 @@ export function paletteSources(tree: TreeView | null, snapshot: Snapshot | null)
   if (!tree) return [];
   const projectTitles = new Map(tree.projects.map((p) => [p.path, p.title]));
 
-  const sessions = new Map(snapshot?.sessions.map((s) => [s.id, s]));
+  const sessions = sessionsById(snapshot);
   const grouped = new Map<string, { row: SidebarRow; info?: Session; at: number | null }[]>();
   for (const chat of chatRows(tree)) {
     const workspace = chat.selection?.workspace;

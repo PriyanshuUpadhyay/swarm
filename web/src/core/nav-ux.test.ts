@@ -36,6 +36,28 @@ function harness() {
 }
 afterEach(() => vi.unstubAllGlobals());
 
+describe("opening a new chat", () => {
+  it("opens an already listed new chat without waiting on another sidebar read", async () => {
+    const app = harness();
+    const refresh = vi.spyOn(app.api, "snapshot");
+    await app.actions.openNew("two");
+    expect(refresh).not.toHaveBeenCalled();
+    expect(app.draft.openId).toBe("two");
+    await app.actions.openNew("one", () => false);
+    expect(app.draft.openId).toBe("two");
+  });
+
+  it("waits for the session when a new chat reaches the sidebar before the snapshot", async () => {
+    const app = harness();
+    app.draft.snapshot = { ...snapshot, sessions: [] };
+    const refresh = vi.spyOn(app.api, "snapshot");
+
+    await app.actions.openNew("two");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(app.state.openId).toBe("two");
+  }, 1_000);
+});
+
 describe("navigation UX", () => {
   it("finds catalog chats beyond folded and capped rows", () => {
     const catalog = { ...tree, chats: [chat("one"), chat("two")] };
@@ -62,15 +84,7 @@ describe("navigation UX", () => {
     expect({ selected: app.draft.selected, expansion: choose.mock.calls.find(([op]) => op.op === "expand")?.[0] })
       .toEqual({ selected: project.id, expansion: { op: "expand", id: project.collapseId } });
   });
-  it("opens an already listed new chat without waiting on another sidebar read", async () => {
-    const app = harness();
-    const refresh = vi.spyOn(app.api, "snapshot");
-    await app.actions.openNew("two");
-    expect(refresh).not.toHaveBeenCalled();
-    expect(app.draft.openId).toBe("two");
-    await app.actions.openNew("one", () => false);
-    expect(app.draft.openId).toBe("two");
-  });
+
   it("keeps live navigation data when the sidebar shows archives", async () => {
     const app = harness();
     app.restored = true;

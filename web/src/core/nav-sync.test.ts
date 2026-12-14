@@ -49,6 +49,7 @@ function harness(options: { tree?: TreeView; tabs?: () => Promise<TabsView>; sna
       return options.choice ? options.choice(revision) : { revision: "rev-2", version: 2 };
     },
   } as unknown as Api;
+
   const app = new App(api);
   app.draft.workspace = workspace;
   app.restored = true;
@@ -190,6 +191,7 @@ describe("sync after a fresh strip read", () => {
         return Promise.resolve({ revision: `rev-${version}`, version });
       },
     });
+
     app.notice = (text) => warnings.push(text);
     app.draft.snapshot = snapshot;
     for (const chat of ["old", "other", "next"]) app.navigation.openChat(chat);
@@ -208,6 +210,46 @@ describe("sync after a fresh strip read", () => {
       { op: "selected_chat", workspace, chat: "old", recording_history: true },
       { op: "pin", workspace },
     ]);
+  }, 1_000);
+
+  it("does not post a rejected revision again when recovery returns cached choices", async () => {
+    const { app, writes } = harness({
+      tree: { ...tree, choicesError: "choices busy" },
+      choice: () => Promise.reject(new ApiError(409, "choices revision is stale")),
+    });
+
+    await app.navigation.choose({ op: "pin", workspace });
+    await app.snapshotBusy;
+    app.navigation.openChat("other");
+    await app.writes;
+    expect(writes.map((op) => op.op)).toEqual(["pin"]);
+  }, 1_000);
+
+  it.each(["click", "start"])("saves a fresh %s during conflict recovery without replaying the rejected choice", async (action) => {
+    const pending = deferred<TabsView>();
+    const catalog = { ...tree, revision: "rev-2", chats: [
+      { ...row, kind: "chat" as const, id: "other", selection: { workspace, chat: "other", agentSession: null, agent: null } },
+    ] };
+
+    const { app, writes } = harness({
+      tree: catalog,
+      tabs: () => pending.promise,
+      choice: (revision) => revision === "rev-1"
+        ? Promise.reject(new ApiError(409, "choices revision is stale"))
+        : Promise.resolve({ revision: "rev-3", version: 3 }),
+    });
+    app.draft.tree = catalog;
+    app.draft.snapshot = snapshot;
+
+    await app.navigation.choose({ op: "pin", workspace });
+    const opening = action === "start" ? app.actions.openNew("other") : app.navigation.openChat("other");
+    pending.resolve(reply(strip()));
+    await opening;
+    await app.snapshotBusy;
+    await app.writes;
+
+    expect(app.state.openId).toBe("other");
+    expect(writes.map((op) => op.op)).toEqual(["pin", "open_tab", "selected_chat"]);
   }, 1_000);
 
   it("does not sync while a choice write is in flight", async () => {

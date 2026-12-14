@@ -59,13 +59,14 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
-    let index = SessionIndex::new(snapshot);
+    let titles = SessionIndex::new(snapshot);
     let sessions: Vec<_> = snapshot["sessions"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|s| s["archivedAt"].is_null() && s["archived_at_s"].is_null())
         .collect();
+
     let mut facts: Vec<ProjectFact> =
         serde_json::from_value(snapshot["projects"].clone()).unwrap_or_default();
 
@@ -127,6 +128,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
         if owner.removed_projects.contains(&fact.path) {
             continue;
         }
+
         let project_sessions: Vec<_> = sessions
             .iter()
             .filter(|s| {
@@ -139,6 +141,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
             })
             .copied()
             .collect();
+
         let opened = owner
             .project_paths
             .iter()
@@ -160,6 +163,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
 
         let mut workspaces = Vec::new();
         let mut matched = BTreeSet::new();
+
         for ws in fact.workspaces.iter().filter(|w| !w.bare) {
             let matching: Vec<_> = project_sessions
                 .iter()
@@ -178,6 +182,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 })
                 .copied()
                 .collect();
+
             matched.extend(
                 matching
                     .iter()
@@ -199,7 +204,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 continue;
             }
 
-            let (listed, unlisted) = chats(matching, snapshot, owner, &index);
+            let (listed, unlisted) = chats(matching, snapshot, owner, &titles);
             let branch = ws
                 .pr_meta
                 .as_ref()
@@ -211,6 +216,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 name: branch.cloned().unwrap_or_else(|| basename(&ws.path)),
                 branch: branch.cloned(),
                 missing: ws.missing,
+
                 mark: if ws.locked {
                     Some("locked".into())
                 } else if ws.detached && ws.pr_meta.is_none() {
@@ -225,7 +231,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 hub_main: ws.hub_main,
                 chats: listed,
                 unlisted,
-                archived: index.archived_chats(&ws.path, owner),
+                archived: titles.archived_chats(&ws.path, owner),
             });
         }
 
@@ -237,9 +243,10 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
             s["folder_missing"] == true && s["cwd"] != fact.path && s["cwd"] != json!(fact.common)
         });
         let hub_is_workspace = workspaces.iter().any(|w| w.path == fact.path);
+
         for (removed, sessions) in [(false, hub), (true, removed)] {
             if !sessions.is_empty() {
-                let (listed, unlisted) = chats(sessions, snapshot, owner, &index);
+                let (listed, unlisted) = chats(sessions, snapshot, owner, &titles);
 
                 workspaces.push(Workspace {
                     path: if removed {
@@ -263,11 +270,12 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
 
                     chats: listed,
                     unlisted,
+
                     // A removed worktree's chats keep their own gone folder, so none matches.
                     archived: if removed || hub_is_workspace {
                         Vec::new()
                     } else {
-                        index.archived_chats(&fact.path, owner)
+                        titles.archived_chats(&fact.path, owner)
                     },
                 });
             }

@@ -63,6 +63,7 @@ pub(super) fn loaded_tree(
             })
         }
     };
+
     let tree = if cache.snapshot.is_object() {
         tree::build(&cache.snapshot, &saved.owner)
     } else {

@@ -17,12 +17,15 @@ export async function loadNav(app: App): Promise<NavRead | null> {
     // An unknown workspace is a 404; the strip stays empty.
     workspace ? app.api.tabs(workspace).catch(() => null) : null,
   ]);
+
   if (name !== app.draft.treeName) return null;
   // A write that landed while these were in flight holds the newer revision and folds.
   if (app.writing === 0 && seq === app.writeSeq) {
-    app.revision = tree.revision;
+    // A busy store can serve the very revision that caused a conflict.
+    if (!tree.choicesError) app.revision = tree.revision;
     app.folds.clear();
   }
+
   app.draft.tree = shareTree(app.draft.tree, tree);
   if (archivedTree) app.archivedTree = shareTree(app.archivedTree, archivedTree);
   if (tabs && workspace === app.draft.workspace) app.draft.tabs = tabs.view;

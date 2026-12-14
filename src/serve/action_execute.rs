@@ -1,7 +1,7 @@
 //! Server action execute.
 
 use super::*;
-use tree::archived_titles;
+use std::collections::BTreeSet;
 
 pub(super) fn action_target(
     app: &Server,
@@ -271,6 +271,20 @@ async fn archived(app: &App) -> Result<Value, ApiError> {
     }
     value["ok"] = json!(true);
     Ok(value)
+}
+
+fn archived_titles(snapshot: &Value, owner: &choices::OwnerChoices) -> BTreeMap<String, String> {
+    let workspaces: BTreeSet<_> = snapshot["archived"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|session| session["workspace"].as_str())
+        .collect();
+    workspaces
+        .into_iter()
+        .flat_map(|workspace| tree::archived_chats(snapshot, workspace, owner))
+        .map(|chat| (chat.id, chat.title))
+        .collect()
 }
 
 /// Names a chat worktree's branch from the chat's first prompt, and its sidebar row with it

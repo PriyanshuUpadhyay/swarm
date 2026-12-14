@@ -30,7 +30,7 @@ export class AppActions {
 
   /** The server's tree lists a new chat after its agent poll sees the chair's pane, about a second
    *  later, and opening the chat writes a tab that the server checks against that tree. With
-   *  a guard, the chat opens only if the owner still wants it after the tree read. */
+   *  a guard, the chat opens only if the owner still wants it after the listing check. */
   async openNew(session: string, shouldOpen = () => true) {
     await this.waitForListing(session);
     if (shouldOpen()) this.app.navigation.openChat(session);
@@ -38,7 +38,8 @@ export class AppActions {
 
   private async waitForListing(session: string) {
     // A push can list the new chat before the launch reply or between polls.
-    for (let i = 0; i < LIST_POLLS && !this.app.listsChat(session); i++) {
+    const listed = () => this.app.listsChat(session) && this.app.draft.snapshot?.sessions.some((s) => s.id === session);
+    for (let i = 0; i < LIST_POLLS && !listed(); i++) {
       await this.app.navigation.refreshSnapshot();
       if (this.app.listsChat(session)) break;
       await sleep(LIST_POLL_MS);
