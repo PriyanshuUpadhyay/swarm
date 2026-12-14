@@ -101,11 +101,32 @@ pub fn active_by_agent(
     root: &Path,
     session: &str,
 ) -> Result<HashMap<String, QuestionRequest>, Error> {
+    collect_active(root, session, true)
+}
+
+/// Read the cards without reaping requests from a snapshot GET.
+pub fn pending_prompts(
+    root: &Path,
+    session: &str,
+) -> Result<HashMap<String, crate::screen::Prompt>, Error> {
+    Ok(collect_active(root, session, false)?
+        .into_iter()
+        .map(|(agent, request)| (agent, super::to_prompt(&request)))
+        .collect())
+}
+
+fn collect_active(
+    root: &Path,
+    session: &str,
+    reap: bool,
+) -> Result<HashMap<String, QuestionRequest>, Error> {
     let mut active = HashMap::new();
 
     for request in list_requests(root, session)? {
         if !pid_alive(request.pid) {
-            let _ = remove_request(root, session, &request.id);
+            if reap {
+                let _ = remove_request(root, session, &request.id);
+            }
             continue;
         }
         if active.contains_key(&request.agent) {
