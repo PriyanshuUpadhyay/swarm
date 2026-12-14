@@ -62,6 +62,15 @@ describe("navigation UX", () => {
     expect({ selected: app.draft.selected, expansion: choose.mock.calls.find(([op]) => op.op === "expand")?.[0] })
       .toEqual({ selected: project.id, expansion: { op: "expand", id: project.collapseId } });
   });
+  it("opens an already listed new chat without waiting on another sidebar read", async () => {
+    const app = harness();
+    const refresh = vi.spyOn(app.api, "snapshot");
+    await app.actions.openNew("two");
+    expect(refresh).not.toHaveBeenCalled();
+    expect(app.draft.openId).toBe("two");
+    await app.actions.openNew("one", () => false);
+    expect(app.draft.openId).toBe("two");
+  });
   it("keeps live navigation data when the sidebar shows archives", async () => {
     const app = harness();
     app.restored = true;

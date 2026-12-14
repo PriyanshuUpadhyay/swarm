@@ -2,7 +2,7 @@
 // tree, its order, names, folds and fields; this module only lays the wire out for rendering and keys.
 
 import type { Carry, SendKey } from "./composer";
-import type { Snapshot } from "./api";
+import type { Session, Snapshot } from "./api";
 import { fuzzySearchItems } from "./fuzzy-search";
 
 export type Status = "ended" | "done" | "working" | "error" | "blocked";
@@ -312,18 +312,12 @@ export function workspaceRow(tree: TreeView | null, path: string | null): Worksp
   return path && tree && Object.hasOwn(tree.workspaces, path) ? tree.workspaces[path] : undefined;
 }
 
-/** The project path of a workspace, from the snapshot's sessions in it. */
-function projectOf(snapshot: Snapshot | null, workspace: string): string | null {
-  return snapshot?.sessions.find((s) => (s.workspace ?? s.cwd) === workspace)?.project ?? null;
-}
-
-/** When a session last did something, in seconds: its newest message, agent state, or start. */
-export function recency(snapshot: Snapshot | null, session: string): number | null {
-  const s = snapshot?.sessions.find((x) => x.id === session);
+/** Last activity in seconds, including agent state changes. */
+function recency(snapshot: Snapshot | null, s: Session | undefined): number | null {
   if (!s) return null;
   let at = s.created_at > 1e12 ? s.created_at / 1000 : s.created_at;
   if (typeof s.last_message_at === "number") at = Math.max(at, s.last_message_at);
-  for (const a of snapshot?.agents[session] ?? []) if (typeof a.state_at_s === "number") at = Math.max(at, a.state_at_s);
+  for (const a of snapshot?.agents[s.id] ?? []) if (typeof a.state_at_s === "number") at = Math.max(at, a.state_at_s);
   return at;
 }
 
@@ -344,6 +338,13 @@ export function projectTitle(tree: TreeView | null, path: string | undefined): s
 
 /** The listed chats across all projects, newest activity first, at most `limit` (HomeModel.recentWork). */
 export function recentWork(tree: TreeView | null, snapshot: Snapshot | null, limit = 8): RecentChat[] {
+  const sessions = new Map<string, Session>();
+  const projects = new Map<string, string | null>();
+  for (const s of snapshot?.sessions ?? []) {
+    sessions.set(s.id, s);
+    const path = s.workspace ?? s.cwd;
+    if (!projects.has(path)) projects.set(path, s.project);
+  }
   const seen = new Set<string>();
   const out: (RecentChat & { at: number })[] = [];
   for (const row of chatRows(tree)) {
@@ -352,7 +353,7 @@ export function recentWork(tree: TreeView | null, snapshot: Snapshot | null, lim
     seen.add(session);
     const path = row.selection?.workspace ?? "";
     const ws = workspaceRow(tree, path);
-    const project = projectTitle(tree, ws?.projectPath) ?? projectOf(snapshot, path)?.split("/").pop() ?? "";
+    const project = projectTitle(tree, ws?.projectPath) ?? projects.get(path)?.split("/").pop() ?? "";
     out.push({
       session,
       title: row.title,
@@ -362,7 +363,7 @@ export function recentWork(tree: TreeView | null, snapshot: Snapshot | null, lim
       age: row.age,
       status: row.status,
       unread: row.fields.some((f) => f.field === "unread"),
-      at: recency(snapshot, session) ?? 0,
+      at: recency(snapshot, sessions.get(session)) ?? 0,
     });
   }
   out.sort((a, b) => b.at - a.at || (a.session < b.session ? -1 : 1));
@@ -427,23 +428,24 @@ export function paletteSources(tree: TreeView | null, snapshot: Snapshot | null)
   if (!tree) return [];
   const projectTitles = new Map(tree.projects.map((p) => [p.path, p.title]));
 
-  const grouped = new Map<string, SidebarRow[]>();
+  const sessions = new Map(snapshot?.sessions.map((s) => [s.id, s]));
+  const grouped = new Map<string, { row: SidebarRow; info?: Session; at: number | null }[]>();
   for (const chat of chatRows(tree)) {
     const workspace = chat.selection?.workspace;
     if (!workspace) continue;
     const chats = grouped.get(workspace) ?? [];
-    chats.push(chat);
+    const info = sessions.get(chat.selection?.chat ?? "");
+    chats.push({ row: chat, info, at: recency(snapshot, info) });
     grouped.set(workspace, chats);
   }
 
   const statusOrder: Status[] = ["blocked", "error", "working", "done", "ended"];
   return Object.entries(tree.workspaces).filter(([, w]) => !w.archived).map(([path, facts]) => {
     const chats = grouped.get(path) ?? [];
-    const at = chats.reduce<number | null>((latest, chat) => {
-      const activity = chat.selection?.chat ? recency(snapshot, chat.selection.chat) : null;
+    const at = chats.reduce<number | null>((latest, { at: activity }) => {
       return latest == null ? activity : activity == null ? latest : Math.max(latest, activity);
     }, null);
-    const status = statusOrder.find((state) => chats.some((chat) => chat.status === state)) ?? null;
+    const status = statusOrder.find((state) => chats.some(({ row }) => row.status === state)) ?? null;
     const { pinned } = facts;
     return { path, facts, status, pinned, at, chats, project: projectTitles.get(facts.projectPath) ?? "" };
   }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.at ?? 0) - (a.at ?? 0) || a.path.localeCompare(b.path));

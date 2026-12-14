@@ -2,7 +2,7 @@ import { sleep } from "./api";
 import { type Command } from "./commands";
 import { whenPainted } from "./perf";
 import { isChair, paneStatus } from "./panes";
-import { chatRows, nextBlocked, paletteSources, recency, workspaceOf, workspaceRow, type PaletteItem } from "./nav";
+import { chatRows, nextBlocked, paletteSources, workspaceOf, workspaceRow, type PaletteItem } from "./nav";
 import { PROMPT_JUMP, firstLine } from "./app-types";
 import { scopedRowId } from "./transcript";
 import type { App } from "./app";
@@ -32,12 +32,17 @@ export class AppActions {
    *  later, and opening the chat writes a tab that the server checks against that tree. With
    *  a guard, the chat opens only if the owner still wants it after the tree read. */
   async openNew(session: string, shouldOpen = () => true) {
-    for (let i = 0; i < LIST_POLLS; i++) {
+    await this.waitForListing(session);
+    if (shouldOpen()) this.app.navigation.openChat(session);
+  }
+
+  private async waitForListing(session: string) {
+    // A push can list the new chat before the launch reply or between polls.
+    for (let i = 0; i < LIST_POLLS && !this.app.listsChat(session); i++) {
       await this.app.navigation.refreshSnapshot();
       if (this.app.listsChat(session)) break;
       await sleep(LIST_POLL_MS);
     }
-    if (shouldOpen()) this.app.navigation.openChat(session);
   }
 
   /** Branch from a user row of the open chat or its source session. */
@@ -144,11 +149,10 @@ export class AppActions {
     for (const w of sources) {
       const title = w.project && w.project !== w.facts.title ? `${w.project} / ${w.facts.title}` : w.facts.title;
       items.push({ id: `workspace:${w.path}`, title, subtitle: w.facts.branch ?? undefined, group: "workspace", status: w.status, recency: w.at, run: () => void this.app.navigation.selectWorkspace(w.path) });
-      for (const c of w.chats) {
+      for (const { row: c, info, at } of w.chats) {
         const session = c.selection?.chat!;
-        chats.push({ id: `chat:${session}`, title: c.title, subtitle: title, group: "chat", status: c.status, recency: recency(this.app.draft.snapshot, session), run: () => this.app.navigation.openChat(session) });
+        chats.push({ id: `chat:${session}`, title: c.title, subtitle: title, group: "chat", status: c.status, recency: at, run: () => this.app.navigation.openChat(session) });
 
-        const info = this.app.draft.snapshot?.sessions.find((s) => s.id === session);
         for (const a of this.app.draft.snapshot?.agents[session] ?? [])
           if (info && a.alive && !isChair(a, info))
             agents.push({

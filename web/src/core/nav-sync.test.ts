@@ -37,16 +37,16 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function harness(options: { tree?: TreeView; tabs?: () => Promise<TabsView>; snapshot?: () => Promise<Snapshot>; choice?: () => Promise<{ revision: string; version: number }> } = {}) {
+function harness(options: { tree?: TreeView; tabs?: () => Promise<TabsView>; snapshot?: () => Promise<Snapshot>; choice?: (revision: string) => Promise<{ revision: string; version: number }> } = {}) {
   const writes: ChoiceOp[] = [];
   const api = {
     snapshot: options.snapshot ?? (async () => snapshot),
     tree: async () => options.tree ?? tree,
     tabs: options.tabs ?? (async () => reply(strip())),
     rows: async () => ({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
-    choice: async (_revision: string, op: ChoiceOp) => {
+    choice: async (revision: string, op: ChoiceOp) => {
       writes.push(op);
-      return options.choice ? options.choice() : { revision: "rev-2", version: 2 };
+      return options.choice ? options.choice(revision) : { revision: "rev-2", version: 2 };
     },
   } as unknown as Api;
   const app = new App(api);
@@ -176,6 +176,39 @@ describe("sync after a fresh strip read", () => {
     await refreshing;
     expect(app.state.openId).toBeNull();
   });
+
+  it("warns once for a stale burst of tab changes and saves the next choice on the reloaded revision", async () => {
+    let reloads = 0;
+    let version = 2;
+    const warnings: string[] = [];
+    const { app, writes } = harness({
+      tree: { ...tree, revision: "rev-2" },
+      snapshot: () => { reloads++; return Promise.resolve(snapshot); },
+      choice: (revision) => {
+        if (revision !== `rev-${version}`) return Promise.reject(new ApiError(409, "choices revision is stale"));
+        version++;
+        return Promise.resolve({ revision: `rev-${version}`, version });
+      },
+    });
+    app.notice = (text) => warnings.push(text);
+    app.draft.snapshot = snapshot;
+    for (const chat of ["old", "other", "next"]) app.navigation.openChat(chat);
+    await app.writes;
+    await app.snapshotBusy;
+
+    expect({ requests: writes.length, warnings: warnings.length, reloads }).toEqual({ requests: 1, warnings: 1, reloads: 1 });
+    app.navigation.openChat("other", undefined, { history: false });
+    app.navigation.openChat("old");
+    expect(await app.navigation.choose({ op: "pin", workspace })).toBe(true);
+    expect(writes).toEqual([
+      { op: "open_tab", workspace, chat: "old" },
+      { op: "open_tab", workspace, chat: "other" },
+      { op: "selected_chat", workspace, chat: "other", recording_history: false },
+      { op: "open_tab", workspace, chat: "old" },
+      { op: "selected_chat", workspace, chat: "old", recording_history: true },
+      { op: "pin", workspace },
+    ]);
+  }, 1_000);
 
   it("does not sync while a choice write is in flight", async () => {
     const choice = deferred<{ revision: string; version: number }>();

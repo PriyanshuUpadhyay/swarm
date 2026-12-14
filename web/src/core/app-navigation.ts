@@ -1,10 +1,11 @@
 import { ApiError } from "./api";
 import { measure, type PerfKind } from "./perf";
 import { chatFromPath, chatPath, FLOW_PATH, resolveChat, shortId } from "./route";
-import { chatRows, currentRow, navRows, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type Tabs } from "./nav";
-import { message, markable } from "./app-types";
+import { chatRows, currentRow, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type Tabs } from "./nav";
+import { markable } from "./app-types";
 import type { App } from "./app";
 
+import { writeChoice } from "./app-nav-write";
 import { loadNav, readCloseStrip, type NavRead } from "./app-nav-read";
 
 const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, id]);
@@ -145,33 +146,8 @@ export class AppNavigation {
     }
   }
 
-  /** Writes one owner choice after the writes before it, on the newest revision. A refused write
-   *  (a stale revision from another writer, or a bad target) shows its error and reloads the tree;
-   *  nothing retries, so a choice never lands on a state the owner did not see. */
   choose(op: ChoiceOp): Promise<boolean> {
-    this.app.writing++;
-    const run = this.app.writes.then(async () => {
-      try {
-        if (this.app.revision === null) throw new Error("The sidebar has not loaded yet.");
-        const done = await this.app.api.choice(this.app.revision, op);
-        this.app.revision = done.revision;
-        this.app.writeSeq++;
-        return true;
-      } catch (err) {
-        this.app.folds.clear();
-        this.app.draft.rows = navRows(this.app.draft.treeName === "archived" ? this.app.archivedTree : this.app.draft.tree, this.app.folds);
-        this.app.notice(
-          err instanceof ApiError && err.status === 409 ? "Your choices changed elsewhere. The list was reloaded; try again." : message(err),
-          true,
-        );
-        void this.refreshSnapshot();
-        return false;
-      } finally {
-        this.app.writing--;
-      }
-    });
-    this.app.writes = run;
-    return run;
+    return writeChoice(this.app, op);
   }
 
   /** Home: no workspace and no chat. It is not saved; a reload opens the last chat. */
@@ -261,7 +237,10 @@ export class AppNavigation {
       if (moved && section && !section.expanded) void this.choose({ op: "expand", id: section.collapseId });
       void this.choose({ op: "open_tab", workspace, chat: sessionId });
       void this.choose({ op: "selected_chat", workspace, chat: sessionId, recording_history: opts.history !== false });
-    } else if (moved) void this.refreshSnapshot();
+    } else if (moved || (workspace && opts.write !== false && !this.app.snapshotBusy)) {
+      // A later open can recover from a failed reload, without replaying the refused writes.
+      void this.refreshSnapshot();
+    }
 
     this.app.reading.touch(sessionId);
     let chat = this.app.chats.get(sessionId);
