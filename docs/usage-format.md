@@ -69,6 +69,7 @@ the next change.
 | `usage_source` | string or null | As `source` of a meter |
 | `remaining_pct` | integer or null | Percent left in the fullest window, 0 to 100, for `fresh` or `stale` |
 | `summary` | string or null | Text for a person, such as `40% left` |
+| `plan` | string, absent when unknown | Codex only: the ChatGPT plan of the login, such as `pro` or `free`. Swarm never picks or launches on a `free` account. The plan comes from the saved login token, so after an upgrade run `CODEX_HOME=HOME codex login` once, with the home that the refusal names, to refresh it |
 
 ## Reason codes
 
@@ -124,5 +125,5 @@ call, and prints an `openusage.limits.v1` object: `schema`, `generatedAt`, `prov
 
 ## Left out
 
-Both formats leave out tokens and the plan name. The export also leaves out the home path, the
+Both formats leave out tokens and the plan name (`swarm accounts --json` shows the Codex `plan`). The export also leaves out the home path, the
 email, `env`, the state of each meter, and the reason codes.

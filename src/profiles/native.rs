@@ -301,7 +301,6 @@ fn load_inner(
                                 server.request(2, "account/read", json!({"refreshToken":false}))
                             })
                             .and_then(|result| {
-                                let api_key = result["account"]["type"] == "apiKey";
                                 // account/read names no workspace, so the login's workspace id comes
                                 // from the home's auth.json. A login kept in the keychain has none
                                 // and is never taken as a copy.
@@ -312,12 +311,19 @@ fn load_inner(
                                         auth["tokens"]["account_id"].as_str().map(str::to_string)
                                     });
                                 codex_identity(&result)
-                                    .map(|(state, email)| (state, email, api_key, login))
+                                    .map(|identity| Identity { login, ..identity })
                                     .map_err(NativeReadError::from)
                             }),
                     },
-                    _ => claude_identity(name, path, &identity_env, deadline)
-                        .map(|(state, email, login)| (state, email, false, login)),
+                    _ => claude_identity(name, path, &identity_env, deadline).map(
+                        |(auth_state, email, login)| Identity {
+                            auth_state,
+                            email,
+                            api_key: false,
+                            login,
+                            plan: None,
+                        },
+                    ),
                 })
             })
             .collect();
@@ -328,11 +334,13 @@ fn load_inner(
     });
     // One login signed in from two homes is one account. The CLI's own home, `default`, gives way to
     // a named home, so `--profile NAME` keeps working; else the first name stays.
-    type Identity = (AuthState, Option<String>, bool, Option<String>);
     let login = |identity: &Result<Identity, NativeReadError>| match identity {
-        Ok((AuthState::SignedIn, Some(email), _, Some(login))) => {
-            Some((email.clone(), login.clone()))
-        }
+        Ok(Identity {
+            auth_state: AuthState::SignedIn,
+            email: Some(email),
+            login: Some(login),
+            ..
+        }) => Some((email.clone(), login.clone())),
         _ => None,
     };
     let alias = |name: &str| matches!(name, "default" | "current");
@@ -348,7 +356,47 @@ fn load_inner(
             })
         })
         .collect();
-    for (((name, path), identity), keep) in homes.into_iter().zip(identities).zip(keep) {
+
+    // Homes of one login share one plan. A known free claim wins over an older pro claim, so a
+    // merge never makes a free login usable; else the home's own claim, else another home's.
+    let plan_of = |identity: &Result<Identity, NativeReadError>| {
+        identity
+            .as_ref()
+            .ok()
+            .and_then(|identity| identity.plan.clone())
+    };
+    let free_at = |j: usize| super::is_free(plan_of(&identities[j]).as_deref());
+
+    let plans: Vec<Option<String>> = (0..homes.len())
+        .map(|i| {
+            let same: Vec<usize> = match login(&identities[i]) {
+                Some(own) => (0..homes.len())
+                    .filter(|&j| login(&identities[j]).as_ref() == Some(&own))
+                    .collect(),
+                None => vec![i],
+            };
+
+            // The refusal names the home that holds the free claim, so its re-login clears it.
+            if let Some(j) = std::iter::once(i)
+                .chain(same.iter().copied())
+                .find(|&j| free_at(j))
+            {
+                list.free_claim_homes
+                    .insert(homes[i].0.clone(), homes[j].1.clone());
+                return plan_of(&identities[j]);
+            }
+            plan_of(&identities[i]).or_else(|| same.iter().find_map(|&j| plan_of(&identities[j])))
+        })
+        .collect();
+
+    list.default_plan = homes
+        .iter()
+        .position(|(name, _)| name == "default")
+        .and_then(|i| plans[i].clone());
+
+    for ((((name, path), identity), keep), merged_plan) in
+        homes.into_iter().zip(identities).zip(keep).zip(plans)
+    {
         if !keep {
             continue;
         }
@@ -356,8 +404,20 @@ fn load_inner(
         if matches!(identity, Err(NativeReadError::CliUnavailable)) {
             list.state = "unavailable".into();
         }
-        let (auth_state, email, api_key, login) =
-            identity.unwrap_or((AuthState::Unavailable, None, false, None));
+        let Identity {
+            auth_state,
+            email,
+            api_key,
+            login,
+            ..
+        } = identity.unwrap_or(Identity {
+            auth_state: AuthState::Unavailable,
+            email: None,
+            api_key: false,
+            login: None,
+            plan: None,
+        });
+
         list.accounts.push(Account {
             name,
             email,
@@ -378,6 +438,7 @@ fn load_inner(
             fable_spent: false,
             renewable: false,
             login,
+            plan: merged_plan,
         });
     }
     if include_usage {
@@ -420,6 +481,7 @@ fn load_inner(
             fable_spent: false,
             renewable: false,
             login: None,
+            plan: None,
         });
     }
     list.accounts
@@ -438,55 +500,23 @@ fn load_inner(
     Ok(list)
 }
 
-/// The sign-in that Codex's `account/read` reports, read from the home's `auth.json` in well under
-/// a millisecond instead of a Codex start of about a second. `account/read` with
-/// `refreshToken: false` names the same type, email and plan as the file's ID token claims.
-/// None when the file is missing, as with a keychain login, or has another shape; the caller then
-/// asks Codex, so a file read never yields a signed-out answer of its own.
-fn codex_file_identity(home: &Path) -> Option<(AuthState, Option<String>, bool, Option<String>)> {
-    let auth: Value = serde_json::from_slice(&std::fs::read(home.join("auth.json")).ok()?).ok()?;
-    let tokens = &auth["tokens"];
-    match auth["auth_mode"].as_str() {
-        Some("chatgpt") => {
-            let payload = tokens["id_token"].as_str()?.split('.').nth(1)?;
-            let claims: Value = serde_json::from_str(&crate::host::base64_text(payload)?).ok()?;
-            let email = claims["email"]
-                .as_str()
-                .or(claims["https://api.openai.com/profile"]["email"].as_str())?;
-            let login = tokens["account_id"].as_str().map(str::to_string);
-            Some((AuthState::SignedIn, Some(email.into()), false, login))
-        }
-        Some("apikey") if auth["OPENAI_API_KEY"].is_string() => {
-            Some((AuthState::SignedIn, None, true, None))
-        }
-        _ => None,
-    }
-}
-
-fn codex_identity(result: &Value) -> Result<(AuthState, Option<String>), String> {
-    match &result["account"] {
-        Value::Null if result.get("account").is_some() => Ok((AuthState::SignedOut, None)),
-        Value::Object(account)
-            if matches!(
-                account.get("type").and_then(Value::as_str),
-                Some("chatgpt" | "apiKey")
-            ) =>
-        {
-            Ok((
-                AuthState::SignedIn,
-                account
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-            ))
-        }
-        _ => Err("Codex identity is unavailable".into()),
-    }
+/// The sign-in an account read yields: its state, email, whether it is an API key, its workspace
+/// login id, and the Codex ChatGPT plan.
+struct Identity {
+    auth_state: AuthState,
+    email: Option<String>,
+    api_key: bool,
+    login: Option<String>,
+    plan: Option<String>,
 }
 
 mod claude;
+mod codex;
+#[cfg(test)]
+mod tests;
 mod transport;
 use claude::claude_identity;
+use codex::{codex_file_identity, codex_identity};
 pub use transport::{AppServer, read_json};
 
 pub fn deadline(seconds: u64) -> Instant {

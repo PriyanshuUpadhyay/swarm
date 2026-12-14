@@ -114,7 +114,7 @@ pub(crate) fn roles(command: Option<RolesCommand>) -> CliResult {
             );
         }
         Some(Get { role, provider }) => {
-            let (_, resolved, _) = resolve_role(role, *provider, None, false)?;
+            let (_, resolved, _) = resolve_role(role, *provider, None, false, false)?;
             println!("{}", serde_json::to_string_pretty(&resolved)?);
             return Ok(());
         }

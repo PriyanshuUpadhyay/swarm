@@ -86,19 +86,83 @@ fn an_unavailable_auth_read_is_not_signed_out() {
     assert!(!list.to_string().contains("secret"));
 }
 
+/// Writes a ChatGPT login to `home/dir/auth.json` with an unsigned ID token of `payload`.
+fn write_codex_login(home: &Path, dir: &str, payload: &str) {
+    std::fs::create_dir_all(home.join(dir)).unwrap();
+    let auth = serde_json::json!({"auth_mode":"chatgpt","tokens":{
+        "id_token":format!("e30.{payload}.sig"),"account_id":"w1"}});
+    std::fs::write(home.join(dir).join("auth.json"), auth.to_string()).unwrap();
+}
+
 #[test]
 fn a_codex_sign_in_is_read_from_auth_json_without_starting_codex() {
     let home = fixture("codex-file");
-    std::fs::create_dir_all(home.join(".codex")).unwrap();
     // The ID token's payload is URL-safe base64 of {"email":"file@example.test","sub":"x>?~"}.
     let payload = "eyJlbWFpbCI6ICJmaWxlQGV4YW1wbGUudGVzdCIsICJzdWIiOiAieD4_fiJ9";
-    let auth = serde_json::json!({"auth_mode":"chatgpt","tokens":{
-        "id_token":format!("e30.{payload}.sig"),"account_id":"w1"}});
-    std::fs::write(home.join(".codex/auth.json"), auth.to_string()).unwrap();
+    write_codex_login(&home, ".codex", payload);
     tool(&home, "codex", "exit 1");
     let list = accounts(&home, "codex", &[]);
     assert_eq!(list["accounts"][0]["auth_state"], "signed_in");
     assert_eq!(list["accounts"][0]["email"], "file@example.test");
+}
+
+#[test]
+fn a_merged_login_keeps_the_free_plan_of_its_dropped_home() {
+    // URL-safe base64 of {"email":"a@example.com","https://api.openai.com/auth":{...}} with
+    // `{"chatgpt_plan_type":"free"}`, `{"chatgpt_plan_type":"pro"}`, and `{}` as the auth claim.
+    let free = "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJmcmVlIn19";
+    let pro = "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJwcm8ifX0";
+    let none = "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ";
+
+    // The default home merges into the named `work` home of the same login.
+    for (tag, default_payload, work_payload, plan) in [
+        ("free-none", free, none, "free"),
+        ("free-pro", free, pro, "free"),
+        ("pro-none", pro, none, "pro"),
+    ] {
+        let home = fixture(&format!("codex-plan-merge-{tag}"));
+        write_codex_login(&home, ".codex", default_payload);
+        write_codex_login(&home, ".codex-work", work_payload);
+        tool(&home, "codex", "exit 1");
+
+        let list = accounts(&home, "codex", &[]);
+        let rows = list["accounts"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{tag}: {list}");
+        assert_eq!(rows[0]["name"], "work", "{tag}");
+        assert_eq!(rows[0]["plan"], plan, "{tag}");
+
+        // The merged default home is still the CLI's own login, so `auto` refuses a free one.
+        let pick = swarm_command(
+            &home,
+            &["accounts", "pick", "--provider", "codex", "--json"],
+        )
+        .output()
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&pick.stderr);
+        let refused = stderr.contains("own login: account default is on the free Codex plan");
+        assert_eq!(refused, plan == "free", "{tag}: {stderr}");
+
+        // Naming `work` points the re-login at the home whose token holds the free claim.
+        if plan == "free" {
+            let named = swarm_command(
+                &home,
+                &[
+                    "accounts",
+                    "pick",
+                    "--provider",
+                    "codex",
+                    "--account",
+                    "work",
+                    "--json",
+                ],
+            )
+            .output()
+            .unwrap();
+            let stderr = String::from_utf8_lossy(&named.stderr);
+            let hint = format!("CODEX_HOME='{}' codex login", home.join(".codex").display());
+            assert!(stderr.contains(&hint), "{tag}: {stderr}");
+        }
+    }
 }
 
 #[test]
@@ -175,6 +239,7 @@ fn cached_windows_choose_least_left_and_match_the_shared_account_fixture() {
         fable_spent: false,
         renewable: false,
         login: None,
+        plan: None,
     });
     let mut meters: Vec<swarm::profiles::UsageMeter> = serde_json::from_value(serde_json::json!([
         {"provider":"codex","account":"work","label":"work","used_pct":10,"state":"fresh","as_of_seconds":700},

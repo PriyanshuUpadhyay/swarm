@@ -8,6 +8,8 @@ pub(crate) struct Probe {
     pub(crate) min_usage_left_pct: u8,
     /// `--account <name>`: only that account counts. None or `auto` counts every account.
     pub(crate) account: Option<String>,
+    /// A resume opens the session owner's account, not the automatic pick.
+    pub(crate) resuming: bool,
     pub(crate) accounts: std::cell::RefCell<
         std::collections::HashMap<Provider, Result<swarm::profiles::AccountList, String>>,
     >,
@@ -20,6 +22,7 @@ impl Probe {
             deadline: account_pick_deadline(),
             min_usage_left_pct: config.min_usage_left_pct,
             account: account.filter(|name| *name != "auto").map(str::to_string),
+            resuming: false,
             accounts: Default::default(),
         }
     }
@@ -35,6 +38,7 @@ impl Probe {
                 format!("{} CLI not found on PATH", provider.id()),
             ));
         }
+
         let provider = provider.account_provider(&runner.model)?;
         let mut cache = self.accounts.borrow_mut();
         let accounts = cache
@@ -43,6 +47,7 @@ impl Probe {
         // An explicit account bypasses the Fable guard; authentication and general limits still apply.
         let model = self.account.is_none().then_some(runner.model.as_str());
         let scoped = accounts.as_ref().ok().map(|list| list.for_model(model));
+
         if let Some(list) = &scoped
             && let Err(reason) = swarm::profiles::pick_auto(
                 &list.accounts,
@@ -53,9 +58,29 @@ impl Probe {
         {
             return Some((swarm::config::SkipCode::FableSpent, reason));
         }
+        // Launch refuses a named free account; routing must not move it to another runner first.
+        if let (Some(name), Some(list)) = (&self.account, &scoped)
+            && list
+                .accounts
+                .iter()
+                .any(|account| &account.name == name && account.is_free_plan())
+        {
+            return None;
+        }
+
         let accounts = scoped
             .as_ref()
             .and_then(|list| account_states(list, self.account.as_deref(), model));
+        // After the read-failure check above: an unreadable list still counts as "can run".
+        if self.account.is_none()
+            && !self.resuming
+            && accounts.is_some()
+            && let Some(skip) = scoped
+                .as_ref()
+                .and_then(|list| free_own_login_skip(list, model, self.min_usage_left_pct))
+        {
+            return Some(skip);
+        }
         // A named account belongs to one provider; another provider's runner cannot use it.
         if let (Some(name), Some([])) = (&self.account, accounts.as_deref()) {
             return Some((
@@ -65,6 +90,31 @@ impl Probe {
         }
         swarm::config::account_skip(provider, accounts.as_deref(), self.min_usage_left_pct)
     }
+}
+
+/// Launch refuses `auto` when no account can be picked and the CLI's own login is free, so the
+/// probe skips that runner and the next one takes the work.
+pub(crate) fn free_own_login_skip(
+    list: &swarm::profiles::AccountList,
+    model: Option<&str>,
+    min_usage_left_pct: u8,
+) -> Option<(swarm::config::SkipCode, String)> {
+    let pick = swarm::profiles::pick_auto(
+        &list.accounts,
+        list.current_home.as_deref(),
+        model,
+        min_usage_left_pct,
+    );
+
+    (list.own_login_is_free() && pick == Ok(None)).then(|| {
+        (
+            swarm::config::SkipCode::FreePlan,
+            format!(
+                "no {} account can be picked and its own login is on the free plan",
+                list.provider.id()
+            ),
+        )
+    })
 }
 
 /// Native authentication uncertainty remains a read failure for ADR 0032.
@@ -78,6 +128,8 @@ pub(crate) fn account_states(
         .iter()
         .filter(|account| !account.invalid_home())
         .filter(|account| only.is_none_or(|name| account.name == name))
+        // A free account is never picked, so its usage left cannot keep this runner.
+        .filter(|account| !account.is_free_plan())
         .filter(|account| !swarm::profiles::is_fable_model(model) || !account.fable_spent)
         .collect();
     if rows
@@ -105,6 +157,7 @@ pub(crate) fn resolve_role(
     only: Option<Provider>,
     account: Option<&str>,
     running: bool,
+    resuming: bool,
 ) -> Result<(swarm::config::Runner, serde_json::Value, Probe), String> {
     let (config, _) = swarm::config::load().map_err(|error| format!("swarm: {error}"))?;
     let profile = config
@@ -119,7 +172,10 @@ pub(crate) fn resolve_role(
             only.id()
         ));
     }
-    let probe = Probe::new(&config, account);
+    let probe = Probe {
+        resuming,
+        ..Probe::new(&config, account)
+    };
     let selection = swarm::config::select(profile, only, |runner| probe.check(runner));
     let id = |index: usize| format!("{role}#{}", index + 1);
     let Some(index) = selection.pick else {
