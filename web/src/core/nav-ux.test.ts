@@ -30,6 +30,8 @@ function harness() {
     } }),
     rows: async () => ({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
     choice: async () => ({ version: 2, revision: "r2" }),
+    post: () => Promise.resolve({ start: "s1" }),
+    action: () => Promise.resolve(),
   } as unknown as Api;
   const app = new App(api);
   app.draft.tree = tree;
@@ -72,6 +74,58 @@ describe("opening a new chat", () => {
     expect(choice.mock.calls[0]?.[0]).toBe("new");
   }, 1_000);
 
+  it.each(["working", "blocked"])("opens before a pending push but checks its %s chair before sending the queue", async (state) => {
+    vi.useFakeTimers();
+    try {
+      const app = harness();
+      const send = vi.spyOn(app.api, "action");
+      await app.newChat.start(workspace, "", { kind: "here" }, { run: null });
+      app.newChat.setDraft("s1", "Follow up");
+      app.newChat.queue("s1");
+      let release = () => {};
+      const later = new Promise<Snapshot>((resolve) => {
+        release = () => resolve({ ...snapshot, agents: { two: [chair({ state })] } });
+      });
+      vi.spyOn(app.api, "snapshot").mockResolvedValueOnce(snapshot).mockReturnValueOnce(later);
+      const reading = app.navigation.refreshSnapshot();
+      const pushed = app.navigation.refreshSnapshot();
+      const done = app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "two" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.state.openId).toBe("two");
+      expect(send).not.toHaveBeenCalled();
+      release();
+      await Promise.all([reading, pushed, done]);
+      expect(send.mock.calls).toEqual(state === "working" ? [["/api/chat/send", { session: "two", agent: "chair", text: "Follow up" }]] : []);
+      expect(app.composing.draft("two")).toBe(state === "working" ? "" : "Follow up");
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 1_000);
+
+  it("delivers a queued message when the chair appears after moving to another chat", async () => {
+    vi.useFakeTimers();
+    try {
+      const app = harness();
+      const send = vi.spyOn(app.api, "action");
+      await app.newChat.start(workspace, "", { kind: "here" }, { run: null });
+      app.newChat.setDraft("s1", "Follow up");
+      app.newChat.queue("s1");
+      vi.spyOn(app.api, "snapshot").mockResolvedValueOnce({ ...snapshot, agents: {} });
+      const earlier = app.navigation.refreshSnapshot();
+      const done = app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "two" });
+      app.navigation.openChat("one", undefined, { write: false });
+      await vi.advanceTimersByTimeAsync(500);
+      await Promise.all([earlier, done]);
+      expect(app.state.openId).toBe("one");
+      expect(send.mock.calls).toEqual([["/api/chat/send", { session: "two", agent: "chair", text: "Follow up" }]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 1_000);
+
+});
+
+describe("recovering a new chat", () => {
   it("does not save a listed chat against a revision rejected by the refresh", async () => {
     const app = harness();
     app.revision = "older";
@@ -111,6 +165,26 @@ describe("opening a new chat", () => {
     } finally {
       vi.useRealTimers();
     }
+  }, 1_000);
+
+  it.each([workspace, undefined])("does not keep the previous workspace while recovering a start with done.workspace %s", async (reported) => {
+    const app = harness();
+    app.draft.workspace = "/project/previous";
+    app.draft.tree = { ...tree, chats: [] };
+    app.draft.snapshot = null;
+    const read = vi.spyOn(app.api, "snapshot").mockRejectedValue(new Error("offline"));
+    const choice = vi.spyOn(app.api, "choice");
+    await app.newChat.start("/project/previous", "Fix", { kind: "new" }, { run: null });
+    await app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "two", workspace: reported });
+    await app.snapshotBusy;
+    expect(app.state).toMatchObject({ openId: "two", workspace: reported ?? null });
+    expect(choice).not.toHaveBeenCalled();
+
+    read.mockResolvedValue(snapshot);
+    await app.navigation.refreshSnapshot();
+    expect(app.state).toMatchObject({ openId: "two", workspace });
+    expect(app.composing.chair("two").unreachable).toBe(false);
+    expect(choice).not.toHaveBeenCalled();
   }, 1_000);
 
   it("requires a fresh pass when a pre-launch snapshot lacks the chair", async () => {

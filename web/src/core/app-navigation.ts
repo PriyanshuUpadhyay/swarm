@@ -5,7 +5,7 @@ import { markable } from "./app-types";
 import type { App } from "./app";
 
 import { saveOpen, writeChoice } from "./app-nav-write";
-import { closeTarget, currentStrip, liveChatKey, openTab, pruneTab, readSnapshot, readCloseStrip, type NavRead } from "./app-nav-read";
+import { syncedSelection, closeTarget, currentStrip, liveChatKey, openTab, pruneTab, readSnapshot, readCloseStrip, type NavRead } from "./app-nav-read";
 
 const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, id]);
 
@@ -75,6 +75,7 @@ export class AppNavigation {
     this.app.notify();
   }
 
+  refreshAfterWrites = false;
   private listing: Promise<void> | null = null;
 
   /** One published pass, even if pushes keep the refresh queue busy. */
@@ -108,6 +109,13 @@ export class AppNavigation {
     const { draft } = this.app;
     const tree = draft.tree;
     if (!tree) return;
+    if (this.localStart === this.app.navSeq && draft.openId) {
+      const path = workspaceOf(tree, draft.snapshot, draft.openId);
+      if (path && path !== draft.workspace) {
+        draft.workspace = path;
+        void this.refreshSnapshot();
+      }
+    }
     const follow = this.keyboardFollow;
     if (follow) {
       if (draft.openId !== follow.session || draft.selected !== follow.row) this.keyboardFollow = null;
@@ -148,20 +156,13 @@ export class AppNavigation {
       save();
     }
 
-    const tabs = draft.tabs;
+
     if (this.localStart === this.app.navSeq) {
-      if (!read || !tabs || !openTab(this.app, tabs)) return;
+      if (!read || !openTab(draft)) return;
       this.localStart = null;
     }
-    // The snapshot can finish after the strip, so freshness is checked after both reads.
-    if (draft.surface !== "flow" && read && this.app.writing === 0 && read.writeSeq === this.app.writeSeq && read.navSeq === this.app.navSeq
-      && tree.view === "workspaces" && draft.workspace && read.workspace === draft.workspace
-      && tabs?.workspace === draft.workspace && tabs.selectedChat && tabs.selectedChat !== draft.openId
-      && tabs.selectedChat !== this.leftChat
-      && tabs.tabs.some((tab) => tab.session === tabs.selectedChat)
-      && !openTab(this.app, tabs)) {
-      this.openChat(tabs.selectedChat, undefined, { write: false });
-    }
+    const selected = syncedSelection(this.app, read, this.leftChat);
+    if (selected) this.openChat(selected, undefined, { write: false });
   }
 
   choose(op: ChoiceOp): Promise<boolean> {
@@ -220,7 +221,7 @@ export class AppNavigation {
 
   /** Opens a chat: its tab, the owner's selected chat, and its transcript. `write: false` only
    *  shows it (a restore at start); `history: false` keeps the tab history order (⌃Tab). */
-  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean; start?: "local" | "defer" } = {}) {
+  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean; start?: "local" | "defer"; startWorkspace?: string } = {}) {
     const { draft } = this.app;
     if (!opts.keepSurface) draft.surface = "chats";
     const hidden = draft.surface === "flow";
@@ -231,9 +232,9 @@ export class AppNavigation {
     if (draft.openId !== sessionId) this.app.panes.leavePanes(sessionId);
     draft.openId = sessionId;
 
-    const workspace = workspaceOf(draft.tree, draft.snapshot, sessionId);
+    const workspace = workspaceOf(draft.tree, draft.snapshot, sessionId) ?? opts.startWorkspace ?? null;
     const moved = workspace !== null && workspace !== draft.workspace;
-    if (workspace) draft.workspace = workspace;
+    if (workspace || opts.start) draft.workspace = workspace;
     // A restore leaves the keyboard row where it was.
     this.keyboardFollow = null;
     if (opts.write !== false) {
@@ -254,7 +255,7 @@ export class AppNavigation {
         const current = this.app.choiceGuard();
         this.pendingOpen = () => {
           if (current() && seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
-            && liveChatKey(this.app, workspace, sessionId)) save();
+            && liveChatKey(draft, workspace, sessionId)) save();
         };
         // Refresh coalesces reads and reports errors.
         if (!opts.start) void this.refreshSnapshot();
@@ -305,9 +306,10 @@ export class AppNavigation {
   stepChat(delta: number, e?: KeyboardEvent) {
     const tabs = this.stripTabs();
     if (!tabs.length) return;
-    const i = tabs.findIndex((t) => t.session === this.app.draft.openId);
+    const active = openTab(this.app.draft);
+    const i = active ? tabs.indexOf(active) : -1;
     const next = i < 0 ? (delta < 0 ? tabs.length - 1 : 0) : (i + (delta % tabs.length) + tabs.length) % tabs.length;
-    if (tabs[next].session !== this.app.draft.openId) this.openChat(tabs[next].session, e);
+    if (tabs[next] !== active) this.openChat(tabs[next].session, e);
   }
 
   /** Records a successful archive beside closed tabs, with the same restore action for Undo. */

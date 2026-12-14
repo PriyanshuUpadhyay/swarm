@@ -256,8 +256,8 @@ export class Api {
     });
   }
 
-  async snapshot(): Promise<Snapshot> {
-    const snapshot = await this.json<Snapshot>("/api/snapshot");
+  async snapshot(signal?: AbortSignal): Promise<Snapshot> {
+    const snapshot = await this.json<Snapshot>("/api/snapshot", { signal });
     snapshotReceipts.set(snapshot, performance.now());
     return snapshot;
   }
@@ -276,12 +276,12 @@ export class Api {
     return this.json(`/api/tool-output?${q}`);
   }
 
-  tree(view: TreeName): Promise<TreeView> {
-    return this.json(`/api/tree?view=${view}`);
+  tree(view: TreeName, signal?: AbortSignal): Promise<TreeView> {
+    return this.json(`/api/tree?view=${view}`, { signal });
   }
 
-  tabs(workspace: string): Promise<TabsView> {
-    return this.json(`/api/tabs?${new URLSearchParams({ workspace })}`);
+  tabs(workspace: string, signal?: AbortSignal): Promise<TabsView> {
+    return this.json(`/api/tabs?${new URLSearchParams({ workspace })}`, { signal });
   }
 
   /** One owner choice. A stale revision is a 409 `ApiError`. */

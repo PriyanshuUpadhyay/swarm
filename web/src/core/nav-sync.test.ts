@@ -101,10 +101,27 @@ describe("choices during recovery", () => {
     app.navigation.openChat("old");
     await app.snapshotBusy;
     await app.writes;
-    app.api.tabs = () => Promise.resolve(reply(strip([{ ...tab("other"), id: "first" }], "other")));
+    app.api.tabs = () => Promise.resolve(reply(strip([tab("next"), { ...tab("other"), id: "first" }, tab("last")], "other")));
     await app.navigation.refreshSnapshot();
     expect(app.state.openId).toBe("old");
     expect(writes.map((op) => op.op)).toEqual(["open_tab", "selected_chat"]);
+    app.navigation.stepChat(1);
+    expect(app.state.openId).toBe("last");
+  });
+
+  it("follows a switch in another window without writing choices", async () => {
+    const { app, writes } = harness({
+      tree: { ...tree, chats: [{ ...row, kind: "chat", id: "chat:old", selection: { workspace, chat: "next", agentSession: null, agent: null } }] },
+      tabs: () => Promise.resolve(reply(strip([{ ...tab("next"), id: "old" }]))),
+      snapshot: () => Promise.resolve({ ...snapshot, sessions: snapshot.sessions.map((s) =>
+        s.id === "next" ? { ...s, continuation_of: "old" } : s) }),
+    });
+    app.draft.snapshot = { ...snapshot, sessions: snapshot.sessions.slice(1) };
+    app.draft.tabs = strip([tab("old")], "old");
+    app.navigation.openChat("old", undefined, { write: false });
+    await app.navigation.refreshSnapshot();
+    expect(app.state.openId).toBe("next");
+    expect(writes).toEqual([]);
   });
 
   it("does not replace a confirmed favorite if the updated list cannot be read", async () => {

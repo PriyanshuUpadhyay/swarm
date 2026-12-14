@@ -41,11 +41,45 @@ mod cases {
             "ring = echo typed > '{screen}.typed'",
             include_str!("../../../tests/fixtures/screens/codex-waiting.txt"),
         );
-        let adapter = swarm::adapter::load(&dir, "fake").unwrap();
+        let mut adapter = swarm::adapter::load(&dir, "fake").unwrap();
         let result = type_text(&connection, &adapter, &dir, &session, CODER, "%2", "hi");
         assert!(!dir.join("screen.typed").exists());
         assert!(result.is_err());
+
+        // The approval can appear between the idle capture and the newer visible screen.
+        adapter.screen = Some(adapter.capture.clone());
+        std::fs::write(
+            dir.join("idle"),
+            include_str!("../../../tests/fixtures/screens/codex-idle.txt"),
+        )
+        .unwrap();
+        adapter.capture = format!("cat '{}'", dir.join("idle").display());
+        let result = type_text(&connection, &adapter, &dir, &session, CODER, "%2", "hi");
+        let typed = dir.join("screen.typed").exists();
         std::fs::remove_dir_all(dir).unwrap();
+        assert!(!typed);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn typed_text_still_held_when_enter_is_refused_is_not_a_success() {
+        let (dir, connection, session) = ring_session(
+            "type-held",
+            Some("codex"),
+            "capture = cat '{screen}'; if [ ! -e '{screen}.sent' ]; then echo '› ' > '{screen}'; fi\n\
+             screen = if [ -e '{screen}.sent' ]; then cat '{screen}.question'; else cat '{screen}'; fi\n\
+             ring = echo ring >> '{screen}.sent'; echo \"› $SWARM_TEXT\" > '{screen}'\n\
+             key = echo \"$SWARM_KEY\" >> '{screen}.sent'",
+            "$ codex\n",
+        );
+        let question = include_str!("../../../tests/fixtures/screens/codex-waiting.txt");
+        std::fs::write(dir.join("screen.question"), format!("────\n{question}")).unwrap();
+        let adapter = swarm::adapter::load(&dir, "fake").unwrap();
+        let result = type_text(&connection, &adapter, &dir, &session, CODER, "%2", "hi");
+        let sent = std::fs::read_to_string(dir.join("screen.sent")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(sent, "ring\n");
+        assert!(result.is_err(), "the held text was not submitted");
     }
 
     /// A fake pi pane that draws its input box on the third read, keeps the text unsent in the

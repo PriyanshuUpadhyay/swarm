@@ -328,6 +328,73 @@ mod tests {
     }
 
     #[test]
+    fn typed_text_to_working_acp_respects_unified_questions_and_stored_blocks() {
+        use crate::cli::test_support::{CODER, ring_session};
+        use swarm::question::{add_request, answer_single_text, parse_questions_args};
+
+        let (root, connection, session) = ring_session(
+            "type-acp",
+            Some("agy"),
+            "ring = echo \"$SWARM_TEXT\" >> '{screen}.log'\n\
+             capture = echo capture >> '{screen}.log'; cat '{screen}'",
+            "────\n> \n────\n? for shortcuts\n",
+        );
+        let adapter = swarm::adapter::load(&root, "fake").unwrap();
+        let pane = format!("pty:{session}:2");
+        let send = |text| {
+            crate::cli::type_text(&connection, &adapter, &root, &session, CODER, &pane, text)
+        };
+        let questions = parse_questions_args(&serde_json::json!({
+            "questions": [{"question": "Which file?"}]
+        }))
+        .unwrap();
+        let id = add_request(&root, &session, CODER, std::process::id(), questions).unwrap();
+
+        // The host reports only native ACP dialogs. The MCP request is already live on disk.
+        let sock = socket_of(&session).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&stream)
+                    .read_line(&mut line)
+                    .unwrap();
+                if line.is_empty() {
+                    continue;
+                }
+                if line == "stop\n" {
+                    break;
+                }
+                let reply = r#"{"ok":true,"out":"{\"state\":\"working\"}"}"#;
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        let pending = send("pending");
+        answer_single_text(&root, &session, CODER, &id, "main.rs").unwrap();
+        let ready = send("ready");
+        swarm::store::set_state(
+            &connection,
+            &session,
+            CODER,
+            &AgentState::waiting(None),
+            swarm::agent_state::Source::Host,
+            1,
+        )
+        .unwrap();
+        let blocked = send("blocked");
+        writeln!(UnixStream::connect(&sock).unwrap(), "stop").unwrap();
+        server.join().unwrap();
+        std::fs::remove_file(sock).unwrap();
+        let log = std::fs::read_to_string(root.join("screen.log")).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(pending.is_err());
+        ready.unwrap();
+        assert!(blocked.is_err());
+        assert_eq!(log, "ready\n");
+    }
+
+    #[test]
     fn detects_pre_acp_host_by_unknown_variant_reply() {
         let sock = std::path::PathBuf::from(format!("/tmp/swarm-leg-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&sock);

@@ -271,6 +271,25 @@ pub(crate) fn ring_enter(adapter: &swarm::adapter::Adapter, pane: &str) -> CliRe
     Ok(())
 }
 
+fn stored_wait_and_log(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+    agent_id: &str,
+) -> rusqlite::Result<(bool, Option<String>)> {
+    let (state, log): (Option<String>, Option<String>) = connection.query_row(
+        "SELECT state, log FROM agent WHERE session_id = ?1 AND id = ?2",
+        (session_id, agent_id),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let waiting = matches!(
+        state
+            .as_deref()
+            .and_then(|state| AgentState::from_sql(state, None, None)),
+        Some(AgentState::Waiting { .. })
+    );
+    Ok((waiting, log))
+}
+
 /// Whether `agent_id` waits on a question: its stored state is `blocked`, or its pane shows a
 /// question. A dialog takes the ring's Enter as its answer, so a ring now would choose the first
 /// choice for the owner. A failed store read only skips the stored state, and a pane whose CLI is
@@ -284,19 +303,8 @@ fn waits_on_question(
     pane: &str,
     read: &impl Fn() -> String,
 ) -> bool {
-    let (state, log): (Option<String>, Option<String>) = connection
-        .query_row(
-            "SELECT state, log FROM agent WHERE session_id = ?1 AND id = ?2",
-            (session_id, agent_id),
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap_or_default();
-    if matches!(
-        state
-            .as_deref()
-            .and_then(|state| AgentState::from_sql(state, None, None)),
-        Some(AgentState::Waiting { .. })
-    ) {
+    let (waiting, log) = stored_wait_and_log(connection, session_id, agent_id).unwrap_or_default();
+    if waiting {
         return true;
     }
     if let Some((state, prompt)) = super::pty_host::acp_status(pane) {
@@ -307,7 +315,12 @@ fn waits_on_question(
     }
     let rows = read();
     let screen = screen_of(adapter, &[("pane", pane)], &rows).unwrap_or_else(|| rows.clone());
-    swarm::screen::question_open(
+    // A dialog can appear after capture. Its visible rows can prove a wait even when
+    // the older history cannot supply the missing top of the question.
+    matches!(
+        swarm::screen::read_pane(provider, &screen),
+        Some(AgentState::Waiting { .. })
+    ) || swarm::screen::question_open(
         provider,
         &screen,
         || Some(rows.clone()),

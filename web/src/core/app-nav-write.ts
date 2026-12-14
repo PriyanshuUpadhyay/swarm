@@ -54,7 +54,10 @@ export function writeChoice(app: App, op: ChoiceOp): Promise<boolean> {
     } finally {
       app.writing--;
       // Wait for all writes before loading a revision. refreshSnapshot reports errors.
-      if (app.writing === 0 && app.revision === null) void app.navigation.refreshSnapshot();
+      if (!app.writing && (app.revision === null || app.navigation.refreshAfterWrites)) {
+        app.navigation.refreshAfterWrites = false;
+        void app.navigation.refreshSnapshot();
+      }
     }
   });
   app.writes = run;

@@ -97,7 +97,14 @@ pub(crate) fn type_text(
 ) -> Result<(), Box<dyn std::error::Error>> {
     const QUESTION: &str = "swarm: the agent shows a question; answer it first";
     if let Some((state, prompt)) = crate::cli::pty_host::acp_status(pane) {
-        if prompt.is_some() || matches!(state, AgentState::Waiting { .. }) {
+        // ACP reports native dialogs only. A unified question is live on disk even
+        // before its host records the block in the store.
+        let (blocked, _) = stored_wait_and_log(connection, session_id, agent_id)?;
+        if blocked
+            || prompt.is_some()
+            || matches!(state, AgentState::Waiting { .. })
+            || swarm::question::active_by_agent(root, session_id)?.contains_key(agent_id)
+        {
             return Err(QUESTION.into());
         }
         adapter.run("ring", &[("pane", pane), ("text", text)])?;
@@ -174,9 +181,12 @@ fn type_in_box(
     for _ in 0..RING_ENTER_RETRIES {
         std::thread::sleep(RING_POLL);
         let rows = read();
-        if !swarm::screen::holds(provider, &rows, text) || check(&rows).is_err() {
+        if !swarm::screen::holds(provider, &rows, text) {
             break;
         }
+        check(&rows).map_err(|error| {
+            format!("{error}. The input box still holds the text. Check it before sending again.")
+        })?;
         adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
     }
     Ok(())

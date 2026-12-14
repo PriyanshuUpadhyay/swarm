@@ -6,6 +6,7 @@ import { createStore } from "./store";
 import { ApiError } from "./api";
 import type { App } from "./app";
 import { message, readStore, writeStore } from "./app-types";
+import { workspaceOf } from "./nav";
 import { sameRange } from "./changes-range";
 import { TabRead } from "./tab-read";
 import type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, Tab, TodoView } from "./changes-types";
@@ -429,8 +430,8 @@ export class Changes {
 
   /** Why the drafts cannot go now, or null. They go to the open chat's chair. */
   sendBlocked(): string | null {
-    const chat = this.app.state.openId;
-    if (!chat) return "Open a chat in this workspace to send comments.";
+    const { openId: chat, snapshot, tree } = this.app.state;
+    if (!chat || !this.workspace || workspaceOf(tree, snapshot, chat) !== this.workspace) return "Open a chat in this workspace to send comments.";
     return this.app.composing.chair(chat).disabled;
   }
 

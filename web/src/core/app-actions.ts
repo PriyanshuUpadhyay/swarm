@@ -31,16 +31,28 @@ export class AppActions {
   /** The server's tree lists a new chat after its agent poll sees the chair's pane, about a second
    *  later, and opening the chat writes a tab that the server checks against that tree. With
    *  a guard, the chat opens only if the owner still wants it after the listing check. */
-  async openNew(session: string, shouldOpen = () => true) {
-    const listed = await this.waitForListing(session, shouldOpen);
-    const valid = listed && this.ready(session);
-    const ready = valid && !this.app.snapshotBusy;
-    if (shouldOpen()) {
-      // Render now, but let a previously announced push cover the first write.
-      const start = !valid ? "local" : ready ? undefined : "defer";
-      this.app.navigation.openChat(session, undefined, { start });
+  async openNew(session: string, shouldOpen = () => true, opts: { startWorkspace?: string; hasQueue?: () => boolean } = {}) {
+    // The listing and any pending push share one budget. Other consumers own the reads too.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), LIST_POLLS * LIST_POLL_MS);
+    });
+    try {
+      const listed = await this.waitForListing(session, () => shouldOpen() || !!opts.hasQueue?.(), expired);
+      const valid = listed && this.ready(session);
+      const pending = this.app.snapshotBusy;
+      if (shouldOpen()) {
+        // Render now, but let a previously announced push cover the first write.
+        const start = !valid ? "local" : pending ? "defer" : undefined;
+        this.app.navigation.openChat(session, undefined, { start, startWorkspace: opts.startWorkspace });
+      }
+      if (!valid || !pending) return valid;
+      if (!opts.hasQueue?.() || await Promise.race([pending, expired]) === false) return false;
+      // The deferred tab write may have advanced the choice revision. It does not gate input.
+      return !this.app.draft.error && this.app.listsChat(session);
+    } finally {
+      clearTimeout(timer);
     }
-    return ready;
   }
 
   private ready(session: string) {
@@ -48,25 +60,16 @@ export class AppActions {
       && this.app.revision === this.app.draft.tree?.revision && !this.app.composing.chair(session).unreachable;
   }
 
-  private async waitForListing(session: string, shouldOpen: () => boolean) {
+  private async waitForListing(session: string, keepWaiting: () => boolean, expired: Promise<false>) {
     if (!this.app.snapshotBusy && this.ready(session)) return true;
-    // The deadline covers in-flight reads too. Other consumers still own the shared request.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), LIST_POLLS * LIST_POLL_MS);
-    });
-    try {
-      for (let i = 0; i < LIST_POLLS; i++) {
-        if (i && this.ready(session)) return true;
-        if (await Promise.race([this.app.navigation.readListing(), expired]) === false) return false;
-        if (this.ready(session)) return true;
-        if (this.app.draft.error || !shouldOpen()) return false;
-        if (await Promise.race([sleep(LIST_POLL_MS), expired]) === false) return false;
-      }
-      return false;
-    } finally {
-      clearTimeout(timer);
+    for (let i = 0; i < LIST_POLLS; i++) {
+      if (i && this.ready(session)) return true;
+      if (await Promise.race([this.app.navigation.readListing(), expired]) === false) return false;
+      if (this.ready(session)) return true;
+      if (this.app.draft.error || !keepWaiting()) return false;
+      if (await Promise.race([sleep(LIST_POLL_MS), expired]) === false) return false;
     }
+    return false;
   }
 
   /** Branch from a user row of the open chat or its source session. */

@@ -1,23 +1,43 @@
 import { ApiError } from "./api";
 import type { App } from "./app";
-import { shareTree, type Tab, type Tabs, type TabsView, type TreeView } from "./nav";
+import { shareTree, type Tab, type TabsView, type TreeView } from "./nav";
 
-export type NavRead = { workspace: string; writeSeq: number; navSeq: number };
+export type NavRead = { workspace: string; writeSeq: number; navSeq: number; advanced?: string };
 
-const CLOSE_READ_TIMEOUT_MS = 5_000;
+const READ_TIMEOUT_MS = 5_000;
+
+/** A stalled strip is optional. A stalled catalog must release the queue for the next push. */
+async function readPass(app: App) {
+  const { treeName, workspace } = app.draft;
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Chat list refresh timed out")), READ_TIMEOUT_MS);
+  });
+  try {
+    const required = Promise.all([
+      app.api.snapshot(signal),
+      app.api.tree("workspaces", signal),
+      treeName === "archived" ? app.api.tree("archived", signal) : null,
+    ]);
+    const strip = workspace ? app.api.tabs(workspace, signal) : null;
+    return await Promise.all([
+      Promise.race([required, timeout]),
+      Promise.race([strip, timeout]).catch(() => null),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
 
 /** Publish nothing until both the session list and navigation reads have succeeded. */
 export async function readSnapshot(app: App, reconcileStrip: boolean) {
   const { treeName, workspace } = app.draft;
   const { writeSeq, navSeq } = app;
   try {
-    const [snap, tree, archivedTree, tabs] = await Promise.all([
-      app.api.snapshot(),
-      app.api.tree("workspaces"),
-      treeName === "archived" ? app.api.tree("archived") : null,
-      // An unknown workspace is a 404; the strip stays empty.
-      workspace ? app.api.tabs(workspace).catch(() => null) : null,
-    ]);
+    const [[snap, tree, archivedTree], tabs] = await readPass(app);
 
     let read: NavRead | null = null;
     if (treeName === app.draft.treeName) {
@@ -26,8 +46,8 @@ export async function readSnapshot(app: App, reconcileStrip: boolean) {
       if (archivedTree) app.archivedTree = shareTree(app.archivedTree, archivedTree);
       app.sidebar.rebuildRows();
 
-      if (stable && tabs && workspace && acceptStrip(app, workspace, tabs, reconcileStrip && !tree.choicesError)) {
-        read = { workspace, writeSeq, navSeq };
+      if (tabs && workspace && workspace === app.draft.workspace) {
+        read = publishStrip(app, { workspace, writeSeq, navSeq }, tabs, stable, reconcileStrip && !tree.choicesError);
       }
     }
 
@@ -50,18 +70,45 @@ function acceptChoices(app: App, tree: TreeView, writeSeq: number) {
   return true;
 }
 
-function acceptStrip(app: App, workspace: string, tabs: TabsView, reconcile: boolean) {
-  if (workspace !== app.draft.workspace || tabs.view.workspace !== workspace) return false;
+function publishStrip(app: App, read: NavRead, tabs: TabsView, stable: boolean, reconcile: boolean) {
+  if (tabs.view.workspace !== read.workspace) return null;
+  // The choice event can arrive before its POST completes. Don't lose the only new strip.
+  if (app.writing) {
+    app.navigation.refreshAfterWrites = true;
+    return null;
+  }
   const strip = currentStrip(app, tabs);
-  if (strip) app.draft.tabs = strip;
-  // Separate reads can straddle a write. Reconcile at most once per refresh.
-  else if (reconcile) app.snapshotAgain = true;
-  return !!strip;
+  if (!strip) {
+    if (stable && reconcile) app.snapshotAgain = true;
+    return null;
+  }
+  const current = openTab(app.draft);
+  app.draft.tabs = strip;
+  if (!stable) return null;
+  const advanced = current?.session === app.draft.openId && strip.tabs.find((t) => t.id === current.id);
+  return { ...read, advanced: advanced ? advanced.session : undefined };
+}
+
+function currentSelection(app: App, read: NavRead) {
+  const { draft } = app;
+  return draft.surface !== "flow" && draft.tree?.view === "workspaces" && read.workspace === draft.workspace
+    && !app.writing && read.writeSeq === app.writeSeq && read.navSeq === app.navSeq;
+}
+
+/** Follow a live handoff, but keep a link opened after its tab had already advanced. */
+export function syncedSelection(app: App, read: NavRead | null, left: string | null) {
+  const { draft } = app;
+  const { tabs, workspace } = draft;
+  if (!read || !currentSelection(app, read) || !tabs || tabs.workspace !== workspace) return;
+  const selected = tabs.selectedChat;
+  if (!selected || selected === draft.openId || selected === left) return;
+  if (openTab(draft) && read.advanced !== selected) return;
+  return tabs.tabs.some((tab) => tab.session === selected) ? selected : undefined;
 }
 
 /** The catalog names the latest session. A link can name an earlier one in the same chat. */
-export function liveChatKey(app: App, workspace: string, session: string): string | null {
-  const { tree, snapshot } = app.draft;
+export function liveChatKey(state: App["state"], workspace: string, session: string): string | null {
+  const { tree, snapshot } = state;
   const live = tree?.chats.filter((row) => row.selection?.workspace === workspace);
   if (!live?.length) return null;
   const direct = live.find((row) => row.selection?.chat === session || row.id === `chat:${session}`);
@@ -91,12 +138,12 @@ export function liveChatKey(app: App, workspace: string, session: string): strin
 }
 
 /** A tab keeps the oldest chat key even when its session advances to a sibling. */
-export function openTab(app: App, strip: Tabs) {
-  const id = app.draft.openId;
-  if (!id || strip.workspace !== app.draft.workspace) return;
+export function openTab(state: App["state"], strip = state.tabs) {
+  const id = state.openId;
+  if (!id || !strip || strip.workspace !== state.workspace) return;
   const direct = strip.tabs.find((tab) => tab.session === id);
   if (direct) return direct;
-  const key = liveChatKey(app, strip.workspace, id);
+  const key = liveChatKey(state, strip.workspace, id);
   return strip.tabs.find((tab) => `chat:${tab.id}` === key);
 }
 
@@ -107,7 +154,7 @@ export function closeTarget(app: App, explicit?: { workspace: string; tab: Tab }
   if (!workspace) return;
   if (!tabs || tabs.workspace !== workspace) return explicit && { ...explicit, session: null };
 
-  const active = openTab(app, tabs);
+  const active = openTab(app.draft, tabs);
   const tab = explicit ? tabs.tabs.find((t) => t.id === explicit.tab.id) : active;
   if (!tab || tab.pending || !tab.canHide) return;
   return { workspace, tab, session: active === tab ? openId : null };
@@ -132,7 +179,7 @@ export async function readCloseStrip(app: App, workspace: string): Promise<TabsV
     return await Promise.race([
       app.api.tabs(workspace),
       // A stalled strip read must release the close queue.
-      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CLOSE_READ_TIMEOUT_MS); }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), READ_TIMEOUT_MS); }),
     ]);
   } catch {
     return null;

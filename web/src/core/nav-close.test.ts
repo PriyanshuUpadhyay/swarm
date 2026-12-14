@@ -99,6 +99,39 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
 }
 
 describe("stale tab reads", () => {
+  it("publishes a reordered strip when its only push precedes the write reply", async () => {
+    const { app } = harness();
+    const saved = deferred();
+    const next = { revision: "rev-2", version: 2 };
+    const { tabs: view, tree } = app.draft;
+    if (!view || !tree) throw new Error("Expected a loaded workspace");
+    vi.spyOn(app.api, "choice").mockReturnValue(saved.promise.then(() => next));
+    vi.spyOn(app.api, "tree").mockResolvedValue({ ...tree, ...next });
+    vi.spyOn(app.api, "tabs").mockResolvedValue({ ...next, view: { ...view, tabs: [...view.tabs].reverse() } });
+    const writing = app.navigation.choose({ op: "move_tab", workspace, chat: "open", target: "older" });
+    await app.navigation.refreshSnapshot();
+    saved.resolve();
+    await writing;
+    await app.snapshotBusy;
+    expect(app.state.tabs?.tabs[0].session).toBe("open");
+  });
+
+  it.each(["snapshot", "tabs"] as const)("recovers on a push after a stalled %s", async (key) => {
+    vi.useFakeTimers();
+    try {
+      const { app } = harness();
+      const read = vi.spyOn(app.api, key).mockReturnValueOnce(new Promise<never>(() => {}));
+      void app.navigation.refreshSnapshot();
+      void app.navigation.refreshSnapshot();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(app.snapshotBusy).toBeNull();
+      expect(app.state.error).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["close", "select"])("does not reopen an old %s selection on a newer revision", async (action) => {
     const { app, writes } = harness();
     const previous = app.draft.tabs;

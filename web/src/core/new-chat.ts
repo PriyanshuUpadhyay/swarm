@@ -313,8 +313,7 @@ export class NewChat {
     this.set({ starts, unsent, viewing: this.state.viewing?.id === id ? null : this.state.viewing });
   }
 
-  /** A `setup` or `chat-start` frame; the promise ends when a started chat has opened and its
-   *  queued text went. It never rejects: a failure shows a notice. */
+  /** A `done` frame waits for queued sends. Failures show a notice. */
   async onFrame(event: "setup" | "chat-start", data: Record<string, unknown>): Promise<void> {
     if (event === "setup") {
       for (const start of Object.values(this.state.starts)) {
@@ -348,8 +347,7 @@ export class NewChat {
       }
       if (this.opening.has(id)) return;
       this.opening.add(id);
-      const sendError = typeof data.sendError === "string" ? data.sendError : undefined;
-      return this.opened(start, String(data.session), sendError);
+      return this.opened(start, data);
     }
 
     const words = typeof data.words === "string" ? data.words : null;
@@ -361,8 +359,7 @@ export class NewChat {
     });
   }
 
-  /** Resolves when no image upload waits in the start's box. An upload always ends by putting its
-   *  path or nothing in place of its marker, so the send never carries the marker. */
+  /** Wait for uploads to replace their markers before transferring the draft. */
   private uploaded(id: string) {
     const waits = () => hasPendingImage(this.state.starts[id]?.draft ?? "");
     return new Promise<void>((done) => {
@@ -395,11 +392,14 @@ export class NewChat {
   }
 
   /** Carry the draft and queue even if the chat opens in the background. */
-  private async opened(start: Starting, session: string, sendError?: string) {
-    // A failed first prompt or issue stays ahead of the queue.
+  private async opened(start: Starting, data: Record<string, unknown>) {
+    const session = String(data.session);
+    const sendError = typeof data.sendError === "string" ? data.sendError : undefined;
     const failed = start.steps.find((s) => s.step === "send" && s.state === "failed");
-    // Keep the start visible until the chat opens.
-    const confirmed = await this.app.actions.openNew(session, () => this.shown()?.id === start.id).catch((err) => {
+    const confirmed = await this.app.actions.openNew(session, () => this.shown()?.id === start.id, {
+      startWorkspace: typeof data.workspace === "string" ? data.workspace : start.workspace ?? undefined,
+      hasQueue: () => !sendError && !failed && Object.hasOwn(this.state.starts, start.id) && this.state.starts[start.id].queued.length > 0,
+    }).catch((err) => {
       this.app.notice(message(err), true);
       return false;
     });
