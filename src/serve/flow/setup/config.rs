@@ -9,6 +9,7 @@ pub(in crate::serve::flow) const DEFAULT_HOST: &str = "127.0.0.1";
 pub(in crate::serve::flow) const DEFAULT_PORT: u16 = 39015;
 pub(super) const DEFAULT_LABEL_NAME: &str = "ready-for-agent";
 pub(super) const KEYCHAIN_SERVICE: &str = "swarm-flow-composio-webhook-secret";
+pub(in crate::serve::flow) const MAX_MONITOR_CHANNELS: usize = 10;
 
 pub(super) fn default_chat_role() -> String {
     "chat".into()
@@ -45,9 +46,6 @@ fn default_base_branch() -> String {
 }
 fn default_label_name() -> String {
     DEFAULT_LABEL_NAME.into()
-}
-fn default_monitor_include_patterns() -> Vec<String> {
-    vec!["new spike".into()]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,7 +196,7 @@ pub(in crate::serve::flow) struct MonitorSection {
     pub(in crate::serve::flow) enabled: bool,
     #[serde(default)]
     pub(in crate::serve::flow) channel_ids: Vec<String>,
-    #[serde(default = "default_monitor_include_patterns")]
+    #[serde(default)]
     pub(in crate::serve::flow) include_patterns: Vec<String>,
     #[serde(default)]
     pub(in crate::serve::flow) exclude_patterns: Vec<String>,
@@ -211,7 +209,7 @@ impl Default for MonitorSection {
         Self {
             enabled: false,
             channel_ids: Vec::new(),
-            include_patterns: default_monitor_include_patterns(),
+            include_patterns: Vec::new(),
             exclude_patterns: Vec::new(),
             reply_in_thread: default_true(),
         }
@@ -437,13 +435,13 @@ pub(super) fn validate_branch(branch: &str) -> Result<String, StepError> {
 pub(super) fn validate_monitor_channel_id(id: &str) -> Result<String, StepError> {
     let trimmed = id.trim();
     let valid = (2..=32).contains(&trimmed.len())
-        && matches!(trimmed.as_bytes().first(), Some(b'C' | b'G'))
+        && trimmed.as_bytes().first() == Some(&b'C')
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
     if !valid {
         return Err(StepError::BadRequest(format!(
-            "Invalid Slack monitoring channel ID `{trimmed}` (expected C... or G..., not a DM)."
+            "Invalid Slack monitoring channel ID `{trimmed}` (expected a public/private channel ID starting with C, not a DM)."
         )));
     }
     Ok(trimmed.to_owned())

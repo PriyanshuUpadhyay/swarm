@@ -1,53 +1,11 @@
 import { useState } from "react";
 import { Button } from "../components/ui/button";
-import { CopyLine, DialogShell, Field, SaveFooter, SwitchRow, type StepProps } from "./flow-setup-shared";
-
-export function MonitorDialog({ prefill, busy, submit, onClose }: StepProps) {
-  const [enabled, setEnabled] = useState(prefill.monitor_enabled);
-  const [channelIds, setChannelIds] = useState(prefill.monitor_channel_ids);
-  const [includePatterns, setIncludePatterns] = useState(prefill.monitor_include_patterns);
-  const [excludePatterns, setExcludePatterns] = useState(prefill.monitor_exclude_patterns);
-  const [replyInThread, setReplyInThread] = useState(prefill.monitor_reply_in_thread);
-  const [failure, setFailure] = useState<string | null>(null);
-
-  async function save() {
-    setFailure(null);
-    const { error } = await submit({
-      step: "monitor",
-      enabled,
-      channel_ids: channelIds.split(",").map((s) => s.trim()).filter(Boolean),
-      include_patterns: includePatterns.split(",").map((s) => s.trim()).filter(Boolean),
-      exclude_patterns: excludePatterns.split(",").map((s) => s.trim()).filter(Boolean),
-      reply_in_thread: replyInThread,
-    });
-    if (error) setFailure(error); else onClose();
-  }
-
-  return <DialogShell title="7. Slack monitoring channels (optional)"
-    description={`Polls configured Slack alert channels every ${prefill.monitor_poll_interval_secs} s via Composio (including bot alerts and Slack blocks), triggers root-cause analysis runs, posts findings back in the alert thread, and opens a Draft PR when a scoped code fix passes checks and review.`}
-    busy={busy} onClose={onClose} failure={failure} footer={<SaveFooter busy={busy} onClose={onClose} onSave={save} />}>
-    <div className="grid gap-2.5">
-      <SwitchRow checked={enabled} onChange={setEnabled} disabled={busy} testid="flow-monitor-enabled"
-        label="Enable Slack monitoring channel RCA intake" />
-      {enabled && <>
-        <Field label="Slack channel IDs (comma separated, C... or G...)" value={channelIds}
-          placeholder="C0BQULE3LAY" disabled={busy} onChange={setChannelIds} />
-        <div className="grid gap-2 sm:grid-cols-2">
-          <Field label="Include keywords (comma separated; blank matches all)" value={includePatterns}
-            placeholder="new spike" disabled={busy} onChange={setIncludePatterns} />
-          <Field label="Exclude keywords (optional, comma separated)" value={excludePatterns}
-            placeholder="recovered, still firing" disabled={busy} onChange={setExcludePatterns} />
-        </div>
-        <SwitchRow checked={replyInThread} onChange={setReplyInThread} disabled={busy} testid="flow-monitor-reply-thread"
-          label="Auto-post RCA findings in the alert's Slack thread (Needs input stays in self-DM)" />
-      </>}
-    </div>
-  </DialogShell>;
-}
+import { CopyLine, DialogShell, type StepProps } from "./flow-setup-shared";
 
 export function PromptsDialog({ prefill, busy, submit, onClose }: StepProps) {
   const [failure, setFailure] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const fileList = prefill.prompt_files.join(", ");
 
   async function write(overwrite: boolean) {
     setFailure(null);
@@ -73,10 +31,10 @@ export function PromptsDialog({ prefill, busy, submit, onClose }: StepProps) {
       }}>{busy ? "Writing…" : "Write missing defaults"}</Button>
     </>}>
     <div className="grid gap-2">
-      <p className="text-xs text-muted-foreground">Prompt folder (lead.md, slack-mention.md, slack-monitor.md, linear-task.md, pr-review.md):</p>
+      <p className="text-xs text-muted-foreground">Prompt folder ({fileList}):</p>
       <CopyLine text={prefill.prompts_dir} what="prompts folder path" />
       {confirmReset && <p role="alert" className="text-xs text-failed">
-        Overwriting replaces your local edits in lead.md, slack-mention.md, slack-monitor.md, linear-task.md, and pr-review.md with Swarm defaults.
+        Overwriting replaces your local edits in {fileList} with Swarm defaults.
       </p>}
     </div>
   </DialogShell>;
@@ -106,7 +64,7 @@ export function BridgeDialog({ listenUrl, busy, submit, onClose }: StepProps) {
       }}>{busy ? "Installing…" : "Install & start"}</Button>
     </>}>
     <p className="text-xs text-muted-foreground">
-      Triggered chats run as your normal macOS user in fresh git worktrees using your local tools. The prompt templates instruct every chat to open draft PRs and draft replies only and wait for your approval before merging or posting publicly.
+      Triggered chats run as your normal macOS user in fresh git worktrees using your local tools. Chats open Draft PRs only and wait for approval before merging. When monitoring-channel thread replies are enabled, completed RCA summaries post automatically to the alert thread while Needs input and errors stay in your private self-DM.
     </p>
   </DialogShell>;
 }

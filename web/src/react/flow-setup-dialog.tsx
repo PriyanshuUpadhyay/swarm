@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "../components/ui/button";
-import { BridgeDialog, MonitorDialog, PromptsDialog } from "./flow-setup-dialogs-ops";
-import { CopyLine, DialogShell, Field, SaveFooter, StepBox, SwitchRow, type StepProps } from "./flow-setup-shared";
+import { BridgeDialog, PromptsDialog } from "./flow-setup-dialogs-ops";
+import { CopyLine, DialogShell, Field, SaveFooter, splitCsv, StepBox, SwitchRow, type StepProps } from "./flow-setup-shared";
 
 function ComposioCliDialog({ busy, onClose, onCheck }: StepProps) {
   return <DialogShell title="1. Install and sign in to Composio"
@@ -153,7 +153,7 @@ function SlackDialog({ prefill, busy, submit, onClose }: StepProps) {
       team_id: teamId.trim(),
       workspace_url: workspaceUrl.trim(),
       user_id: userId.trim(),
-      mention_names: mentionNames.split(",").map((s) => s.trim()).filter(Boolean),
+      mention_names: splitCsv(mentionNames),
       draft_dm_channel_id: draftDmId.trim(),
       ignore_own_messages: ignoreOwn,
     });
@@ -270,6 +270,49 @@ function LinearDialog({ prefill, busy, submit, onClose }: StepProps) {
           placeholder="7f523f34-..." disabled={busy} onChange={setLabelId} />
         <Field label="Trigger Label name (leave blank for server default)" value={labelName}
           placeholder={prefill.linear_label_name} disabled={busy} onChange={setLabelName} />
+      </>}
+    </div>
+  </DialogShell>;
+}
+
+function MonitorDialog({ prefill, busy, submit, onClose }: StepProps) {
+  const [enabled, setEnabled] = useState(prefill.monitor_enabled);
+  const [channelIds, setChannelIds] = useState(prefill.monitor_channel_ids);
+  const [includePatterns, setIncludePatterns] = useState(prefill.monitor_include_patterns);
+  const [excludePatterns, setExcludePatterns] = useState(prefill.monitor_exclude_patterns);
+  const [replyInThread, setReplyInThread] = useState(prefill.monitor_reply_in_thread);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  async function save() {
+    setFailure(null);
+    const { error } = await submit({
+      step: "monitor",
+      enabled,
+      channel_ids: splitCsv(channelIds),
+      include_patterns: splitCsv(includePatterns),
+      exclude_patterns: splitCsv(excludePatterns),
+      reply_in_thread: replyInThread,
+    });
+    if (error) setFailure(error); else onClose();
+  }
+
+  return <DialogShell title="7. Slack monitoring channels (optional)"
+    description={`Polls configured Slack alert channels every ${prefill.monitor_poll_interval_secs} s via Composio (including bot alerts and Slack blocks), triggers root-cause analysis runs, posts findings back in the alert thread, and opens a Draft PR when a scoped code fix passes checks and review.`}
+    busy={busy} onClose={onClose} failure={failure} footer={<SaveFooter busy={busy} onClose={onClose} onSave={save} />}>
+    <div className="grid gap-2.5">
+      <SwitchRow checked={enabled} onChange={setEnabled} disabled={busy} testid="flow-monitor-enabled"
+        label="Enable Slack monitoring channel RCA intake" />
+      {enabled && <>
+        <Field label="Slack channel IDs (comma separated, starts with C)" value={channelIds}
+          placeholder="C0123456789" disabled={busy} onChange={setChannelIds} />
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Field label="Include keywords (comma separated; blank matches all)" value={includePatterns}
+            placeholder="alert, spike" disabled={busy} onChange={setIncludePatterns} />
+          <Field label="Exclude keywords (optional, comma separated)" value={excludePatterns}
+            placeholder="recovered, still firing" disabled={busy} onChange={setExcludePatterns} />
+        </div>
+        <SwitchRow checked={replyInThread} onChange={setReplyInThread} disabled={busy} testid="flow-monitor-reply-thread"
+          label="Auto-post RCA findings in the alert's Slack thread (Needs input stays in self-DM)" />
       </>}
     </div>
   </DialogShell>;

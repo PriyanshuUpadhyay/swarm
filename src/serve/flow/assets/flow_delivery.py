@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 from flow_clients import (
     BLOCKED_AGENT_STATES,
     FINISHED_AGENT_STATES,
-    NEEDS_INPUT_MARKER,
     REPLY_PREFIX,
     SKIP_MARKER,
     SOURCE_GITHUB_PR,
@@ -25,7 +24,7 @@ from flow_clients import (
     truncate_text,
 )
 from flow_lead import pump_lead_queue_once
-from flow_monitor import parse_monitor_item_key
+from flow_monitor import monitor_private_meta_key, parse_monitor_item_key
 
 if TYPE_CHECKING:
     from bridge import Bridge
@@ -37,6 +36,9 @@ SECTION_DRAFT_REPLY = "Draft Reply"
 SECTION_DRAFT_PR = "Draft PR"
 SECTION_THREAD_REPLY = "Thread Reply"
 SECTION_VERIFICATION = "Verification"
+
+RCA_ONLY_MARKER = "ACTION: RCA_ONLY"
+RCA_AND_DRAFT_PR_MARKER = "ACTION: RCA_AND_DRAFT_PR"
 
 EMPTY_REPLY_GRACE_SECS = 120
 MISSING_SESSION_GRACE_SECS = 180
@@ -101,61 +103,102 @@ def build_delivery_message(
     return "\n".join(lines)
 
 
-def _is_needs_input(reply: str) -> bool:
-    pat = rf"^\s*{re.escape(NEEDS_INPUT_MARKER)}\b"
+def _has_action_marker(reply: str, marker: str) -> bool:
+    pat = rf"^\s*{re.escape(marker)}\b"
     return bool(re.search(pat, reply, re.IGNORECASE | re.MULTILINE))
 
 
-def _extract_reply_draft_pr_url(reply: str, repo: str, source_url: str | None) -> str | None:
-    if not repo:
+def _monitor_rca_action(reply: str) -> str | None:
+    """Only a single first-line RCA action can authorize public delivery."""
+    first, _, rest = reply.strip().partition("\n")
+    action = first.strip().upper()
+    if action not in {RCA_ONLY_MARKER, RCA_AND_DRAFT_PR_MARKER}:
         return None
-    has_draft_section = bool(re.search(rf"(?im)^##\s*{re.escape(SECTION_DRAFT_PR)}\s*$", reply))
-    if has_draft_section:
+    if re.search(r"\bACTION\s*:", rest, re.IGNORECASE):
+        return None
+    return action
+
+
+def _extract_reply_draft_pr_url(
+    source: str, reply: str, repo: str, source_url: str | None
+) -> str | None:
+    if source == SOURCE_SLACK_MONITOR:
+        if _monitor_rca_action(reply) != RCA_AND_DRAFT_PR_MARKER:
+            return None
         section = extract_section(reply, SECTION_DRAFT_PR, max_chars=800) or ""
         candidate = extract_draft_pr_url(section, repo)
-    else:
-        candidate = extract_draft_pr_url(reply, repo)
-    if candidate and candidate != source_url:
-        return candidate
-    return None
+        return candidate if candidate and candidate != source_url else None
+
+    draft_section = extract_section(reply, SECTION_DRAFT_PR, max_chars=800)
+    search_text = draft_section if draft_section is not None else reply
+    candidate = extract_draft_pr_url(search_text, repo)
+    return candidate if candidate and candidate != source_url else None
 
 
 def _monitor_thread_target(bridge: Bridge, row: dict[str, Any]) -> tuple[str, str] | None:
     """Fail-closed allowlist check for public monitoring-channel thread replies."""
     if row.get("source") != SOURCE_SLACK_MONITOR:
         return None
+
+    item_key = str(row.get("item_key") or "")
+    if bridge.store.get_meta(monitor_private_meta_key(item_key)) == "1":
+        return None
+
     mon_cfg = bridge.config.get("monitor") or {}
     if not mon_cfg.get("enabled") or not mon_cfg.get("reply_in_thread", True):
         return None
-    parsed = parse_monitor_item_key(str(row.get("item_key") or ""))
+
+    parsed = parse_monitor_item_key(item_key)
     if not parsed:
         return None
+
     channel, thread_ts = parsed
     allowed = {str(ch).strip() for ch in (mon_cfg.get("channel_ids") or []) if str(ch).strip()}
-    if channel not in allowed:
-        return None
-    return channel, thread_ts
+    return (channel, thread_ts) if channel in allowed else None
 
 
 def build_monitor_thread_message(
-    row: dict[str, Any], reply: str, draft_pr_url: str | None
-) -> str:
+    reply: str, draft_pr_url: str | None, digest: str = ""
+) -> str | None:
+    """Build a public RCA thread post only when explicit RCA action and Thread Reply exist."""
+    if _monitor_rca_action(reply) is None:
+        return None
+
     body = extract_section(reply, SECTION_THREAD_REPLY, max_chars=2800)
     if not body:
-        body = extract_section(reply, SECTION_SUMMARY, max_chars=2400) or truncate_text(reply, 2400)
+        return None
 
-    lines = [f"{REPLY_PREFIX} *RCA Findings*", "", body]
+    tag = f" `{digest[:8]}`" if digest else ""
+    lines = [f"{REPLY_PREFIX} *RCA Findings*{tag}", "", body]
     if draft_pr_url and draft_pr_url not in body:
         lines.append(f"\n*Draft PR:* {draft_pr_url}")
     return "\n".join(lines)
+
+
+def _thread_already_has_digest(
+    bridge: Bridge, channel: str, thread_ts: str, digest: str
+) -> bool:
+    if not digest:
+        return False
+    marker = f"`{digest[:8]}`"
+    try:
+        msgs = bridge.composio.fetch_slack_thread(channel, thread_ts, limit=25)
+    except Exception:
+        return False
+    return any(
+        isinstance(m, dict)
+        and REPLY_PREFIX in str(m.get("text") or "")
+        and marker in str(m.get("text") or "")
+        for m in msgs
+    )
 
 
 def _send_dm(bridge: Bridge, text: str) -> bool:
     slack_cfg = bridge.config.get("slack") or {}
     if not slack_cfg.get("deliver_to_draft_dm", True):
         return False
-    draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "")
-    if not draft_dm:
+    draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "").strip()
+    if not draft_dm or not draft_dm.startswith("D"):
         return False
     bridge.composio.send_slack_message(draft_dm, text)
     return True
@@ -263,32 +306,40 @@ def _deliver_finished_chair(
                 bridge.store.mark_thread_status(item_key, "ended_empty")
             return 0
 
-        skip_re = rf"^\s*{re.escape(SKIP_MARKER)}\b"
-        if row["source"] in {SOURCE_SLACK_MENTION, SOURCE_SLACK_MONITOR} and re.search(
-            skip_re, reply, re.IGNORECASE | re.MULTILINE
+        if row["source"] in {SOURCE_SLACK_MENTION, SOURCE_SLACK_MONITOR} and _has_action_marker(
+            reply, SKIP_MARKER
         ):
             bridge.store.mark_thread_status(item_key, "skipped", last_delivered_hash=digest)
             return 0
 
         draft_pr_url: str | None = None
         if row["source"] != SOURCE_GITHUB_PR:
-            draft_pr_url = _extract_reply_draft_pr_url(reply, bridge.repo(), row.get("source_url"))
+            draft_pr_url = _extract_reply_draft_pr_url(
+                row["source"], reply, bridge.repo(), row.get("source_url")
+            )
 
         thread_target = (
-            None
-            if chair_state == "error" or _is_needs_input(reply)
-            else _monitor_thread_target(bridge, row)
+            _monitor_thread_target(bridge, row) if chair_state == "done" else None
         )
-        if thread_target is not None:
+        thread_msg = (
+            build_monitor_thread_message(reply, draft_pr_url, digest=digest)
+            if thread_target is not None
+            else None
+        )
+
+        if thread_target is not None and thread_msg is not None:
             channel, thread_ts = thread_target
-            bridge.composio.send_slack_message(
-                channel,
-                build_monitor_thread_message(row, reply, draft_pr_url),
-                thread_ts=thread_ts,
+            already_sent = bridge.failure_count(f"deliver:{item_key}") > 0 and _thread_already_has_digest(
+                bridge, channel, thread_ts, digest
             )
+            if not already_sent:
+                ts = bridge.composio.send_slack_message(channel, thread_msg, thread_ts=thread_ts)
+                if not ts:
+                    raise RuntimeError("monitor thread reply returned no message ts")
             sent = True
         else:
             sent = _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
+
         final_status = "replied" if sent else "done"
         bridge.store.mark_thread_status(
             item_key, final_status, draft_pr_url=draft_pr_url, last_delivered_hash=digest

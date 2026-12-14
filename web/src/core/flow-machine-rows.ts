@@ -125,18 +125,19 @@ function describeFinishedChat(
   switch (status) {
     case "replied": {
       const isMonitor = source === "slack_monitor";
-      const deliveredTarget = isMonitor ? "Slack thread" : "Self-DM";
+      const deliveredTarget = isMonitor ? "Reply" : "Self-DM";
+
       return {
         ...base,
         track: ["done", "done", "done", "done", "done"],
         badge: glyph.label,
         badgeTone: "done",
         glyphStatus: glyph.status,
-        detail: [wt, draftPrUrl ? "Draft PR attached" : `${deliveredTarget} replied`].filter(Boolean).join(" · "),
+        detail: [wt, draftPrUrl ? "Draft PR attached" : `${deliveredTarget} delivered`].filter(Boolean).join(" · "),
         chatDetail: "Finished · reply recorded",
         deliverHeadline: "Delivered (replied)",
         deliverDetail: draftPrUrl ? `${deliveredTarget} + Draft PR` : `${deliveredTarget} delivered`,
-        deliverConn: isMonitor ? "Thread" : "DM",
+        deliverConn: isMonitor ? "Sent" : "DM",
       };
     }
 

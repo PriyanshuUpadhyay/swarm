@@ -100,6 +100,21 @@ def _collect_pr_refs(bridge: Bridge, pr_nums: list[int]) -> str:
     return "### Referenced GitHub PRs\n" + "\n".join(pr_lines) if pr_lines else ""
 
 
+def collect_slack_refs(bridge: Bridge, text: str) -> list[str]:
+    linear_keys, pr_nums = extract_references(text, repo=bridge.repo())
+    sections: list[str] = []
+
+    lin_section = _collect_linear_refs(bridge, linear_keys)
+    if lin_section:
+        sections.append(lin_section)
+
+    pr_section = _collect_pr_refs(bridge, pr_nums)
+    if pr_section:
+        sections.append(pr_section)
+
+    return sections
+
+
 def enrich_slack_context(
     bridge: Bridge, channel: str, ts: str, thread_ts: str, text: str
 ) -> tuple[str, str]:
@@ -111,16 +126,7 @@ def enrich_slack_context(
         sections.append(msg_section)
 
     combined_text = text + ("\n" + extra_text if extra_text else "")
-    linear_keys, pr_nums = extract_references(combined_text, repo=bridge.repo())
-
-    lin_section = _collect_linear_refs(bridge, linear_keys)
-    if lin_section:
-        sections.append(lin_section)
-
-    pr_section = _collect_pr_refs(bridge, pr_nums)
-    if pr_section:
-        sections.append(pr_section)
-
+    sections.extend(collect_slack_refs(bridge, combined_text))
     return ch_name, "\n\n".join(sections)
 
 

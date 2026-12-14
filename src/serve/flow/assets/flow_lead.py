@@ -85,9 +85,7 @@ def _select_batch(
 def _render_lead_bootstrap(bridge: Bridge, batch_text: str) -> str:
     bridge_dir = str(pathlib.Path(__file__).resolve().parent)
     config_path = str(bridge.config_path or pathlib.Path(bridge_dir) / "config.json")
-    prompts_dir = str(
-        bridge.config.get("prompts_dir") or pathlib.Path(bridge_dir) / "prompts"
-    )
+    prompts_dir = str(bridge.prompts_dir())
 
     values = {
         "repo": bridge.repo() or bridge.repo_name(),

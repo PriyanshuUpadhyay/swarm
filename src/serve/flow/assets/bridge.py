@@ -120,6 +120,9 @@ class Bridge:
         self._failures[key] = self._failures.get(key, 0) + 1
         return self._failures[key]
 
+    def failure_count(self, key: str) -> int:
+        return self._failures.get(key, 0)
+
     def clear_failure(self, key: str) -> None:
         self._failures.pop(key, None)
 
@@ -128,12 +131,14 @@ class Bridge:
         pause_file = self.config.get("pause_file")
         return bool(pause_file and pathlib.Path(pause_file).exists())
 
-    def load_prompt_template(self, filename: str) -> str:
-        prompts_dir = pathlib.Path(
+    def prompts_dir(self) -> pathlib.Path:
+        return pathlib.Path(
             self.config.get("prompts_dir")
             or pathlib.Path(__file__).resolve().parent / "prompts"
         )
-        return (prompts_dir / filename).read_text(encoding="utf-8")
+
+    def load_prompt_template(self, filename: str) -> str:
+        return (self.prompts_dir() / filename).read_text(encoding="utf-8")
 
     def swarm_role(self, source: str) -> str:
         roles = (self.config.get("swarm") or {}).get("roles") or {}
@@ -344,11 +349,12 @@ def _start_poll_threads(bridge: Bridge, config: dict[str, Any], stop_event: thre
             except Exception:
                 LOG.exception("poll loop %s failed", name)
 
+    monitor_interval = int(config.get("monitor_poll_interval_secs") or config["linear_poll_interval_secs"])
     threads = [
         ("completions", bridge.poll_completions_once, max(10, int(config["watcher_interval_secs"])), 0),
         ("linear", bridge.run_linear_poll_once, max(30, int(config["linear_poll_interval_secs"])), 15),
         ("github", bridge.run_github_poll_once, max(30, int(config["github_poll_interval_secs"])), 5),
-        ("monitor", bridge.run_monitor_poll_once, max(30, int(config.get("monitor_poll_interval_secs", 60))), 10),
+        ("monitor", bridge.run_monitor_poll_once, max(30, monitor_interval), 10),
     ]
     for name, fn, interval, delay in threads:
         threading.Thread(target=loop, args=(name, fn, interval, delay), daemon=True).start()

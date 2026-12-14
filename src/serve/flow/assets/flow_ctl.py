@@ -15,7 +15,7 @@ from typing import Any
 from flow_chats import (
     DEFAULT_ARCHIVED_LIMIT, DEFAULT_LIST_LIMIT, archive_titles, chat_state, list_chats, sessions,
 )
-from flow_clients import SOURCE_GITHUB_PR, ComposioClient, SwarmClient, project_cwd_of, reply_hash
+from flow_clients import SOURCE_GITHUB_PR, SOURCE_SLACK_MONITOR, ComposioClient, SwarmClient, project_cwd_of, reply_hash
 from flow_github import pr_header, pr_url
 from flow_lead import is_lead_title, lead_session_ids
 from flow_store import Store
@@ -277,6 +277,11 @@ def followup_chat(
 
     if existing and existing.get("swarm_session_id") == session_id:
         tracked_key = str(existing["item_key"])
+        if existing.get("source") == SOURCE_SLACK_MONITOR and (
+            source != SOURCE_SLACK_MONITOR or item_key != tracked_key
+        ):
+            store.set_meta(f"monitor_private:{tracked_key}", "1")
+
         store.reopen_for_followup(
             tracked_key,
             github_head_oid=head_oid or None,

@@ -134,6 +134,7 @@ export type SetupPrefill = {
   monitor_reply_in_thread: boolean;
   monitor_poll_interval_secs: number;
   prompts_dir: string;
+  prompt_files: string[];
 };
 
 export type SetupReadResponse = {

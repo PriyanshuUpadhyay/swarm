@@ -3,263 +3,281 @@
 
 from __future__ import annotations
 
-import pathlib
-import tempfile
 import unittest
 from typing import Any
 
-import bridge
 import flow_ctl
-from test_bridge import FakeComposio, FakeGitHub, FakeSwarm
+import flow_monitor
+from test_bridge import BridgeSwarmTests, FakeComposio
 
 
 class MonitorFakeComposio(FakeComposio):
     def __init__(self) -> None:
         super().__init__()
         self.channel_names: dict[str, str] = {}
-        self.history_by_channel: dict[str, list[dict[str, Any]]] = {}
+        self.history_pages: dict[tuple[str, str | None], tuple[list[dict[str, Any]], str | None]] = {}
         self.threads_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.fail_history = False
+        self.fail_thread_ts: set[str] = set()
 
     def fetch_slack_channel_name(self, channel: str) -> str:
         return self.channel_names.get(channel, super().fetch_slack_channel_name(channel))
 
     def fetch_slack_thread(self, channel: str, root_ts: str, limit: int = 25) -> list[dict[str, Any]]:
+        if root_ts in self.fail_thread_ts:
+            raise RuntimeError("thread fetch timeout")
         if (channel, root_ts) in self.threads_by_key:
             return list(self.threads_by_key[(channel, root_ts)])
         return super().fetch_slack_thread(channel, root_ts, limit=limit)
 
-    def fetch_slack_history(self, channel: str, limit: int = 8) -> list[dict[str, Any]]:
-        if channel in self.history_by_channel:
-            return list(self.history_by_channel[channel])
-        return super().fetch_slack_history(channel, limit=limit)
+    def fetch_slack_history_page(
+        self,
+        channel: str,
+        limit: int = 20,
+        *,
+        oldest: str | None = None,
+        cursor: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        if self.fail_history:
+            raise RuntimeError("composio error: ratelimited")
+        if (channel, cursor) in self.history_pages:
+            msgs, next_cur = self.history_pages[(channel, cursor)]
+            return list(msgs), next_cur
+        return [], None
 
 
-class BridgeMonitorTests(unittest.TestCase):
+class BridgeMonitorTests(BridgeSwarmTests):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.tmp.name)
-        self.prompts = pathlib.Path(__file__).resolve().parent / "prompts"
-
-        self.config: dict[str, Any] = {
-            "pause_file": str(self.root / "paused"),
-            "prompts_dir": str(self.prompts),
-            "swarm": {
-                "project_cwd": "/tmp/work/demo/wt/main",
-                "start_timeout_secs": 90,
-                "roles": {
-                    "slack_mention": "chat",
-                    "linear": "build",
-                    "github_pr": "chat",
-                    "slack_monitor": "chat",
-                },
-            },
-            "slack": {
-                "enabled": True,
-                "team_id": "T_ACME",
-                "workspace_url": "https://acme.slack.com",
-                "user_id": "U_OWNER",
-                "mention_names": ["alex"],
-                "draft_dm_channel_id": "D_SELF",
-                "ignore_channels": ["D_SELF"],
-                "channel_allowlist": [],
-                "ignore_own_messages": False,
-                "deliver_to_draft_dm": True,
-            },
-            "linear": {"enabled": False, "team_id": "", "label_id": "", "label_name": "ready-for-agent"},
-            "github": {
-                "enabled": False,
-                "repo": "acme/demo",
-                "base_branch": "main",
-                "username": "alexdev",
-                "trigger_on_review_requested": True,
-                "trigger_on_assigned": True,
-            },
-            "monitor": {
-                "enabled": True,
-                "channel_ids": ["C0BQULE3LAY"],
-                "include_patterns": ["new spike"],
-                "exclude_patterns": ["test ignore"],
-                "reply_in_thread": True,
-            },
+        super().setUp()
+        self.composio = MonitorFakeComposio()
+        self.b.composio = self.composio
+        self.config["swarm"]["roles"]["slack_monitor"] = "chat"
+        self.config["monitor"] = {
+            "enabled": True,
+            "channel_ids": ["C0123456789"],
+            "include_patterns": ["new spike"],
+            "exclude_patterns": ["test ignore"],
+            "reply_in_thread": True,
         }
 
-        self.store = bridge.Store(self.root / "state.sqlite")
-        self.swarm = FakeSwarm()
-        self.composio = MonitorFakeComposio()
-        self.github = FakeGitHub()
-        self.b = bridge.Bridge(
-            self.config, self.store, self.swarm, self.composio, self.github, "test-webhook-secret"
+    def test_rich_text_list_and_attachment_blocks_extraction(self) -> None:
+        msg = {
+            "text": "",
+            "blocks": [
+                {
+                    "type": "rich_text",
+                    "elements": [
+                        {
+                            "type": "rich_text_list",
+                            "elements": [
+                                {
+                                    "type": "rich_text_section",
+                                    "elements": [
+                                        {"type": "text", "text": "alpha "},
+                                        {"type": "user", "user_id": "U1"},
+                                    ],
+                                },
+                                {
+                                    "type": "rich_text_section",
+                                    "elements": [{"type": "text", "text": "beta queue lag"}],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+            "attachments": [
+                {
+                    "blocks": [
+                        {"type": "section", "text": {"type": "mrkdwn", "text": "New spike: worker 500s"}}
+                    ]
+                }
+            ],
+        }
+
+        extracted = flow_monitor.extract_slack_message_text(msg)
+        self.assertIn("alpha <@U1>\nbeta queue lag", extracted)
+        self.assertIn("New spike: worker 500s", extracted)
+
+    def test_monitor_seeding_pagination_filtering_and_retry(self) -> None:
+        ch = "C0123456789"
+        self.composio.channel_names[ch] = "#alerts"
+
+        # A failed first history read must NOT mark the channel seeded.
+        self.composio.fail_history = True
+        self.assertEqual(self.b.run_monitor_poll_once(), 0)
+        self.assertIsNone(self.store.get_meta(f"monitor_seeded:{ch}"))
+
+        self.composio.fail_history = False
+        self.composio.history_pages[(ch, None)] = (
+            [{"bot_id": "B1", "subtype": "bot_message", "text": "New spike: old", "ts": "1797100000.000100"}],
+            None,
         )
-
-    def tearDown(self) -> None:
-        self.store.close()
-        self.tmp.cleanup()
-
-    def test_monitor_channel_seeding_filtering_blocks_and_thread_delivery(self) -> None:
-        ch = "C0BQULE3LAY"
-        self.composio.channel_names[ch] = "#cf-monitoring"
-        self.composio.history_by_channel[ch] = [
-            {
-                "bot_id": "B0BRKB37DR6",
-                "subtype": "bot_message",
-                "text": "🚨 1 new observability spike New spike: old alert",
-                "ts": "1797100000.000100",
-            },
-        ]
-
-        # First poll seeds existing history without triggering RCAs.
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
         self.assertEqual(self.store.get_meta(f"monitor_seeded:{ch}"), "1")
         self.assertEqual(len(self.swarm.started), 0)
 
-        # Second poll sees Still firing, Recovered, excluded, and one matching New spike.
+        # An incomplete window must not move the watermark past unseen alerts.
+        self.composio.history_pages[(ch, None)] = (
+            [{"text": "Recovered", "ts": "1797200000.000100"}], "more"
+        )
+        self.composio.history_pages[(ch, "more")] = ([], "more")
+        self.assertEqual(self.b.run_monitor_poll_once(), 0)
+        self.assertEqual(self.store.get_meta(f"monitor_last_ts:{ch}"), "1797100000.000100")
+
+        # Pagination + exclude_patterns (with real matching root thread) + blocks-only retry.
         spike_ts = "1797213618.104159"
-        self.composio.history_by_channel[ch] = [
-            {
-                "bot_id": "B0BRKB37DR6",
-                "subtype": "bot_message",
-                "text": "✅ 1 observability alert recovered Recovered: llm call failures",
-                "ts": "1797213700.000001",
-            },
-            {
-                "bot_id": "B0BRKB37DR6",
-                "subtype": "bot_message",
-                "text": "⚠️ 1 observability alert is still firing Still firing: all errors",
-                "ts": "1797213650.000001",
-            },
-            {
-                "bot_id": "B0BRKB37DR6",
-                "subtype": "bot_message",
-                "text": "🚨 1 new observability spike New spike: test ignore synthetic",
-                "ts": "1797213620.000001",
-            },
-            {
-                "bot_id": "B0BRKB37DR6",
-                "subtype": "bot_message",
-                "text": "🚨 1 new observability spike New spike: llm call failures — 790 logs in 60m",
-                "ts": spike_ts,
-            },
+        excluded_ts = "1797213620.000001"
+        blocks_only_ts = "1797213625.000001"
+
+        self.composio.history_pages[(ch, None)] = (
+            [
+                {"bot_id": "B1", "subtype": "bot_message", "text": "Recovered: ok", "ts": "1797213700.000001"},
+                {"bot_id": "B1", "subtype": "bot_message", "text": "", "ts": blocks_only_ts},
+            ],
+            "cursor-p2",
+        )
+        self.composio.history_pages[(ch, "cursor-p2")] = (
+            [
+                {"bot_id": "B1", "subtype": "bot_message", "text": "New spike: test ignore", "ts": excluded_ts},
+                {"bot_id": "B1", "subtype": "bot_message", "text": "New spike: llm failures", "ts": spike_ts},
+            ],
+            None,
+        )
+        self.composio.threads_by_key[(ch, excluded_ts)] = [
+            {"bot_id": "B1", "ts": excluded_ts, "text": "New spike: test ignore"}
         ]
         self.composio.threads_by_key[(ch, spike_ts)] = [
             {
-                "bot_id": "B0BRKB37DR6",
-                "subtype": "bot_message",
-                "text": "🚨 1 new observability spike New spike: llm call failures — 790 logs in 60m",
+                "bot_id": "B1",
                 "ts": spike_ts,
+                "text": "New spike: llm failures",
                 "blocks": [
                     {
                         "type": "section",
                         "text": {
                             "type": "mrkdwn",
                             "text": (
-                                "*Impacted services:* dataplane-prod (700 logs, 40 DO instances)\n"
-                                "<https://dash.cloudflare.com/acc/observability/queries/q1?a=1&amp;b=2|Open saved query>"
+                                "*Impacted services:* api-prod (700 logs)\n"
+                                "<https://dash.cloudflare.com/acc/q1?a=1&amp;b=2|Saved query>"
                             ),
                         },
                     }
                 ],
             }
         ]
+        self.composio.threads_by_key[(ch, blocks_only_ts)] = [
+            {
+                "bot_id": "B1",
+                "ts": blocks_only_ts,
+                "text": "",
+                "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "New spike: blocks only"}}],
+            }
+        ]
 
+        # Thread timeout on blocks-only bot alert holds watermark so next poll retries it.
+        self.composio.fail_thread_ts.add(blocks_only_ts)
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
-        self.assertEqual(len(self.swarm.started), 1)
-        lead_prompt = self.swarm.started[0]["prompt"]
-        self.assertIn("slack-monitor.md", lead_prompt)
-        self.assertIn("dataplane-prod (700 logs, 40 DO instances)", lead_prompt)
-        self.assertIn("https://dash.cloudflare.com/acc/observability/queries/q1?a=1&b=2", lead_prompt)
+        self.assertEqual(self.store.get_meta(f"monitor_last_ts:{ch}"), excluded_ts)
+
+        self.composio.fail_thread_ts.clear()
+        self.assertEqual(self.b.run_monitor_poll_once(), 1)
+        self.assertEqual(self.store.get_meta(f"monitor_last_ts:{ch}"), "1797213700.000001")
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
 
-        # Spawn RCA worker chat and verify thread reply + Draft PR delivery.
-        item_key = f"slack_monitor:{ch}:{spike_ts}"
+        lead_prompt = self.swarm.started[0]["prompt"]
+        self.assertIn("slack-monitor.md", lead_prompt)
+        self.assertIn("https://dash.cloudflare.com/acc/q1?a=1&b=2", lead_prompt)
+        self.assertNotIn("test ignore", lead_prompt)
+
+    def test_monitor_delivery_fail_closed_and_privacy_latches(self) -> None:
+        ch = "C0123456789"
+        spike_ts = "1797213618.104159"
+        item_key = flow_monitor.monitor_item_key(ch, spike_ts)
+
         flow_ctl.spawn_chat(
             self.config,
             self.store,
             self.swarm,
             source="slack_monitor",
             item_key=item_key,
-            title="Monitor #cf-monitoring: llm call failures",
+            title="Monitor #alerts: llm failures",
             role="chat",
             prompt_text="Run RCA",
             source_url=f"https://acme.slack.com/archives/{ch}/p{spike_ts.replace('.', '')}",
         )
         self.b.poll_completions_once(now_unix_secs=1797213800)
 
-        self.swarm.replies["sess-2"] = (
+        self.swarm.replies["sess-1"] = (
             "ACTION: RCA_AND_DRAFT_PR\n\n"
             "## Thread Reply\n"
-            "*What broke:* dataplane-prod hit 429 burst after rollup flush.\n"
-            "*Root cause:* Missing per-DO jitter.\n\n"
+            "*What broke:* api-prod hit 429 burst.\n\n"
             "## Draft PR\nhttps://github.com/acme/demo/pull/3001\n\n"
-            "## Verification\nAll tests passed."
+            "## Verification\nPRIVATE_VERIFY_ONLY_MARKER"
         )
         self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797213900), 1)
-        self.assertEqual(len(self.composio.sent_slack), 1)
-        posted = self.composio.sent_slack[0]
-        self.assertEqual(posted["channel"], ch)
-        self.assertEqual(posted["thread_ts"], spike_ts)
-        self.assertIn("dataplane-prod hit 429 burst", posted["text"])
+        posted = self.composio.sent_slack[-1]
+        self.assertEqual((posted["channel"], posted["thread_ts"]), (ch, spike_ts))
+        self.assertIn("api-prod hit 429 burst", posted["text"])
         self.assertIn("https://github.com/acme/demo/pull/3001", posted["text"])
-        self.assertEqual(self.store.get_thread(item_key)["draft_pr_url"], "https://github.com/acme/demo/pull/3001")
+        self.assertNotIn("PRIVATE_VERIFY_ONLY_MARKER", posted["text"])
 
-        # NEEDS_INPUT and non-allowlisted channels must fail closed to private self-DM, never public Slack.
-        needs_key = f"slack_monitor:{ch}:1797214000.000001"
-        flow_ctl.spawn_chat(
-            self.config,
+        # Follow-up from another source latches the chat private so it never posts back to the alert thread.
+        flow_ctl.followup_chat(
             self.store,
             self.swarm,
-            source="slack_monitor",
-            item_key=needs_key,
-            title="Monitor #cf-monitoring: all errors",
-            role="chat",
-            prompt_text="Run RCA 2",
+            session_id="sess-1",
+            source="slack_mention",
+            item_key="slack_mention:C9999999999:1:2",
+            message_text="Check extra note",
         )
-        self.swarm.replies["sess-3"] = (
-            "ACTION: NEEDS_INPUT\n\n## Summary\nMissing Cloudflare token.\n\n## Draft PR\nNone"
-        )
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214100), 1)
-        dm = self.composio.sent_slack[-1]
-        self.assertEqual(dm["channel"], "D_SELF")
-        self.assertIsNone(dm["thread_ts"])
-
-        # RCA_ONLY mentioning an older regression PR must NOT record it as draft_pr_url when ## Draft PR is None.
-        rca_only_key = f"slack_monitor:{ch}:1797214200.000001"
-        flow_ctl.spawn_chat(
-            self.config,
-            self.store,
-            self.swarm,
-            source="slack_monitor",
-            item_key=rca_only_key,
-            title="Monitor #cf-monitoring: upstream outage",
-            role="chat",
-            prompt_text="Run RCA 3",
-        )
-        self.swarm.replies["sess-4"] = (
-            "ACTION: RCA_ONLY\n\n"
-            "## Thread Reply\n"
-            "Upstream 503 burst; unrelated to https://github.com/acme/demo/pull/1234.\n\n"
-            "## Draft PR\nNone"
-        )
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214300), 1)
-        self.assertIsNone(self.store.get_thread(rca_only_key)["draft_pr_url"])
-        self.assertEqual(self.composio.sent_slack[-1]["channel"], ch)
-        self.assertEqual(self.composio.sent_slack[-1]["thread_ts"], "1797214200.000001")
-
-        # Fail-closed allowlist: channel not in monitor.channel_ids falls back to self-DM.
-        unlisted_key = "slack_monitor:C_UNLISTED:1797214400.000001"
-        flow_ctl.spawn_chat(
-            self.config,
-            self.store,
-            self.swarm,
-            source="slack_monitor",
-            item_key=unlisted_key,
-            title="Monitor unlisted",
-            role="chat",
-            prompt_text="Run RCA 4",
-        )
-        self.swarm.replies["sess-5"] = "ACTION: RCA_ONLY\n\n## Thread Reply\nFindings."
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214500), 1)
+        self.swarm.replies["sess-1"] = "ACTION: RCA_ONLY\n\n## Thread Reply\nPrivate follow-up."
+        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797213950), 1)
         self.assertEqual(self.composio.sent_slack[-1]["channel"], "D_SELF")
-        self.assertIsNone(self.composio.sent_slack[-1]["thread_ts"])
+
+        # Missing ## Thread Reply, NEEDS_INPUT, error chair, and unlisted valid channel ID all stay in self-DM.
+        for idx, (key, reply, state) in enumerate([
+            (flow_monitor.monitor_item_key(ch, "1797214000.000001"), "ACTION: NEEDS_INPUT\n\n## Summary\nNeed token.\nACTION: RCA_ONLY\n## Thread Reply\nPrivate.", "done"),
+            (flow_monitor.monitor_item_key(ch, "1797214100.000001"), "ACTION: RCA_ONLY\n\n## Verification\nRaw secret.", "done"),
+            (flow_monitor.monitor_item_key(ch, "1797214200.000001"), "ACTION: RCA_ONLY\n\n## Thread Reply\nErr.", "error"),
+            (flow_monitor.monitor_item_key("C0UNLISTED1", "1797214300.000001"), "ACTION: RCA_ONLY\n\n## Thread Reply\nUnlisted.", "done"),
+        ], start=2):
+            flow_ctl.spawn_chat(
+                self.config, self.store, self.swarm, source="slack_monitor",
+                item_key=key, title=f"Monitor {idx}", role="chat", prompt_text="RCA",
+            )
+            sid = f"sess-{idx}"
+            self.swarm.snapshot["agents"][sid] = [{"id": "orchestrator", "alive": True, "state": state}]
+            self.swarm.replies[sid] = reply
+            self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214400 + idx), 1)
+            self.assertEqual(self.composio.sent_slack[-1]["channel"], "D_SELF")
+            self.assertIsNone(self.composio.sent_slack[-1]["thread_ts"])
+
+        # RCA_ONLY mentioning an older regression PR without RCA_AND_DRAFT_PR does not attach draft_pr_url.
+        rca_key = flow_monitor.monitor_item_key(ch, "1797214500.000001")
+        flow_ctl.spawn_chat(
+            self.config, self.store, self.swarm, source="slack_monitor",
+            item_key=rca_key, title="Monitor outage", role="chat", prompt_text="RCA",
+        )
+        self.swarm.replies["sess-6"] = (
+            "ACTION: RCA_ONLY\n\n## Thread Reply\nUpstream 503.\n\n"
+            "## Verification\nUnrelated to https://github.com/acme/demo/pull/1234."
+        )
+        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214600), 1)
+        self.assertIsNone(self.store.get_thread(rca_key)["draft_pr_url"])
+        self.assertEqual(self.composio.sent_slack[-1]["channel"], ch)
+
+        # ACTION: SKIP marks skipped and sends no message.
+        skip_key = flow_monitor.monitor_item_key(ch, "1797214700.000001")
+        before_sent = len(self.composio.sent_slack)
+        flow_ctl.spawn_chat(
+            self.config, self.store, self.swarm, source="slack_monitor",
+            item_key=skip_key, title="Monitor dup", role="chat", prompt_text="RCA",
+        )
+        self.swarm.replies["sess-7"] = "ACTION: SKIP\nDuplicate of earlier spike."
+        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214800), 0)
+        self.assertEqual(self.store.get_thread(skip_key)["status"], "skipped")
+        self.assertEqual(len(self.composio.sent_slack), before_sent)
 
 
 if __name__ == "__main__":

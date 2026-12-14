@@ -343,6 +343,19 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         assert!(cfg_json.get(key).is_some(), "FlowConfig missing key {key}");
     }
 
+    let monitor_py = std::fs::read_to_string(assets_dir.join("flow_monitor.py")).unwrap();
+    assert!(
+        monitor_py.contains("r\"^C[A-Z0-9]{1,31}$\""),
+        "flow_monitor.py channel ID regex must match Rust validate_monitor_channel_id (C-prefixed only)"
+    );
+    assert!(
+        monitor_py.contains(&format!(
+            "MAX_MONITOR_CHANNELS = {}",
+            super::setup::MAX_MONITOR_CHANNELS
+        )),
+        "flow_monitor.py MAX_MONITOR_CHANNELS must match Rust setup::config::MAX_MONITOR_CHANNELS"
+    );
+
     for key in [
         "api_url",
         "token_path",

@@ -46,6 +46,7 @@ pub(in crate::serve::flow) struct SetupPrefill {
     pub(in crate::serve::flow) monitor_reply_in_thread: bool,
     pub(in crate::serve::flow) monitor_poll_interval_secs: u64,
     pub(in crate::serve::flow) prompts_dir: String,
+    pub(in crate::serve::flow) prompt_files: Vec<String>,
 }
 
 fn row_json(
@@ -193,6 +194,7 @@ fn workspace_row(cfg: &FlowConfig, config_err: Option<&str>) -> (bool, Value) {
             cfg.swarm.roles.linear,
             cfg.swarm.roles.github_pr
         );
+
         return (
             true,
             row_json("workspace", TITLE, "ok", detail, ("workspace", "Edit")),
@@ -347,30 +349,43 @@ fn monitor_row(cfg: &FlowConfig) -> Value {
         );
     }
 
-    if !cfg.monitor.channel_ids.is_empty() {
-        let mode = if cfg.monitor.reply_in_thread {
-            "auto-replies in thread"
-        } else {
-            "self-DM only"
-        };
+    if cfg.monitor.channel_ids.is_empty() {
         return row_json(
             "monitor",
             TITLE,
-            "ok",
-            format!(
-                "Channels {} · {mode} ({poll} s poll)",
-                cfg.monitor.channel_ids.join(", ")
-            ),
-            ("monitor", "Edit"),
+            "needs_action",
+            "Enabled, but no Slack monitoring channel ID is configured",
+            ("monitor", "Configure"),
         );
     }
+
+    if !cfg.monitor.reply_in_thread
+        && (!cfg.slack.deliver_to_draft_dm || !cfg.slack.draft_dm_channel_id.starts_with('D'))
+    {
+        return row_json(
+            "monitor",
+            TITLE,
+            "needs_action",
+            "Thread replies are off and no private self-DM channel is configured",
+            ("monitor", "Configure"),
+        );
+    }
+
+    let mode = if cfg.monitor.reply_in_thread {
+        "auto-replies in thread"
+    } else {
+        "self-DM only"
+    };
 
     row_json(
         "monitor",
         TITLE,
-        "needs_action",
-        "Enabled, but no Slack monitoring channel ID is configured",
-        ("monitor", "Configure"),
+        "ok",
+        format!(
+            "Channels {} · {mode} ({poll} s poll)",
+            cfg.monitor.channel_ids.join(", ")
+        ),
+        ("monitor", "Edit"),
     )
 }
 
@@ -509,6 +524,10 @@ fn build_prefill(
         monitor_reply_in_thread: cfg.monitor.reply_in_thread,
         monitor_poll_interval_secs: cfg.monitor_poll_interval_secs,
         prompts_dir: prompts_dir.to_string_lossy().into_owned(),
+        prompt_files: PROMPT_FILES
+            .iter()
+            .map(|(name, _)| (*name).into())
+            .collect(),
     }
 }
 

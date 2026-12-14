@@ -94,7 +94,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
         json!({
             "step": "monitor",
             "enabled": true,
-            "channel_ids": ["C0BQULE3LAY"],
+            "channel_ids": ["C0123456789"],
             "include_patterns": ["new spike"],
             "exclude_patterns": [],
             "reply_in_thread": true
@@ -169,7 +169,7 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
     .unwrap_err();
     assert_eq!(bad_proj.status, StatusCode::BAD_REQUEST);
 
-    for ch in ["D04GJUU8820", "bad-chan", ""] {
+    for ch in ["D04GJUU8820", "G0123456789", "bad-chan", ""] {
         let bad_mon = post_route(
             &fixture.app,
             "/api/flow/setup",

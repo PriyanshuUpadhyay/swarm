@@ -7,6 +7,10 @@ import { dataText } from "./flow-rows";
 import { ErrorLine, Frame, Label } from "./lifecycle-shared";
 import { Toggle } from "./settings-shared";
 
+export function splitCsv(raw: string): string[] {
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
 export type SubmitFn = (body: SetupStep) => Promise<{ error: string | null; result?: FlowStepResult }>;
 export type StepProps = {
   prefill: SetupPrefill;
