@@ -60,8 +60,9 @@ pub(super) const CURSORS: &[char] = &['❯', '›', '>', '→'];
 /// Rows the question does not reach past: a history entry's marker.
 const HISTORY: &[char] = &['❯', '›', '>', '•', '⏺', '●', '↳', '✻', '▸'];
 /// Rows that open a whole-screen question, so nothing of it is above them: AGY's folder trust
-/// screen (agy-trust.txt), which a pane shows first with no rule or history row above.
-const HEADERS: &[&str] = &["Accessing workspace:"];
+/// screen (agy-trust.txt) and Codex's hook review screen (codex-hooks-review.txt), which a pane
+/// shows with no rule or history row above.
+const HEADERS: &[&str] = &["Accessing workspace:", "Hooks need review"];
 
 /// A numbered choice's number, label, and label column, as in `❯ 1. Yes` or `  2. No`.
 pub(super) fn numbered_choice(line: &str) -> Option<(usize, &str, usize)> {

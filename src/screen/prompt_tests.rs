@@ -48,6 +48,16 @@ mod tests {
                 true,
             ),
             (
+                fixture!("codex-hooks-review"),
+                "Hooks need review\n2 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.",
+                &[
+                    "Review hooks",
+                    "Trust all and continue",
+                    "Continue without trusting (hooks won't run)",
+                ],
+                true,
+            ),
+            (
                 fixture!("agy-question"),
                 "Question 1/1: Which color do you choose?",
                 &["Red", "Blue", "Write-in..."],
@@ -129,6 +139,16 @@ mod tests {
         assert_eq!(moved.id, agy.id);
         let other = prompt(&fixture!("claude-waiting").replace("probe.txt", "other.txt")).unwrap();
         assert_ne!(other.id, claude.id);
+    }
+
+    #[test]
+    fn codex_hooks_review_header_bounds_the_prompt_without_history() {
+        let hooks = prompt(fixture!("codex-hooks-review")).unwrap();
+        assert_eq!(
+            whole_prompt(fixture!("codex-hooks-review"), || None),
+            Some(hooks.clone())
+        );
+        assert_eq!(hooks.keys(1), Some(vec!["2".to_string()]));
     }
 
     #[test]

@@ -13,7 +13,9 @@ mod pane;
 mod screen;
 
 pub(crate) use acp::AcpSpawnConfig;
-pub(crate) use client::{acp_answer, acp_status, client, host_supports_acp};
+pub(crate) use client::{
+    acp_answer, acp_status, acp_status_within, client, host_supports_acp, pty_capture, pty_screen,
+};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;

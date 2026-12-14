@@ -1,5 +1,6 @@
 //! CLI read screen.
 
+use std::sync::LazyLock;
 use swarm::agent_state::AgentState;
 use swarm::providers::Provider;
 
@@ -15,6 +16,11 @@ pub(crate) type ListingScreen = (ScreenRead, Option<swarm::screen::UsageLimit>);
 /// loaded Mac; the listing's own deadline still caps the read.
 const SCREEN_READ: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 10_000 } else { 300 });
+
+static TMUX_SWARM: LazyLock<Option<swarm::adapter::Adapter>> = LazyLock::new(|| {
+    let name = "tmux-swarm";
+    swarm::adapter::parse(name, swarm::adapter::shipped(name)?).ok()
+});
 
 /// The listing's screen check of one live pane: None when the `screen` verb or its read fails.
 /// `state` is the agent's stored state, which decides whether a question Swarm cannot read gets
@@ -39,6 +45,19 @@ pub(crate) fn read_listing_screen(
     read_screen_inner(adapter, pane, provider, log, state, true)
 }
 
+fn remaining_timeout(
+    adapter: &swarm::adapter::Adapter,
+    cap: std::time::Duration,
+) -> Option<std::time::Duration> {
+    match adapter.deadline {
+        None => Some(cap),
+        Some(deadline) => deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|left| !left.is_zero())
+            .map(|left| left.min(cap)),
+    }
+}
+
 fn read_screen_inner(
     adapter: &swarm::adapter::Adapter,
     pane: &str,
@@ -49,13 +68,36 @@ fn read_screen_inner(
 ) -> Option<ListingScreen> {
     // ACP-backed AGY panes report structured state and prompts directly from `swarm pty host`
     // without reading terminal rows (ADR 0184).
-    if let Some((acp_state, prompt)) = super::pty_host::acp_status(pane) {
+    if let Some(timeout) = remaining_timeout(adapter, SCREEN_READ)
+        && let Some((acp_state, prompt)) = super::pty_host::acp_status_within(pane, timeout)
+    {
         return Some(((acp_state, prompt, None), None));
     }
+    // Each deployed verb overrides only itself. Bypass the shell only for an unchanged verb.
+    let shipped = TMUX_SWARM
+        .as_ref()
+        .filter(|base| pane.starts_with("pty:") && adapter.name == base.name);
+    let direct_screen =
+        shipped.is_some_and(|base| base.screen.is_some() && adapter.screen == base.screen);
+    let direct_capture = shipped.is_some_and(|base| adapter.capture == base.capture);
     let captured = std::cell::OnceCell::new();
-    let rows = || captured.get_or_init(|| adapter.capture_within(&[("pane", pane)], SCREEN_READ));
+    let rows = || {
+        captured.get_or_init(|| {
+            if direct_capture {
+                remaining_timeout(adapter, SCREEN_READ)
+                    .and_then(|timeout| super::pty_host::pty_capture(pane, timeout))
+            } else {
+                adapter.capture_within(&[("pane", pane)], SCREEN_READ)
+            }
+        })
+    };
     let capture = || rows().clone();
-    let output = adapter.screen(&[("pane", pane)], SCREEN_READ)?;
+    let output = if direct_screen {
+        remaining_timeout(adapter, SCREEN_READ)
+            .and_then(|timeout| super::pty_host::pty_screen(pane, timeout))?
+    } else {
+        adapter.screen(&[("pane", pane)], SCREEN_READ)?
+    };
     let seen = swarm::screen::read_pane(provider, &output);
     let prompt = owner_prompt(provider, state, &output, capture, log);
     let read = prompt.as_ref().is_some_and(|prompt| !prompt.screen);
@@ -101,8 +143,131 @@ pub(crate) fn owner_prompt(
             .filter(|seen| matches!(seen, AgentState::Waiting { .. }))
             .or(state);
         swarm::screen::waits_on_owner(provider, state, screen)
-            .then(&capture)
+            .then(|| capture().or_else(|| Some(screen.to_owned())))
             .flatten()
             .and_then(|rows| swarm::screen::screen_prompt(&rows))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, Write};
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn owner_prompt_falls_back_to_visible_screen_when_capture_is_unavailable() {
+        let screen = include_str!("../../tests/fixtures/screens/codex-trust.txt");
+        let prompt = owner_prompt(
+            Some(Provider::Codex),
+            Some(&AgentState::waiting(None)),
+            screen,
+            || None,
+            None,
+        )
+        .expect("visible screen should still produce a screen card when capture fails");
+        assert!(prompt.screen);
+        assert!(prompt.question.contains("Folder access"));
+    }
+
+    fn serve_pty_reads(listener: UnixListener, deadline: Instant) {
+        listener.set_nonblocking(true).unwrap();
+        let hooks = include_str!("../../tests/fixtures/screens/codex-hooks-review.txt");
+        let mut replies = [
+            ("status", ""),
+            ("screen", hooks),
+            ("status", ""),
+            ("screen", "visible rows"),
+            ("status", ""),
+            ("capture", "socket capture"),
+        ]
+        .into_iter();
+        while !replies.as_slice().is_empty() {
+            assert!(Instant::now() < deadline, "missing PTY request");
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(e) => panic!("accept: {e}"),
+            };
+            stream.set_nonblocking(false).unwrap();
+            let left = Some(deadline.saturating_duration_since(Instant::now()));
+            stream.set_read_timeout(left).unwrap();
+            stream.set_write_timeout(left).unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&stream)
+                .read_line(&mut line)
+                .unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            // Concurrent `pty list` probes every socket in this user's directory.
+            let out = if req["op"] == "list" {
+                ""
+            } else {
+                let (op, out) = replies.next().unwrap();
+                assert_eq!(req["op"], op);
+                out
+            };
+            let reply = serde_json::json!({"ok": true, "out": out});
+            writeln!(stream, "{reply}").unwrap();
+        }
+    }
+
+    #[test]
+    fn read_listing_screen_reads_only_shipped_pty_verbs_over_socket() {
+        let session = uuid::Uuid::now_v7().to_string();
+        let pane = format!("pty:{session}:7");
+        super::super::pty_host::socket_dir().unwrap();
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let socket = swarm::bus::pty_socket_of(&session, uid).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let server = std::thread::spawn(move || serve_pty_reads(listener, deadline));
+        let name = "tmux-swarm";
+        let config = swarm::adapter::shipped(name).unwrap();
+        let mut adapter = swarm::adapter::parse(name, config).unwrap();
+
+        // An already-expired deadline must not issue a socket read (R1).
+        adapter.deadline = Some(Instant::now() - Duration::from_millis(1));
+        assert!(read_listing_screen(&adapter, &pane, Some(Provider::Codex), None, None).is_none());
+
+        adapter.deadline = Some(deadline);
+        let read = read_listing_screen(&adapter, &pane, Some(Provider::Codex), None, None)
+            .expect("should read pty pane directly over its host socket");
+        assert_eq!((read.0).0, AgentState::waiting(None));
+        assert_eq!(
+            (read.0).1.as_ref().map(|p| p.choices.as_slice()),
+            Some(
+                &[
+                    "Review hooks".to_string(),
+                    "Trust all and continue".to_string(),
+                    "Continue without trusting (hooks won't run)".to_string(),
+                ][..]
+            )
+        );
+
+        // A comment in one override must not bypass it or disable the other direct read.
+        let card = |adapter: &swarm::adapter::Adapter| {
+            let ((_, prompt, _), _) = read_listing_screen(
+                adapter,
+                &pane,
+                Some(Provider::Codex),
+                None,
+                Some(&AgentState::waiting(None)),
+            )
+            .unwrap();
+            prompt.unwrap().question
+        };
+        let mut custom_capture = adapter.clone();
+        custom_capture.capture = "printf 'custom capture' # pty capture".into();
+        assert_eq!(card(&custom_capture), "custom capture");
+        adapter.screen = Some("printf 'custom screen' # pty screen".into());
+        assert_eq!(card(&adapter), "socket capture");
+
+        server.join().unwrap();
+        std::fs::remove_file(&socket).unwrap();
+    }
 }
