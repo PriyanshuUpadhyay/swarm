@@ -88,13 +88,18 @@ pub(super) fn result(
     if let Some(answers) = result.as_ref().and_then(|result| result.object("answers")) {
         let mut values = Vec::new();
         for (question, raw) in answers.fields() {
-            if let Some(answer) = raw.as_str() {
+            let answer = raw
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| answers.strings(question).map(|parts| parts.join("\n")));
+            if let Some(answer) = answer {
                 values.push(Answer {
                     question: question.into(),
-                    answer: answer.into(),
+                    answer,
                 });
             }
         }
+
         events.push(event(
             meta,
             Event::ElicitationResult {

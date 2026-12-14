@@ -217,7 +217,7 @@ fn roles_get_skips_exhausted_agy_gemini_without_blocking_claude() {
         serde_json::json!({
             "provider": "agy", "account": null, "label": label,
             "window": window, "window_minutes": minutes, "used_pct": used,
-            "reset_time_seconds": null, "state": "fresh", "source": "agy_cli",
+            "reset_time_seconds": if window == "gemini-5h" { Some(now - 1) } else { None }, "state": "fresh", "source": "agy_cli",
             "reason": null, "reason_code": null, "as_of_seconds": now
         })
     })
@@ -233,6 +233,10 @@ fn roles_get_skips_exhausted_agy_gemini_without_blocking_claude() {
     .unwrap();
 
     let output = swarm(&home, &[("PATH", &bin)], &["roles", "get", "chat"]);
+
+    // A failed refresh of the expired 5h window must not invalidate the weekly limit.
+    let again = swarm(&home, &[("PATH", &bin)], &["roles", "get", "chat"]);
+    assert_eq!(json(&again)["runnerId"], "chat#2");
 
     let resolved = json(&output);
     assert_eq!(resolved["runnerId"], "chat#2");

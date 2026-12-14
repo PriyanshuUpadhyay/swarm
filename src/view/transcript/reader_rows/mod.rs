@@ -13,6 +13,9 @@ use view::event::{Event, NormalizedEvent};
 use view::normalize::codex::rows as codex;
 
 mod delta;
+mod handoff;
+#[cfg(test)]
+mod handoff_tests;
 mod joins;
 mod pages;
 mod project;

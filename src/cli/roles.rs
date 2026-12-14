@@ -56,11 +56,8 @@ impl Probe {
                 Some(&[login]),
                 self.min_usage_left_pct.max(1),
             )?;
-            let period = match window.window_minutes {
-                Some(300) => " 5h",
-                Some(10080) => " weekly",
-                _ => "",
-            };
+
+            let period = swarm::usage::AgyQuota::period(window);
             return Some((
                 code,
                 format!("AGY {}{period} quota: {reason}", window.label),

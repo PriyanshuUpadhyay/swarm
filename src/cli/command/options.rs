@@ -435,17 +435,17 @@ impl AccountPick {
 pub(crate) struct LaunchOptions {
     pub(crate) agent_id: String,
     pub(crate) role: String,
-    #[arg(long, hide = true, requires_all = ["provider", "model", "effort", "cwd", "failed_at", "failed_seq"], conflicts_with_all = ["force", "resume", "cli_default", "extra"])]
+    #[arg(long, hide = true, requires_all = ["provider", "model", "effort", "cwd", "failed_at", "failed_seq", "failed_log_sha256"], conflicts_with_all = ["force", "resume", "cli_default", "extra"])]
     pub(crate) replace_failed_pane: Option<String>,
-    /// Failure snapshot: Unix seconds and last worker message sequence (-1 if none).
     #[arg(long, hide = true, requires = "replace_failed_pane")]
-    pub(crate) failed_at: Option<i64>,
+    pub(crate) failed_at: Option<i64>, // Unix seconds.
     #[arg(long, hide = true, requires = "replace_failed_pane")]
     #[arg(allow_negative_numbers = true)]
-    pub(crate) failed_seq: Option<i64>,
-    /// Omit only for a live usage warning. Do not put provider text in argv.
+    pub(crate) failed_seq: Option<i64>, // Last message sequence, or -1 if none.
     #[arg(long, hide = true, requires = "replace_failed_pane")]
-    pub(crate) failed_detail_sha256: Option<String>,
+    pub(crate) failed_log_sha256: Option<String>, // "absent" if no transcript.
+    #[arg(long, hide = true, requires = "replace_failed_pane")]
+    pub(crate) failed_detail_sha256: Option<String>, // Omit only for a live warning.
 
     #[arg(long, value_enum)]
     pub(crate) provider: Option<Provider>,

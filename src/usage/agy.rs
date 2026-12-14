@@ -13,6 +13,17 @@ pub struct AgyQuota {
 }
 
 impl AgyQuota {
+    const FIVE_HOURS: i64 = 5 * 60;
+    const WEEK: i64 = 7 * 24 * 60;
+
+    pub fn period(meter: &UsageMeter) -> &'static str {
+        match meter.window_minutes {
+            Some(Self::FIVE_HOURS) => " 5h",
+            Some(Self::WEEK) => " weekly",
+            _ => "",
+        }
+    }
+
     pub fn group(model: &str) -> Option<&'static str> {
         match model.split('-').next()? {
             "gemini" => Some(GEMINI),
@@ -40,7 +51,7 @@ impl AgyQuota {
             && (windows.peek().is_none() || windows.any(|meter| !current(meter)))
         {
             self.refreshed = true;
-            if let Ok(usage) = refresh_agy(deadline)
+            if let Ok(usage) = refresh(deadline, true)
                 && usage.meters.iter().any(|meter| meter.state == "fresh")
             {
                 *meters = usage.meters;
@@ -122,6 +133,10 @@ fn agy_empty_meter() -> Vec<UsageMeter> {
 }
 
 pub fn refresh_agy(deadline: Instant) -> Result<Usage, String> {
+    refresh(deadline, false)
+}
+
+fn refresh(deadline: Instant, probing: bool) -> Result<Usage, String> {
     let path = cache::cache_path(Provider::Agy)?;
     let previous = read_agy(now_seconds());
     let meters = match fresh_agy(deadline) {
@@ -149,6 +164,8 @@ pub fn refresh_agy(deadline: Instant) -> Result<Usage, String> {
             meters
         }
 
+        // A failed selection probe must not mark other, still-current windows stale.
+        Err(err) if probing => return Err(err),
         Err(_) => {
             let retained: Vec<_> = if previous.iter().any(|meter| meter.used_pct.is_some()) {
                 previous
@@ -246,8 +263,8 @@ fn agy_windows(payload: &Value, now: i64) -> Result<Vec<UsageMeter>, String> {
                 .filter(|id| !id.is_empty())
                 .map(str::to_string);
             let window_minutes = match bucket["window"].as_str() {
-                Some("5h") => Some(300),
-                Some("weekly" | "7d") => Some(10080),
+                Some("5h") => Some(AgyQuota::FIVE_HOURS),
+                Some("weekly" | "7d") => Some(AgyQuota::WEEK),
                 _ => None,
             };
             let used_pct = bucket

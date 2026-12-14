@@ -31,7 +31,8 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection, i64
         home.join(".swarm/adapters/fake.conf"),
         "self = if test \"$SWARM_AGENT_ID\" = seat; then printf pane-next; else printf chair; fi\n\
          spawn = if test -f \"$HOME/spawned\"; then printf pane-next; else touch \"$HOME/spawned\"; printf pane-old; fi; printf 'spawn\\n' >> \"$HOME/adapter-events\"\n\
-         ring = if test -f \"$HOME/exit-on-ring\"; then SWARM_AGENT_ID=seat \"$SWARM_EXE\" exited && printf 'exited\\n' >> \"$HOME/adapter-events\"; fi; true\n\
+         ring = if test -f \"$HOME/exit-on-ring\"; then SWARM_AGENT_ID=seat \"$SWARM_EXE\" exited && printf 'exited\\n' >> \"$HOME/adapter-events\"; fi; \
+                if test -f \"$HOME/append-on-ring\"; then printf '{\"role\":\"user\",\"content\":\"correction\"}\\n' >> \"$HOME/worker.jsonl\"; fi\n\
          list = printf 'chair pane-old pane-next'\n\
          close = printf 'close:%s\\n' \"$SWARM_PANE\" >> \"$HOME/adapter-events\"; test ! -f \"$HOME/fail-close\"\n\
          capture = cat \"$HOME/screen\"\n\
@@ -76,6 +77,12 @@ fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
     let cwd = std::fs::canonicalize(home).unwrap();
     let timestamp = at.to_string();
     let digest = format!("{:x}", Sha256::digest(FAILURE_DETAIL));
+    let log = home.join("worker.jsonl");
+    let snapshot = if log.exists() {
+        format!("{:x}", Sha256::digest(std::fs::read(log).unwrap()))
+    } else {
+        "absent".to_owned()
+    };
 
     let mut args = vec![
         "launch",
@@ -89,6 +96,8 @@ fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
         "-1",
         "--failed-detail-sha256",
         &digest,
+        "--failed-log-sha256",
+        &snapshot,
     ];
 
     args.extend([
@@ -107,6 +116,13 @@ fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
 #[test]
 fn a_failed_profile_worker_reuses_its_id_on_the_next_runner() {
     let (home, session, connection, at) = failed_profile_worker("replace-failed-profile");
+    let log = home.join("worker.jsonl");
+    std::fs::write(&log, "{}\n").unwrap();
+    // Pi creates the log before the worker's first status feed records its path.
+    let dir = home.join(".pi/agent/sessions/cwd");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&log, dir.join(format!("time_{session}-seat.jsonl"))).unwrap();
+
     let output = replace_failed_worker(&home, &session, at);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "pane-next");
@@ -132,6 +148,45 @@ fn a_failed_profile_worker_reuses_its_id_on_the_next_runner() {
         script.contains("'agy' '--model' 'gemini-3-pro'"),
         "{script}"
     );
+}
+
+#[test]
+fn a_log_append_during_launch_preserves_the_original_worker() {
+    let (home, session, connection, at) = failed_profile_worker("replace-changed-log");
+    let log = home.join("worker.jsonl");
+    std::fs::write(&log, "{}\n").unwrap();
+    swarm::store::set_log(&connection, &session, "seat", &log).unwrap();
+    std::fs::write(home.join("append-on-ring"), "").unwrap();
+
+    let output = replace_failed_worker(&home, &session, at);
+    assert!(!output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        swarm::store::require_pane(&connection, &session, "seat").unwrap(),
+        "pane-old"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("adapter-events")).unwrap(),
+        "spawn\nspawn\nclose:pane-next\n"
+    );
+}
+
+#[test]
+fn a_replacement_exiting_without_a_summary_notifies_the_chair() {
+    let (home, session, connection, at) = failed_profile_worker("replace-exited");
+    let output = replace_failed_worker(&home, &session, at);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let seat = [
+        ("SWARM_ADAPTER", "fake"),
+        ("SWARM_SESSION_ID", session.as_str()),
+        ("SWARM_AGENT_ID", "seat"),
+    ];
+
+    let exited = swarm(&home, &seat, &["exited"]);
+    assert!(exited.status.success(), "{}", stderr(&exited));
+    let inbox = swarm::store::inbox(&connection, &session, "orchestrator").unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].sender_id, "seat");
+    assert_eq!(inbox[0].kind, swarm::message::Kind::Summary);
 }
 
 #[test]

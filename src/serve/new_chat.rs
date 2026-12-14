@@ -35,27 +35,8 @@ pub(super) async fn new_chat(app: &App, body: NewChat) -> Result<Value, ApiError
     Ok(json!({"ok": true, "start": id}))
 }
 
-/// Starts a handoff in the same folder. Keep the new id so a failed launch can be discarded.
-pub(super) async fn new_chat_now(app: &App, body: NewChat) -> Result<Value, ApiError> {
-    let (_, launch) = checked_start(app, body).await?;
-    let cwd = &launch.body.cwd;
-    let session = open_session(app, cwd, None).await?;
-
-    if let Err(err) = launch_chair(
-        app,
-        &launch,
-        cwd,
-        &session,
-        launch.body.model.is_none(),
-        None,
-    )
-    .await
-    {
-        discard_handoff(app, &chat_call(cwd, Some(&session)), &session).await;
-        return Err(err);
-    }
-    Ok(json!({"ok": true, "session": session, "workspace": cwd}))
-}
+mod pending;
+pub(super) use pending::new_chat_now;
 
 pub(super) async fn discard_handoff(app: &App, next: &CliCall, session: &str) {
     let _ = run_cli(app, next.args(&["close", "--now", "orchestrator"]), None).await;

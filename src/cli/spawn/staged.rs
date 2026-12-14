@@ -2,6 +2,8 @@
 
 use super::*;
 use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn pane_marker(
@@ -26,6 +28,62 @@ pub(crate) fn pi_worker_id(root: &Path, session: &str, agent: &str, pane: &str) 
     }
     // Ordinary Pi launches use this id. A seat-wide marker cannot identify a replacement.
     format!("{session}-{agent}")
+}
+
+/// Pi can create a log before its path is recorded. Resolve the current pane, not a former seat.
+pub(crate) fn worker_log_path(
+    root: &Path,
+    session: &str,
+    row: &swarm::store::AgentRow,
+) -> Option<PathBuf> {
+    if let Some(path) = row.log.as_deref().filter(|path| !path.is_empty()) {
+        return Some(path.into());
+    }
+    if row.provider.as_ref()?.known()? != Provider::Pi {
+        return None;
+    }
+
+    let pane = row.pane.as_deref().unwrap_or_default();
+    pi_chair_log(&pi_worker_id(root, session, &row.id, pane))
+}
+
+pub(super) fn verify_worker_log(path: Option<PathBuf>, expected: &str) -> CliResult {
+    let Some(path) = path else {
+        if expected != WORKER_LOG_ABSENT {
+            return Err("swarm: worker transcript disappeared before replacement".into());
+        }
+        return Ok(());
+    };
+    if expected == WORKER_LOG_ABSENT {
+        return Err("swarm: worker transcript appeared before replacement".into());
+    }
+
+    if !path.is_absolute() {
+        return Err("swarm: worker transcript path is not absolute".into());
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)?;
+    let before = file.metadata()?;
+    if !before.is_file() {
+        return Err("swarm: worker transcript is not a regular file".into());
+    }
+
+    let mut bytes = Vec::new();
+    let size = file
+        .take(HANDOFF_HISTORY_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if size as u64 > HANDOFF_HISTORY_BYTES {
+        return Err("swarm: worker transcript exceeds the handoff limit".into());
+    }
+
+    let digest = failure_digest(bytes);
+    let after = fs::metadata(path)?;
+    if digest != expected || after.len() != size as u64 || after.modified()? != before.modified()? {
+        return Err("swarm: worker transcript changed before replacement".into());
+    }
+    Ok(())
 }
 
 pub(super) struct StagedPane<'a> {
@@ -63,7 +121,6 @@ impl Drop for StagedPane<'_> {
 
 /// Call before looking up the exiting pane's row, which can still name its predecessor.
 pub(crate) fn record_staged_exit(root: &Path, session: &str, agent: &str, pane: &str) -> CliResult {
-    use std::os::unix::fs::OpenOptionsExt;
     if !swarm::bus::valid_agent_id(agent) {
         return Ok(());
     }

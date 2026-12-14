@@ -185,7 +185,10 @@ pub(crate) fn hook(
         // Store the state before a usage read can wait on the log or bus.
         let _ = swarm::store::update_usage(&connection, &report.session, &report.agent, provider);
     }
-    if report.provider == Provider::Claude && swarm::permission::is_request(&payload) {
+    if report.state.is_some()
+        && report.provider == Provider::Claude
+        && swarm::permission::is_request(&payload)
+    {
         return wait_for_permission(&root, &report.session, &report.agent, &payload);
     }
     Ok(None)

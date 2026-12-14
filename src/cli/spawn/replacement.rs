@@ -1,10 +1,11 @@
 //! Reuse a failed profile worker's row, never its provider session.
 
-use super::staged::StagedPane;
+use super::staged::{StagedPane, verify_worker_log};
 use super::*;
 use rusqlite::OptionalExtension;
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use swarm::adapter::Adapter;
 use swarm::config::{Profile, Runner};
 
@@ -43,6 +44,7 @@ pub(crate) struct FailedTurn {
     pub(crate) pane: String,
     pub(crate) at: i64,
     pub(crate) seq: i64,
+    pub(crate) log_sha256: String,
     pub(crate) detail_sha256: Option<String>,
 }
 
@@ -54,9 +56,10 @@ pub(crate) struct FailedPane<'a> {
     provider: Provider,
     live_limit: bool,
     seq: i64,
+    log_sha256: String,
     // Only one replacement may prepare this seat's script and ACP files at a time.
     _lease: std::fs::File,
-    pub(super) deadline: std::time::Instant,
+    pub(super) deadline: Instant,
     pub(crate) host: Option<String>,
     pub(crate) launch_id: String,
 }
@@ -125,8 +128,7 @@ impl<'a> FailedPane<'a> {
         };
 
         let mut adapter = swarm::adapter::load(root, &adapter_name())?;
-        let deadline =
-            std::time::Instant::now() + pty_host::SPAWN_ACP_TIMEOUT + pty_host::REQUEST_TIMEOUT;
+        let deadline = Instant::now() + pty_host::SPAWN_ACP_TIMEOUT + pty_host::REQUEST_TIMEOUT;
         adapter.deadline = Some(deadline);
 
         let mut failed = Self {
@@ -137,6 +139,7 @@ impl<'a> FailedPane<'a> {
             provider,
             live_limit,
             seq: turn.seq,
+            log_sha256: turn.log_sha256,
 
             _lease: lease,
             deadline,
@@ -239,6 +242,13 @@ impl<'a> FailedPane<'a> {
         Ok(())
     }
 
+    fn verify_no_question(&self) -> CliResult {
+        if swarm::question::active_by_agent(self.root, self.session)?.contains_key(&self.row.id) {
+            return Err("swarm: worker has a pending question".into());
+        }
+        Ok(())
+    }
+
     fn verify_pane(&self, adapter: &Adapter, staged: Option<&str>) -> CliResult {
         let (session, agent) = (self.session, &self.row.id);
         let path = self
@@ -254,9 +264,7 @@ impl<'a> FailedPane<'a> {
         {
             return Err("swarm: a worker pane disappeared before replacement".into());
         }
-        if swarm::question::active_by_agent(self.root, session)?.contains_key(agent) {
-            return Err("swarm: worker has a pending question".into());
-        }
+        self.verify_no_question()?;
 
         let ((screen, prompt, queue), limit) = read_listing_screen(
             adapter,
@@ -297,10 +305,7 @@ impl<'a> FailedPane<'a> {
         // ACP workers have no terminal composer. Never close a native pane on a draft.
         if pty_host::acp_status(&self.route.pane).is_none() {
             let rows = adapter
-                .capture_within(
-                    &[("pane", &self.route.pane)],
-                    std::time::Duration::from_secs(2),
-                )
+                .capture_within(&[("pane", &self.route.pane)], Duration::from_secs(2))
                 .ok_or("swarm: cannot read the failed worker's input box")?;
             if !crate::cli::empty_input(self.provider, &rows) {
                 return Err("swarm: replacement requires an empty worker input box".into());
@@ -316,6 +321,7 @@ impl<'a> FailedPane<'a> {
         staged: &StagedPane<'_>,
         launch: swarm::store::LaunchMetadata<'_>,
     ) -> CliResult {
+        adapter.check_deadline()?;
         let pane = staged.pane;
         let (session, agent) = (self.session, &self.row.id);
 
@@ -327,11 +333,19 @@ impl<'a> FailedPane<'a> {
         crate::cli::hold_handoff(self.root, session, agent, pane)?;
         let guard = staged.guard_install()?;
 
-        // Compare and swap the whole generation under one writer. No adapter or file work here.
+        // A busy writer must not extend the launch deadline.
+        let wait_ms = db.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        db.busy_timeout(Duration::from_millis(wait_ms).min(remaining))?;
         let tx =
             rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        adapter.check_deadline()?;
         self.verify_store(&tx, adapter)?;
         self.verify_ownership(&tx, adapter, pane)?;
+
+        // A question can be published under this writer before Waiting reaches the row.
+        self.verify_no_question()?;
+        adapter.check_deadline()?;
 
         tx.execute(
             "UPDATE agent SET pane_id = ?3, provider = ?4, log = NULL, sent_at = NULL, turn_at = NULL,
@@ -341,6 +355,11 @@ impl<'a> FailedPane<'a> {
         )?;
 
         swarm::store::set_launch_metadata(&tx, self.session, &self.row.id, &self.row.role, launch)?;
+
+        adapter.check_deadline()?;
+        let log = worker_log_path(self.root, self.session, &self.row);
+        verify_worker_log(log, &self.log_sha256)?;
+        adapter.check_deadline()?;
         tx.commit()?;
         drop(guard);
         swarm::hud::signal_changed();
@@ -422,9 +441,14 @@ impl<'a> FailedPane<'a> {
             &pane
         };
 
+        // Expiry cancels installation, not cleanup of a known pane.
+        let cleanup = Adapter {
+            deadline: Some(Instant::now() + pty_host::REQUEST_TIMEOUT),
+            ..adapter.clone()
+        };
         let closed = self
-            .verify_ownership(db, adapter, retired)
-            .and_then(|()| adapter.run("close", &[("pane", retired)]));
+            .verify_ownership(db, &cleanup, retired)
+            .and_then(|()| cleanup.run("close", &[("pane", retired)]));
         if let Err(error) = prepared {
             if let Err(close_error) = closed {
                 eprintln!("swarm: could not close staged pane {retired}: {close_error}");

@@ -158,6 +158,7 @@ impl Fixture {
                 streams: HashMap::new(),
                 followers: HashMap::new(),
                 retiring: HashMap::new(),
+                transcript_epoch: 0,
                 row_cache: VecDeque::new(),
                 starts_done: VecDeque::new(),
                 starts_running: HashSet::new(),

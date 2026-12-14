@@ -46,6 +46,7 @@ pub(crate) fn close_agents(
         // The `exited` hook clears the pane id but can leave the pane, so close it anyway; a pane
         // that is already gone is not a failure.
         let result = adapter.run("close", &[("pane", &pane)]);
+
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(current) = swarm::store::pane_of(&tx, session_id, id)? {
             if current != pane {

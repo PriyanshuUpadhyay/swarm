@@ -7,12 +7,15 @@ mod replacement;
 pub(crate) use replacement::worker_message_seq;
 pub(crate) use replacement::{FailedPane, FailedTurn, replacement_runner};
 mod staged;
-pub(crate) use staged::{pane_marker, pi_worker_id, record_staged_exit};
+pub(crate) use staged::{pane_marker, pi_worker_id, record_staged_exit, worker_log_path};
 
-/// State timestamps have one-second precision. Bind the exact error without exposing it in argv.
-pub(crate) fn failure_digest(detail: &str) -> String {
+pub(crate) const HANDOFF_HISTORY_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const WORKER_LOG_ABSENT: &str = "absent";
+
+/// Bind failure details and transcript bytes without exposing either in argv.
+pub(crate) fn failure_digest(bytes: impl AsRef<[u8]>) -> String {
     use sha2::Digest;
-    format!("{:x}", sha2::Sha256::digest(detail))
+    format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
 /// What `launch` resolved for one agent's pane.

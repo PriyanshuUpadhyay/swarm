@@ -92,6 +92,9 @@ pub struct Answer {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Question {
+    /// Native Codex results use the question ID, not its text, as the answer key.
+    #[serde(skip)]
+    pub id: String,
     pub question: String,
     pub header: String,
     pub multi_select: bool,

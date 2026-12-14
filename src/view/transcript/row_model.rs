@@ -127,6 +127,9 @@ pub struct Row {
     pub source_session: Option<String>,
     #[serde(skip)]
     pub anchor_source_id: String,
+    /// Handoff-only projection. Never infer owner decisions from display text or row IDs.
+    #[serde(skip)]
+    pub(in crate::view) handoff_note: Option<Box<str>>,
     #[serde(skip_serializing_if = "is_false")]
     pub collapsed: bool,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -172,6 +175,7 @@ impl Row {
             source_ids: Vec::new(),
             source_session: None,
             anchor_source_id: String::new(),
+            handoff_note: None,
             collapsed: false,
             paint: None,
         }

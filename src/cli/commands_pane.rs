@@ -268,6 +268,22 @@ fn require_empty_composer(
     Ok(())
 }
 
+#[test]
+fn a_hint_like_draft_is_not_a_footer() {
+    assert!(empty_input(
+        Provider::Codex,
+        include_str!("../../tests/fixtures/screens/codex-idle.txt")
+    ));
+    assert!(!empty_input(
+        Provider::Codex,
+        "› ? for shortcuts is confusing; fix it\n\n  ? for shortcuts"
+    ));
+    assert!(!empty_input(
+        Provider::Claude,
+        "────\n❯ Try \"read the migration\"\n────"
+    ));
+}
+
 // A fresh native CLI can draw a hint in the empty box and status below it.
 pub(crate) fn empty_input(provider: Provider, rows: &str) -> bool {
     let Some(text) = swarm::screen::composer(provider, rows) else {
@@ -278,16 +294,22 @@ pub(crate) fn empty_input(provider: Provider, rows: &str) -> bool {
     }
 
     match provider {
-        Provider::Claude => text
-            .strip_prefix("Try \"")
-            .and_then(|s| s.strip_suffix('"'))
-            .is_some_and(|hint| !hint.is_empty() && !hint.contains('"')),
         Provider::Codex => {
-            let input = text
-                .split_once("? for shortcuts")
-                .map_or(text.as_str(), |(input, _)| input);
-            matches!(input.trim(), "" | "Ask Codex to do anything")
+            // A shortcut footer is a separate status row, never part of the prompt line.
+            let mut lines = rows.trim_end().lines().rev();
+            let Some(last) = lines.next() else {
+                return false;
+            };
+            let input = if last.starts_with("  ? for shortcuts") {
+                lines
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or_default()
+            } else {
+                last
+            };
+            matches!(input.trim(), "›" | "› Ask Codex to do anything")
         }
-        Provider::Agy | Provider::Pi => false,
+        // Claude's variable Try "..." placeholder cannot be distinguished from a draft.
+        Provider::Claude | Provider::Agy | Provider::Pi => false,
     }
 }

@@ -42,10 +42,16 @@ pub(super) async fn prepare_carry(
     match body.carry {
         Carry::Clean => Ok(None),
         Carry::File => {
+            let read_chain = if body.recovery.is_some() {
+                swarm::store::recovery_logs
+            } else {
+                swarm::store::continuation_logs
+            };
             let chain = read_connection(&app.root)
-                .and_then(|db| swarm::store::continuation_logs(&db, old))
+                .and_then(|db| read_chain(&db, old))
                 .map_err(actions::history_read_error)?;
 
+            let mut remaining = crate::cli::HANDOFF_HISTORY_BYTES;
             let mut text = Vec::new();
             for row in chain {
                 let required = body.recovery.is_some() && row.id == *old;
@@ -66,7 +72,7 @@ pub(super) async fn prepare_carry(
                 };
 
                 let rows = if body.recovery.is_some() {
-                    fallback::recovery_rows(&log).await?
+                    fallback::recovery_rows(&log, &mut remaining).await?.0
                 } else {
                     read_handoff_log(&log).await?
                 };

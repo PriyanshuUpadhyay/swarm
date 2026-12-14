@@ -97,12 +97,7 @@ impl Failure {
     }
 
     pub(super) fn prompt(&self, path: &Path) -> String {
-        format!(
-            "Swarm switched from {}: {}. Read the entire handoff at {}. Resume only the unfinished request. Check current progress first, preserve all constraints and approval gates, and do not repeat completed actions.",
-            self.runner,
-            self.reason,
-            path.display()
-        )
+        handoff::recovery_message(&self.runner, self.reason, path)
     }
 }
 
@@ -217,8 +212,10 @@ impl Route {
         }
 
         let probe = crate::cli::Probe::new(&config, None);
+        let mut skipped = Vec::new();
         for runner in &profile.runners {
             if self.tried.contains(&label(runner)) {
+                skipped.push(format!("{}: already tried or exhausted", label(runner)));
                 continue;
             }
 
@@ -231,10 +228,7 @@ impl Route {
                 )
                 .is_err()
             {
-                eprintln!(
-                    "swarm: {role}: skipped {}: ambiguous worker runner",
-                    label(runner)
-                );
+                skipped.push(format!("{}: ambiguous worker runner", label(runner)));
                 continue;
             }
 
@@ -245,21 +239,21 @@ impl Route {
                     .map_err(|e| conflict(&e))?;
                 launched.effort.clone_from(&runner.effort);
                 if &launched != runner {
-                    eprintln!(
-                        "swarm: {role}: skipped {}: incompatible permissions",
-                        runner.label()
-                    );
+                    skipped.push(format!("{}: incompatible permissions", runner.label()));
                     continue;
                 }
             }
 
             if let Some((_, reason)) = probe.check(runner) {
-                eprintln!("swarm: {role}: skipped {}: {reason}", runner.label());
+                skipped.push(format!("{}: {reason}", runner.label()));
                 continue;
             }
             return Ok(runner.clone());
         }
-        Err(conflict("No eligible profile runner remains"))
+        Err(conflict(&format!(
+            "No eligible profile runner remains for {role}: {}",
+            skipped.join("; ")
+        )))
     }
 }
 
@@ -386,32 +380,8 @@ impl Failure {
 
 mod worker;
 
-pub(super) async fn recovery_rows(log: &Log) -> Result<Vec<Row>, ApiError> {
-    let end = row_offsets(&log.path, 1, None)
-        .map_err(|_| conflict("Cannot read the current transcript"))?
-        .1;
-    let state = read_row_window(log, 0, end, false).await?;
-    let length = tokio::fs::metadata(&log.path)
-        .await
-        .map_err(|_| conflict("Cannot verify the current transcript"))?
-        .len();
-    if end != length {
-        return Err(conflict(
-            "The transcript is incomplete or changing. Check it before resuming.",
-        ));
-    }
-
-    if state
-        .records
-        .values()
-        .any(|record| matches!(record.event.event, view::event::Event::Image { .. }))
-    {
-        return Err(conflict(
-            "The history includes images. Resume manually with the original attachments.",
-        ));
-    }
-    Ok(state.unfolded_rows())
-}
+mod history;
+pub(super) use history::recovery_rows;
 
 // A deadline can cancel execute_continue before its normal deregistration.
 struct RecoveryRegistration<'a>(Option<(&'a App, &'a str)>);
@@ -451,15 +421,22 @@ pub(super) async fn wait_ready(
                 .and_then(|a| a.iter().find(|r| r["id"] == agent))
                 .ok_or_else(|| conflict("Replacement runner is missing"))?;
 
-            if row["pane"] != pane
-                || row["alive"] != true
-                || !row["prompt"].is_null()
-                || row["queue"].as_array().is_some_and(|q| !q.is_empty())
-                || swarm::bus::has_live_usage_limit(row)
-            {
-                return Err(conflict(
-                    "Replacement changed or needs owner input; handoff not sent",
-                ));
+            let refusal = if row["pane"] != pane {
+                Some("Replacement pane changed")
+            } else if row["alive"] != true {
+                Some("Replacement runner exited")
+            } else if !row["prompt"].is_null() {
+                Some("Replacement needs owner input")
+            } else if row["queue"].as_array().is_some_and(|q| !q.is_empty()) {
+                Some("Replacement has queued work")
+            } else if swarm::bus::has_live_usage_limit(row) {
+                Some("Replacement reached its usage limit")
+            } else {
+                None
+            };
+
+            if let Some(reason) = refusal {
+                return Err(conflict(&format!("{reason}; handoff not sent")));
             }
 
             if row["state"] == "done" {

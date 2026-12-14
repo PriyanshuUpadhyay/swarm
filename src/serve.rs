@@ -202,6 +202,8 @@ struct Hub {
     streams: HashMap<String, Client>,
     followers: HashMap<String, Follower>,
     retiring: HashMap<String, watch::Receiver<bool>>,
+    // In-flight transcript reads must not reinstall a retired worker after a reset.
+    transcript_epoch: u64,
     row_cache: VecDeque<(String, ReaderRows)>,
     /// The `done` frames of the last chat starts, for a page whose stream was down (ADR 0149).
     starts_done: VecDeque<(String, Value)>,

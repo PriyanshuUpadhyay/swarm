@@ -74,16 +74,11 @@ pub(super) fn stored_log(
             .into_iter()
             .find(|row| row.id == agent)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown agent"))?;
-        (
-            row.log,
-            row.provider.and_then(|name| name.known()),
-            Some(crate::pi_worker_id(
-                root,
-                session,
-                agent,
-                row.pane.as_deref().unwrap_or_default(),
-            )),
-        )
+
+        let path = crate::cli::worker_log_path(root, session, &row);
+        return path
+            .map(|path| checked_log(Some(path), row.provider.and_then(|name| name.known())))
+            .transpose();
     };
 
     // A chair's log is found by its id as the snapshot finds it. pi has no hook to report a seat's

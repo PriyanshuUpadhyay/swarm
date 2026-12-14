@@ -338,6 +338,7 @@ pub(super) async fn execute_continue_timed(
             remember_started_model(app, old).await;
             return Ok(resumed);
         }
+
         let original = if body.recovery.is_some() {
             Some(carry::current_log_stamp(app, old).await?)
         } else {
@@ -351,7 +352,7 @@ pub(super) async fn execute_continue_timed(
 
         let old = &body.old_session;
         continue_phase(app, &body, "starting")?;
-        let started = new_chat_now(app, NewChat { cwd: call.cwd.to_string_lossy().into_owned(), role: body.recovery.as_ref().map(|f| f.profile.clone()), provider: Some(provider.to_string()), model: body.model.clone(), account: body.account.clone(), effort: body.effort.clone(), prompt: None, place: Some(Place::Here) }).await?;
+        let (started, mut pending) = new_chat_now(app, NewChat { cwd: call.cwd.to_string_lossy().into_owned(), role: body.recovery.as_ref().map(|f| f.profile.clone()), provider: Some(provider.to_string()), model: body.model.clone(), account: body.account.clone(), effort: body.effort.clone(), prompt: None, place: Some(Place::Here) }).await?;
         let session = started["session"].as_str().unwrap();
         let next = CliCall { args: vec![], cwd: call.cwd.clone(), session: Some(session.into()), adapter: "tmux-swarm".into() };
 
@@ -360,6 +361,7 @@ pub(super) async fn execute_continue_timed(
                 continue_phase(app, &body, "waiting")?;
                 wait_for_carry(app, &next, session, provider, ready_wait, poll).await?;
                 let mut delivery = next.args(&["type", "orchestrator"]);
+
                 if let Some(failure) = &body.recovery {
                     let pane = swarm::store::require_pane(&read_connection(&app.root)?,session,"orchestrator")?;
                     fallback::wait_ready(app, &next, "orchestrator", &pane).await?;
@@ -367,19 +369,22 @@ pub(super) async fn execute_continue_timed(
                     if original != Some(carry::current_log_stamp(app, old).await?) {
                         return Err(error(StatusCode::CONFLICT,"The transcript changed during recovery. Check it before resuming."));
                     }
+                    pending.source = Some(app.root.join(format!("runs/{old}/orchestrator.profile.json")));
                     delivery.args.extend(["--handoff-pane".into(), pane, "--handoff-source".into(), old.clone()]);
                 }
 
                 continue_phase(app, &body, "delivering")?;
                 run_cli(app, delivery, Some(first)).await?;
+                pending.keep();
             }
             run_cli(app, call.args(&["session", "continue", session, old]), None).await?;
+            pending.keep();
             remember_started_model(app, session).await;
             Ok(())
         }.await;
 
         if done.is_err() {
-            discard_handoff(app, &next, session).await;
+            pending.discard().await;
         }
         done.map(|()| started)
     }.await;

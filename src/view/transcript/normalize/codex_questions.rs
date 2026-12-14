@@ -48,8 +48,9 @@ pub(super) fn questions(raw: &Value) -> (Vec<Question>, Vec<String>) {
             ids.push(String::new());
             continue;
         };
-        ids.push(item.text("id"));
-        questions.push(parse_question_item(item));
+        let question = parse_question_item(item);
+        ids.push(question.id.clone());
+        questions.push(question);
     }
 
     // OLD stores newline-joined IDs, including an empty entry for an empty list.

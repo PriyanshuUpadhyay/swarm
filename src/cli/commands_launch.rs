@@ -50,6 +50,7 @@ pub(crate) fn launch(
         replace_failed_pane,
         failed_at,
         failed_seq,
+        failed_log_sha256,
         failed_detail_sha256,
         provider: mut requested_provider,
         model,
@@ -153,6 +154,7 @@ pub(crate) fn launch(
             pane,
             at: failed_at.ok_or("swarm: replacement needs --failed-at")?,
             seq: failed_seq.ok_or("swarm: replacement needs --failed-seq")?,
+            log_sha256: failed_log_sha256.ok_or("swarm: replacement needs --failed-log-sha256")?,
             detail_sha256: failed_detail_sha256,
         };
         Some(FailedPane::check(

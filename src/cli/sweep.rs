@@ -3,8 +3,7 @@
 use super::*;
 
 impl Bus<'_> {
-    /// A child ended without `swarm finish`. Publish its screen log and fallback summary only
-    /// after clearing the observed pane, never while the bus write lock is held.
+    /// Clear only the observed pane. Save its screen outside the bus write lock.
     pub(crate) fn report_dead_at(
         &mut self,
         child: &str,
@@ -22,10 +21,32 @@ impl Bus<'_> {
             eprintln!("swarm: cannot save exit log for {child}: {err}");
             format!("agent {child} exited without a summary; screen log unavailable")
         });
-        if !swarm::store::answered(connection, session_id, child)? {
-            let orchestrator = swarm::store::orchestrator_of(connection, session_id)?;
-            self.deliver(child, &orchestrator, &Kind::Summary, &note, Proof::Wait)?;
+
+        // This is a report of the verified exit, not mail from a running worker.
+        // Do not report on behalf of a new launch that took the seat while we saved the log.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if swarm::store::pane_of(&tx, session_id, child)?
+            .is_some_and(|current| !before_registration || current != pane)
+            || swarm::store::answered(&tx, session_id, child)?
+        {
+            return Ok(true);
         }
+
+        let chair = swarm::store::orchestrator_of(&tx, session_id)?;
+        let pane = swarm::store::require_pane(&tx, session_id, &chair)?;
+        let seq = swarm::store::insert_message(
+            &tx,
+            self.root,
+            session_id,
+            child,
+            &chair,
+            &Kind::Summary,
+            &note,
+        )?;
+        tx.commit()?;
+        self.ring_stored(&chair, &pane, seq, Proof::Wait);
         Ok(true)
     }
 
