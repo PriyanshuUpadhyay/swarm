@@ -181,6 +181,12 @@ export class App {
     };
   }
 
+  /** Invalidates work waiting outside the choice queue when a write conflicts. */
+  choiceGuard() {
+    const conflicts = this.choiceConflicts;
+    return () => conflicts === this.choiceConflicts;
+  }
+
   shownChat() {
     return this.draft.surface === "chats" ? this.draft.openId : null;
   }

@@ -39,7 +39,9 @@ export class AppActions {
   private async waitForListing(session: string) {
     // A push can list the new chat before the launch reply or between polls.
     if (this.app.snapshotBusy) await this.app.snapshotBusy;
-    const listed = () => this.app.listsChat(session) && !this.app.composing.chair(session).unreachable;
+    // A concurrent write can leave a displayed tree whose revision was not accepted.
+    const listed = () => this.app.revision === this.app.draft.tree?.revision
+      && this.app.listsChat(session) && !this.app.composing.chair(session).unreachable;
 
     for (let i = 0; i < LIST_POLLS && !listed(); i++) {
       await this.app.navigation.refreshSnapshot();

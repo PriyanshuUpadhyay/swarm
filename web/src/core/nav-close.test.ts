@@ -98,6 +98,33 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
   return { app, writes, actions, notices };
 }
 
+describe("stale tab reads", () => {
+  it.each(["close", "select"])("ignores a %s reply that crosses a choice conflict", async (action) => {
+    const reading = deferred();
+    const strip = deferred();
+    const recovery = deferred();
+    const { app, writes } = harness({ beforeTabs: () => recovery.promise });
+    const previous = app.draft.tabs;
+    if (!previous) throw new Error("Expected a tab strip");
+    vi.spyOn(app.api, "tabs").mockImplementationOnce(async () => {
+      reading.resolve();
+      await strip.promise;
+      return { version: 2, revision: "rev-2", view: { ...previous, selectedChat: "next" } };
+    });
+    const operation = action === "close" ? app.navigation.closeTab() : app.navigation.selectWorkspace(workspace);
+    await reading.promise;
+
+    vi.spyOn(app.api, "choice").mockRejectedValueOnce(new ApiError(409, "choices revision is stale"));
+    await app.navigation.choose({ op: "pin", workspace });
+    strip.resolve();
+    await operation;
+    recovery.resolve();
+    await app.snapshotBusy;
+    await app.writes;
+    expect(writes.map((op) => op.op)).toEqual([action === "close" ? "close_tab" : "selected_chat"]);
+  }, 1_000);
+});
+
 describe("closing tabs", () => {
   it("queues only one × close per tab while a different close runs", async () => {
     const started = deferred();

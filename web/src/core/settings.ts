@@ -204,9 +204,9 @@ export class Settings {
 
   toggleFavorite(pair: import("./nav").ModelChoice) {
     // Favorites queue outside writeChoice. A conflict also cancels toggles waiting here.
-    const conflicts = this.app.choiceConflicts;
+    const current = this.app.choiceGuard();
     this.favoriteWrites = this.favoriteWrites.then(async () => {
-      if (conflicts !== this.app.choiceConflicts) return;
+      if (!current()) return;
       const favorites = this.app.draft.tree?.prefs.favoriteModels ?? [];
       const same = (item: typeof pair) => item.provider === pair.provider && item.model === pair.model;
       await this.setPref("favoriteModels", favorites.some(same) ? favorites.filter((item) => !same(item)) : [...favorites, pair]);

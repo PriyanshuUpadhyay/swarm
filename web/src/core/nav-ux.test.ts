@@ -48,9 +48,10 @@ describe("opening a new chat", () => {
     expect(app.draft.openId).toBe("two");
   });
 
-  it.each(["session", "chair"])("refreshes a listed chat missing its %s", async (missing) => {
+  it.each(["session", "chair", "matching revision"])("refreshes a listed chat missing its %s", async (missing) => {
     const app = harness();
-    app.draft.snapshot = missing === "session" ? { ...snapshot, sessions: [] } : { ...snapshot, agents: {} };
+    if (missing === "matching revision") app.revision = "previous";
+    else app.draft.snapshot = missing === "session" ? { ...snapshot, sessions: [] } : { ...snapshot, agents: {} };
     const refresh = vi.spyOn(app.api, "snapshot");
 
     await app.actions.openNew("two");

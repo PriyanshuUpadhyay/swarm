@@ -6,7 +6,7 @@ import { markable } from "./app-types";
 import type { App } from "./app";
 
 import { writeChoice } from "./app-nav-write";
-import { loadNav, readCloseStrip, type NavRead } from "./app-nav-read";
+import { liveChatIn, loadNav, readCloseStrip, type NavRead } from "./app-nav-read";
 
 const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, id]);
 
@@ -175,6 +175,7 @@ export class AppNavigation {
    *  (SessionsWindowModel.selectWorkspace). */
   async selectWorkspace(path: string, e?: KeyboardEvent) {
     const seq = ++this.app.navSeq;
+    const current = this.app.choiceGuard();
     if (this.app.draft.tree && !(await this.choose({ op: "selected_chat", workspace: path, chat: null }))) return;
     let tabs: Tabs | null = null;
     try {
@@ -182,7 +183,7 @@ export class AppNavigation {
     } catch {
       // No strip: the landing shows.
     }
-    if (seq !== this.app.navSeq) return;
+    if (seq !== this.app.navSeq || !current()) return;
     if (tabs) this.app.draft.tabs = tabs;
     if (tabs?.selectedChat) return this.openChat(tabs.selectedChat, e);
     this.app.draft.surface = "chats";
@@ -256,7 +257,7 @@ export class AppNavigation {
         // Require the live catalog. A snapshot can still list a workspace archived elsewhere.
         this.pendingOpen = () => {
           if (seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
-            && workspaceOf(draft.tree, null, sessionId) === workspace) save();
+            && liveChatIn(this.app, workspace, sessionId)) save();
         };
         // Request a read after this click even if a prior read is busy. It reports its own errors.
         void this.refreshSnapshot();
@@ -367,11 +368,10 @@ export class AppNavigation {
     if (target && (this.closing === target || this.queuedExplicit.has(target))) return Promise.resolve();
     if (target) this.queuedExplicit.add(target);
 
-    // A conflict also refuses closes waiting outside the choice queue.
-    const conflicts = this.app.choiceConflicts;
+    const current = this.app.choiceGuard();
     const run = this.closes.then(() => {
-      if (conflicts !== this.app.choiceConflicts) return;
-      return this.closeTabNow(explicit);
+      if (!current()) return;
+      return this.closeTabNow(current, explicit);
     }).finally(() => {
       this.closing = null;
       if (target) this.queuedExplicit.delete(target);
@@ -380,7 +380,7 @@ export class AppNavigation {
     return run;
   }
 
-  private async closeTabNow(explicit?: { workspace: string; tab: Tab }) {
+  private async closeTabNow(current: () => boolean, explicit?: { workspace: string; tab: Tab }) {
     // Repeated shortcuts follow the visible tab. An explicit × keeps its own target.
     if (!explicit && this.app.draft.surface === "flow") return;
     const workspace = explicit?.workspace ?? this.app.draft.workspace;
@@ -397,7 +397,8 @@ export class AppNavigation {
     this.closedTabs = [...this.closedTabs.filter((s) => s !== tab.session), tab.session];
     if (!wasOpen) return;
 
-    this.finishTabClose(workspace, tab.session, seq, await readCloseStrip(this.app, workspace));
+    const next = await readCloseStrip(this.app, workspace);
+    if (current()) this.finishTabClose(workspace, tab.session, seq, next);
   }
 
   private finishTabClose(workspace: string, session: string, seq: number, next: Tabs | null) {

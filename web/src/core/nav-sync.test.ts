@@ -84,6 +84,25 @@ describe("choices during recovery", () => {
     expect(writes.map((op) => op.op)).toEqual(["pin"]);
   });
 
+  it("saves an earlier session of a live continuation after a busy startup read", async () => {
+    const catalog = { ...tree, chats: [
+      { ...row, kind: "chat" as const, id: "chat:first", selection: { workspace, chat: "other", agentSession: null, agent: null } },
+    ] };
+    const linked = { ...snapshot, sessions: [
+      { ...snapshot.sessions[0], id: "first" },
+      ...snapshot.sessions.map((s) => ({ ...s, continuation_of: s.id === "other" ? "old" : s.id === "old" ? "first" : null })),
+    ] };
+    const { app, writes } = harness({ tree: catalog, snapshot: () => Promise.resolve(linked) });
+    app.draft.snapshot = linked;
+    app.revision = null;
+
+    app.navigation.openChat("old");
+    await app.snapshotBusy;
+    await app.writes;
+    expect(app.state.openId).toBe("old");
+    expect(writes.map((op) => op.op)).toEqual(["open_tab", "selected_chat"]);
+  });
+
   it("reports one conflict for queued favorites without replaying the second click", async () => {
     const pending = deferred<TabsView>();
     const warnings: string[] = [];

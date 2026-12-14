@@ -9,6 +9,7 @@ import type { TreeView } from "./nav";
 import { folderFacts } from "./nav-fixtures";
 
 const tree = {
+  revision: "rev-1",
   sections: [],
   projects: [{ path: "/hub", title: "hub", folder: false }, { path: "/notes", title: "notes", folder: true }],
   workspaces: { "/hub/wt/main": folderFacts("/hub", "main", { startsChatWorktree: true }), "/hub/wt/fix": folderFacts("/hub", "fix"), "/notes": folderFacts("/notes", "notes") },
@@ -20,7 +21,7 @@ const stub = <T extends object>(extra: T) => ({
   draft: { tree },
   state: { tree, workspace: "/hub/wt/fix", openId: null },
   notice: (_text: string) => {},
-  composing: { draft: () => "", setDraft: () => {}, replaceDraft: () => {} },
+  composing: { draft: () => "", setDraft: () => {}, replaceDraft: () => {}, chair: () => ({ unreachable: true }) },
   ...extra,
 });
 
@@ -189,12 +190,15 @@ describe("new chat composer", () => {
     let resolveTree = () => {};
     const treeRead = new Promise<void>((resolve) => { resolveTree = resolve; });
     const opened: string[] = [];
-
+    const notices: string[] = [];
+    let reads = 0;
 
     const app = stub({
+      notice: (text: string) => notices.push(text),
+      revision: tree.revision,
       api: { post: async () => ({ start: "s1" }) },
       navigation: {
-        refreshSnapshot: () => treeRead,
+        refreshSnapshot: () => { reads++; return treeRead; },
         openChat: (id: string) => {
           opened.push(id);
           app.navSeq++;
@@ -211,6 +215,8 @@ describe("new chat composer", () => {
     app.navigation.openChat("other");
     resolveTree();
     await done;
+    expect(notices).toEqual([]);
+    expect(reads).toBe(1);
     expect(opened).toEqual(["other"]);
   });
 

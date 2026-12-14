@@ -34,6 +34,30 @@ export async function loadNav(app: App): Promise<NavRead | null> {
   return tabs ? { workspace: tabs.view.workspace, writeSeq: seq, navSeq } : null;
 }
 
+/** The catalog names the latest session. A link can name an earlier one in the same chat. */
+export function liveChatIn(app: App, workspace: string, session: string): boolean {
+  const { tree, snapshot } = app.draft;
+  const live = tree?.chats.filter((row) => row.selection?.workspace === workspace);
+  if (!live?.length) return false;
+  if (live.some((row) => row.selection?.chat === session || row.id === `chat:${session}`)) return true;
+
+  const parents = new Map(snapshot?.sessions
+    .filter((s) => (s.workspace ?? s.cwd) === workspace)
+    .map((s) => [s.id, s.continuation_of]));
+  if (!parents.has(session)) return false;
+
+  for (const row of live) {
+    let id = row.selection?.chat;
+    while (id && parents.has(id)) {
+      const parent = parents.get(id);
+      if (parent === session) return true;
+      parents.delete(id); // Visit each link once, including cycles.
+      id = parent;
+    }
+  }
+  return false;
+}
+
 export async function readCloseStrip(app: App, workspace: string): Promise<Tabs | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
