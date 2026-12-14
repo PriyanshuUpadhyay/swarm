@@ -193,27 +193,20 @@ def _deliver_finished_chair(
     row: dict[str, Any],
     session_id: str,
     chair_state: str,
-    chair_alive: bool,
     age_secs: float,
 ) -> int:
     item_key = row["item_key"]
     try:
         reply = bridge.swarm.last_assistant_text(session_id)
-        if not reply and chair_state == "error":
+        # A resumed chair can still show its previous stopped or error state.
+        in_grace = age_secs < EMPTY_REPLY_GRACE_SECS
+        if not reply and chair_state == "error" and not in_grace:
             reply = "The Swarm chair ended in an error state. Open the chat in Swarm to inspect logs."
 
-        if not reply:
-            if chair_alive and age_secs < EMPTY_REPLY_GRACE_SECS:
-                return 0
-            bridge.store.mark_thread_status(item_key, "ended_empty")
-            return 0
-
         digest = reply_hash(reply)
-        prior_hash = str(row.get("last_delivered_hash") or "")
-        if prior_hash and digest == prior_hash:
-            if chair_alive and age_secs < EMPTY_REPLY_GRACE_SECS:
-                return 0
-            bridge.store.mark_thread_status(item_key, "ended_empty")
+        if not digest or digest == row.get("last_delivered_hash"):
+            if not in_grace:
+                bridge.store.mark_thread_status(item_key, "ended_empty")
             return 0
 
         skip_re = rf"^\s*{re.escape(SKIP_MARKER)}\b"
@@ -288,6 +281,6 @@ def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) ->
         if chair_alive and chair_state not in FINISHED_AGENT_STATES:
             continue
 
-        delivered += _deliver_finished_chair(bridge, row, session_id, chair_state, chair_alive, age_secs)
+        delivered += _deliver_finished_chair(bridge, row, session_id, chair_state, age_secs)
 
     return delivered

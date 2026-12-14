@@ -18,8 +18,10 @@ from flow_clients import (
 
 if TYPE_CHECKING:
     from bridge import Bridge
+    from flow_store import Store
 
 LEAD_META_SESSION = "lead_session_id"
+LEAD_META_RETIRED = "retired_lead_session_ids"
 LEAD_META_START = "lead_start_id"
 LEAD_META_START_AT = "lead_start_at"
 MAX_BATCH_EVENTS = 5
@@ -41,6 +43,7 @@ def _select_batch(
     bridge_dir = pathlib.Path(__file__).resolve().parent
     ctl = bridge_dir / "flow_ctl.py"
     cfg = bridge.config_path or bridge_dir / "config.json"
+
     header = (
         "Incoming Flow trigger batch. "
         f"Run `python3 '{ctl}' --config '{cfg}' list-chats` first. "
@@ -53,6 +56,7 @@ def _select_batch(
         "use `spawn` with a summary of the prior review instead. "
         "When calling `notify-dm`, pass `--source <source> --item-key <item_key> --message-file <path>`."
     )
+
     selected: list[dict[str, Any]] = []
     parts = [header]
     total_bytes = _json_utf8_len(header)
@@ -98,6 +102,20 @@ def _render_lead_bootstrap(bridge: Bridge, batch_text: str) -> str:
         "initial_triggers": batch_text,
     }
     return render_template(bridge.load_prompt_template("lead.md"), values)
+
+
+def lead_session_ids(store: Store) -> set[str]:
+    # Read current first: retirement saves its ID before clearing the current pointer.
+    current = store.get_meta(LEAD_META_SESSION)
+    ids = set(json.loads(store.get_meta(LEAD_META_RETIRED) or "[]"))
+    if current:
+        ids.add(current)
+    return ids
+
+
+def _retire_lead(store: Store) -> None:
+    store.set_meta(LEAD_META_RETIRED, json.dumps(sorted(lead_session_ids(store))))
+    store.delete_meta(LEAD_META_SESSION)
 
 
 def _clear_start_meta(bridge: Bridge) -> None:
@@ -257,7 +275,7 @@ def _pump_lead_queue_locked(bridge: Bridge, now_unix_secs: float | None) -> int:
 
     exists, alive, state = _lead_chair_status(snapshot, lead_sid)
     if not exists:
-        bridge.store.delete_meta(LEAD_META_SESSION)
+        _retire_lead(bridge.store)
         return _start_new_lead(bridge, pending, now_unix_secs)
 
     if not alive:
@@ -266,7 +284,7 @@ def _pump_lead_queue_locked(bridge: Bridge, now_unix_secs: float | None) -> int:
             LOG.info("resumed persistent Flow Lead chat %s", lead_sid)
         except Exception:
             LOG.exception("could not resume Flow Lead chat %s; starting fresh", lead_sid)
-            bridge.store.delete_meta(LEAD_META_SESSION)
+            _retire_lead(bridge.store)
             return _start_new_lead(bridge, pending, now_unix_secs)
         return 0
 

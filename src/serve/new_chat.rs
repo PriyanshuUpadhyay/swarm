@@ -440,7 +440,6 @@ pub(super) async fn resume_chat(app: &App, body: ResumeChat) -> Result<Value, Ap
         body.effort.as_deref(),
         body.account.as_deref(),
     ])?;
-    let mut call = current_source(app, &body.session)?;
 
     let mut account = body.account;
     if account.is_none() && (body.model.is_some() || body.effort.is_some()) {
@@ -467,27 +466,41 @@ pub(super) async fn resume_chat(app: &App, body: ResumeChat) -> Result<Value, Ap
                     },
                 )
             })
-            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "account read failed"))?;
+            .map_err(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    error(StatusCode::NOT_FOUND, "unknown session")
+                }
+                _ => error(StatusCode::INTERNAL_SERVER_ERROR, "account read failed"),
+            })?;
     }
-    // An imported chat has no adapter until its first pane.
-    call.adapter = "tmux-swarm".into();
-    let output = run_cli(
-        app,
+
+    let launch = |call: &CliCall| {
         resume_launch(
-            &call,
+            call,
             body.model.as_deref(),
             body.effort.as_deref(),
             account.as_deref(),
-        ),
-        None,
-    )
-    .await?;
+        )
+    };
+
+    let output = if let Some(expected) = body.flow_archived {
+        flow_resume::run(app, &body.session, expected, launch).await?
+    } else {
+        let mut call = current_source(app, &body.session)?;
+        // An imported chat has no adapter until its first pane.
+        call.adapter = "tmux-swarm".into();
+        run_cli(app, launch(&call), None).await?
+    };
+
     let pane = first_line(&output)
         .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "swarm returned no pane"))?;
 
     remember_started_model(app, &body.session).await;
     Ok(json!({"ok": true, "session": body.session, "agent": "orchestrator", "pane": pane}))
 }
+
+#[path = "new_chat/flow_resume.rs"]
+mod flow_resume;
 
 pub(super) fn validate_launch_options<'a>(
     options: impl IntoIterator<Item = Option<&'a str>>,

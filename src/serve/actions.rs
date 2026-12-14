@@ -71,6 +71,8 @@ pub(super) enum Place {
 #[serde(deny_unknown_fields)]
 pub(super) struct ResumeChat {
     pub(super) session: String,
+    /// Flow's expected archive state. Omit for an ordinary, active-chat resume.
+    pub(super) flow_archived: Option<bool>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) account: Option<String>,

@@ -76,8 +76,8 @@ class FakeSwarm:
     def get_tree(self) -> dict[str, Any]:
         return self.tree
 
-    def get_rows(self, session_id: str, agent: str = "orchestrator", tail: int = 50) -> list[dict[str, Any]]:
-        return self.rows.get(session_id, [])
+    def get_rows(self, session_id: str, tail: int) -> tuple[list[dict[str, Any]], bool]:
+        return self.rows.get(session_id, []), False
 
     def send_message(self, session_id: str, text: str, agent: str = "orchestrator") -> None:
         self.sent_messages.append({"session": session_id, "agent": agent, "text": text})

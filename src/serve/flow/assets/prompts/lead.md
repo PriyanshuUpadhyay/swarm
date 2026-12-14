@@ -20,7 +20,7 @@ The local Flow bridge forwards every incoming Slack mention, GitHub PR review/as
 ## Helper CLI (`flow_ctl.py`)
 Use `{bridge_dir}/flow_ctl.py` (with `--config {config_path}`) to inspect Swarm and delegate work:
 
-1. **List recent manual and Flow chats** (`chats` for active and stopped chats, `archived_chats` for archives):
+1. **List recent manual and Flow chats** (`chats` for active and stopped chats, `archived_chats` for archives). If `archived_truncated` is true, use `--archived-limit 50` to see the rest of the window. If `archive_window_full` is true, older archives may be missing:
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' list-chats`
 2. **List unanswered delivered triggers (when asked to pick up missed or paused events; excludes queued pending rows awaiting automatic delivery and `ignored_paused` entries; pass `--include-payload` or `--event-key <key>` to read full trigger details):**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' pending-events [--include-payload] [--event-key <event_key>]`

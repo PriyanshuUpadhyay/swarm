@@ -18,6 +18,9 @@ from typing import Any
 
 SIGNATURE_TOLERANCE_SECS = 300
 HTTP_TIMEOUT_SECS = 20
+# Give the CLI budgets in src/serve/cli_process.rs five seconds of HTTP overhead.
+SEND_TIMEOUT_SECS = 25
+RESUME_TIMEOUT_SECS = 65
 SUBPROCESS_TIMEOUT_SECS = 30
 MAX_LINEAR_PAGES = 10
 
@@ -327,27 +330,28 @@ class SwarmClient:
     def unarchive_session(self, session_id: str) -> None:
         self._req("POST", "/api/sessions/unarchive", {"ids": [session_id]})
 
-    def archive_session(self, session_id: str) -> None:
-        self._req("POST", "/api/sessions/archive", {"ids": [session_id]})
-
-    # Allow five seconds beyond the CLI deadlines in src/serve/cli_process.rs.
     def send_message(self, session_id: str, text: str, agent: str = "orchestrator") -> None:
         payload = {"session": session_id, "agent": agent, "text": text}
-        self._req("POST", "/api/chat/send", payload, timeout=25)
+        self._req("POST", "/api/chat/send", payload, timeout=SEND_TIMEOUT_SECS)
 
-    def resume_chat(self, session_id: str) -> dict[str, Any]:
-        res = self._req("POST", "/api/chat/resume", {"session": session_id}, timeout=65)
+    def resume_chat(self, session_id: str, *, flow_archived: bool | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"session": session_id}
+        if flow_archived is not None:
+            body["flow_archived"] = flow_archived
+        res = self._req("POST", "/api/chat/resume", body, timeout=RESUME_TIMEOUT_SECS)
         return res if isinstance(res, dict) else {}
 
-    def get_rows(self, session_id: str, agent: str = "chair", tail: int = 50) -> list[dict[str, Any]]:
-        qs = urllib.parse.urlencode({"session": session_id, "agent": agent, "tail": tail})
+    def get_rows(self, session_id: str, tail: int) -> tuple[list[dict[str, Any]], bool]:
+        qs = urllib.parse.urlencode({"session": session_id, "agent": "chair", "tail": tail})
         res = self._req("GET", f"/api/rows?{qs}")
         rows = (res or {}).get("rows")
-        return rows if isinstance(rows, list) else []
+        page = (res or {}).get("page") or {}
+        older = bool(page.get("older_cursor") or page.get("start_offset"))
+        return (rows if isinstance(rows, list) else []), older
 
     def last_assistant_text(self, session_id: str, *, prior: bool = False) -> str:
         try:
-            rows = self.get_rows(session_id, tail=60)
+            rows, _ = self.get_rows(session_id, tail=60)
         except RuntimeError as exc:
             cause = exc.__cause__
             if prior and isinstance(cause, urllib.error.HTTPError) and cause.code == 404:

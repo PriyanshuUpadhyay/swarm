@@ -214,6 +214,94 @@ async fn resume_chat_route_launches_the_chair_with_resume_in_its_chat() {
 }
 
 #[tokio::test]
+async fn flow_resume_restores_only_its_own_failed_unarchive() {
+    let fixture = action_fixture();
+    let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
+    db.execute("UPDATE session SET archived_at = 42", [])
+        .unwrap();
+    let archive_time = || {
+        db.query_row("SELECT archived_at FROM session", [], |row| {
+            row.get::<_, Option<i64>>(0)
+        })
+        .unwrap()
+    };
+
+    let resume = |archived: bool| {
+        call_action(
+            &fixture,
+            "/api/chat/resume",
+            json!({"session": fixture.session, "flow_archived": archived}),
+        )
+    };
+
+    assert_eq!(
+        resume(false).await.unwrap_err().status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(archive_time(), Some(42));
+
+    let launch = std::fs::read(&fixture.app.cli).unwrap();
+    std::fs::write(&fixture.app.cli, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
+    assert_eq!(resume(true).await.unwrap_err().text(), "refused");
+    assert_eq!(archive_time(), Some(42));
+
+    // A stopped host may have left its old pane id. Only a live pane blocks rollback.
+    let adapter = fixture.app.root.join("adapters/tmux-swarm.conf");
+    swarm::store::set_pane(&db, &fixture.session, "orchestrator", "%1").unwrap();
+    std::fs::write(&adapter, "list = true\n").unwrap();
+    assert_eq!(resume(true).await.unwrap_err().text(), "refused");
+    assert_eq!(archive_time(), Some(42));
+    std::fs::write(&adapter, "list = echo %1\n").unwrap();
+    assert_eq!(resume(true).await.unwrap_err().text(), "refused");
+    assert_eq!(archive_time(), None);
+
+    db.execute("UPDATE session SET archived_at = 42", [])
+        .unwrap();
+    swarm::store::clear_pane(&db, &fixture.session, "orchestrator").unwrap();
+    std::fs::write(&fixture.app.cli, launch).unwrap();
+    assert_eq!(resume(true).await.unwrap()["pane"], "fixture-pane");
+    assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
+    assert_eq!(archive_time(), None);
+    assert_eq!(action_calls(&fixture).lines().count(), 1);
+}
+
+#[tokio::test]
+async fn flow_resume_checks_the_saved_target_before_launch() {
+    let fixture = action_fixture();
+    let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
+    let resume = |session: &str| {
+        call_action(
+            &fixture,
+            "/api/chat/resume",
+            json!({"session": session, "flow_archived": false}),
+        )
+    };
+
+    let no_identity = new_test_session(&db, None);
+    let superseded = new_test_session(&db, Some(("claude", "old")));
+    new_linked_test_session(&db, &superseded, None);
+    let imported = |cwd: &Path, adapter| {
+        swarm::store::create_session(
+            &db,
+            swarm::message::TalkMode::Lane,
+            cwd,
+            Some(("claude", "saved")),
+            adapter,
+        )
+        .unwrap()
+    };
+
+    let missing = imported(&fixture.dir.join("gone"), None);
+    let incompatible = imported(&fixture.dir, Some("tmux"));
+    for id in [no_identity, superseded, missing, incompatible] {
+        assert_eq!(resume(&id).await.unwrap_err().status, StatusCode::CONFLICT);
+    }
+    assert!(action_calls(&fixture).is_empty());
+    let valid = imported(&fixture.dir, None);
+    assert_eq!(resume(&valid).await.unwrap()["pane"], "fixture-pane");
+}
+
+#[tokio::test]
 async fn ended_resume_launches_the_picked_run_in_the_same_session() {
     let fixture = action_fixture();
 

@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from flow_clients import ComposioClient, SwarmClient, chair_of, project_cwd_of, reply_hash
+from flow_lead import lead_session_ids
 from flow_store import Store
 
 CMD_LIST = "list-chats"
@@ -25,6 +26,7 @@ CMD_NOTIFY = "notify-dm"
 DEFAULT_NOTIFY_SOURCE = "slack_dm"
 DEFAULT_LIST_LIMIT = 30
 DEFAULT_ARCHIVED_LIMIT = 20
+ARCHIVE_WINDOW = 50  # ARCHIVED_SESSIONS_LIMIT in src/store/sessions.rs
 MAX_PENDING_EVENTS_LIMIT = 50
 
 
@@ -57,8 +59,8 @@ def _sessions(snapshot: dict[str, Any]):
         return {s["id"]: s for s in snapshot.get(key) or [] if isinstance(s, dict) and s.get("id")}
 
     active, archived = by_id("sessions"), by_id("archived")
-    newer = {s["continuation_of"]: s["id"] for s in [*active.values(), *archived.values()]
-             if s.get("continuation_of")}
+    # Only an unarchived successor blocks its source (store::continuation_source_state).
+    newer = {s["continuation_of"] for s in active.values() if s.get("continuation_of")}
     return active, archived, newer
 
 
@@ -69,10 +71,12 @@ def _chat_state(
     _, alive, state = chair_of((snapshot.get("agents") or {}).get(sid) or [])
     cwd = session.get("cwd") or ""
     exists = bool(cwd and os.path.isdir(cwd))
+    saved = session.get("chair_provider") and session.get("chair_id")
+    compatible = session.get("adapter") in (None, "tmux-swarm")
     return {
         "session_id": sid, "archived": archived, "cwd": cwd, "cwd_exists": exists,
         "chair_alive": alive, "chair_state": state,
-        "resumable": exists and bool(alive or (session.get("chair_provider") and session.get("chair_id"))),
+        "resumable": exists and (alive or (compatible and bool(saved))),
     }
 
 
@@ -92,7 +96,7 @@ def list_chats(
 ) -> dict[str, Any]:
     snapshot = swarm.get_snapshot()
     active, archived, newer = _sessions(snapshot)
-    lead_sid = store.get_meta("lead_session_id")
+    leads = lead_session_ids(store)
     flow = {r["swarm_session_id"]: r for r in store.list_recent_threads(limit=100)
             if r.get("swarm_session_id")}
 
@@ -102,11 +106,12 @@ def list_chats(
             continue
         sel = chat.get("selection") if isinstance(chat.get("selection"), dict) else {}
         sid = sel.get("chat")
-        if not sid or sid == lead_sid or sid in newer or sid in archived or chat.get("archived"):
+        if not sid or sid in leads or sid in newer or sid in archived or chat.get("archived"):
             continue
-        session = active.get(sid) or {"id": sid}
+        session = active.get(sid) or {}
+
         rows.append({
-            **_chat_state(snapshot, session, False),
+            "session_id": sid,
             **_flow_fields(flow.get(sid, {})),
             "title": chat.get("title") or sid,
             "workspace": sel.get("workspace") or session.get("workspace") or "",
@@ -124,15 +129,23 @@ def list_chats(
             "status": "starting", "chair_state": "starting", "age": "0s", "fields": [],
         })
 
-    recent = [s for sid, s in archived.items() if sid != lead_sid and sid not in newer]
+    visible = rows[:max(0, limit)]
+    for row in visible:
+        sid = row["session_id"]
+        if sid:
+            row.update(_chat_state(snapshot, active.get(sid) or {"id": sid}, False))
+
+    recent = [s for sid, s in archived.items() if sid not in leads and sid not in newer]
     recent.sort(key=lambda s: s.get("archivedAt") or 0, reverse=True)
     page = recent[:max(0, archived_limit)]
+
     titles = {}
     if page:
         try:
             titles = {s["id"]: s.get("title") for s in swarm.list_archived_sessions() if s.get("id")}
         except (RuntimeError, OSError):
             pass  # The snapshot still supplies the session and resume metadata.
+
     archive_rows = []
     for session in page:
         sid = session["id"]
@@ -146,11 +159,12 @@ def list_chats(
         })
 
     return {
-        "chats": rows[:limit],
+        "chats": visible,
         "total": len(rows),
-        "truncated": len(rows) > limit,
+        "truncated": len(rows) > len(visible),
         "archived_chats": archive_rows,
         "archived_total": len(recent),
+        "archive_window_full": len(archived) >= ARCHIVE_WINDOW,
         "archived_truncated": len(recent) > len(page),
     }
 
@@ -244,7 +258,7 @@ def pending_events(
 
 
 def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> dict[str, Any]:
-    rows = swarm.get_rows(session_id, agent="chair", tail=tail)
+    rows, older = swarm.get_rows(session_id, tail=tail)
     out: list[dict[str, str]] = []
     for row in rows:
         body = row.get("body")
@@ -254,7 +268,7 @@ def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> dict[str, 
         text = str(row.get("text") or "").strip()
         if text:
             out.append({"role": kind, "text": text[:2000]})
-    return {"messages": out, "truncated": len(rows) >= tail}
+    return {"messages": out, "truncated": older or len(rows) >= tail}
 
 
 def spawn_chat(
@@ -306,9 +320,9 @@ def followup_chat(
     snapshot = swarm.get_snapshot()
     active, archived, newer = _sessions(snapshot)
     if session_id in newer:
-        raise RuntimeError(f"chat superseded; use {newer[session_id]} instead")
+        raise RuntimeError("chat superseded; run list-chats again")
     session = active.get(session_id) or archived.get(session_id)
-    if not session or session_id == store.get_meta("lead_session_id"):
+    if not session or session_id in lead_session_ids(store):
         raise RuntimeError("not a current worker chat; run list-chats again")
 
     was_archived = session_id in archived
@@ -318,21 +332,15 @@ def followup_chat(
         if not state["cwd_exists"]:
             raise RuntimeError("worktree missing; spawn a new chat with the prior context")
         if not state["resumable"]:
-            raise RuntimeError("no saved chair identity; spawn a new chat with the prior context")
+            raise RuntimeError("cannot resume this chair; spawn a new chat with the prior context")
 
-    prior_hash = reply_hash(swarm.last_assistant_text(session_id, prior=True)) or None
-    if was_archived:
-        swarm.unarchive_session(session_id)
     if resume:
-        try:
-            swarm.resume_chat(session_id)
-        except Exception:
-            if was_archived:
-                try:
-                    swarm.archive_session(session_id)
-                except Exception as exc:
-                    print(f"could not restore archive for {session_id}: {exc}", file=sys.stderr)
-            raise
+        swarm.resume_chat(session_id, flow_archived=was_archived)
+    elif was_archived:
+        swarm.unarchive_session(session_id)
+
+    # Native log discovery can be unavailable until the chat is active.
+    prior_hash = reply_hash(swarm.last_assistant_text(session_id, prior=True)) or None
     swarm.send_message(session_id, message_text)
 
     # Match by item_key first, then by session_id so one live chat never gets duplicate thread rows.

@@ -2,27 +2,53 @@
 
 use super::*;
 
+pub(super) const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
+
 pub(super) async fn run_cli(
     app: &Server,
     call: CliCall,
     text: Option<String>,
 ) -> Result<String, ApiError> {
     let timeout = if call.args.first().is_some_and(|arg| arg == "launch") {
-        60
+        LAUNCH_TIMEOUT
     } else {
-        20
+        Duration::from_secs(20)
     };
-    run_cli_with_timeout(app, call, text, Duration::from_secs(timeout)).await
+    run_cli_with_timeout(app, call, text, timeout).await
 }
 
 pub(super) async fn run_cli_with_timeout(
     app: &Server,
-    call: CliCall,
+    mut call: CliCall,
     text: Option<String>,
     timeout: Duration,
 ) -> Result<String, ApiError> {
+    // A removed worktree still needs close and archive. SWARM_SESSION_ID names the chat.
+    if !call.cwd.is_dir() {
+        call.cwd = app.root.clone();
+    }
+    run_cli_in_cwd(app, call, text, timeout)
+        .await
+        .map_err(|failure| match failure {
+            CliFailure::Failed(err) | CliFailure::Uncertain(err) => err,
+        })
+}
+
+pub(super) enum CliFailure {
+    Failed(ApiError),
+    // The CLI may have opened a detached pane before the server lost its result.
+    Uncertain(ApiError),
+}
+
+pub(super) async fn run_cli_in_cwd(
+    app: &Server,
+    call: CliCall,
+    text: Option<String>,
+    timeout: Duration,
+) -> Result<String, CliFailure> {
     use tokio::io::AsyncWriteExt;
     let mut command = tokio::process::Command::new(&app.cli);
+
     // The app runs every swarm call through here, so this is the one scrub list. It keeps key and
     // answer owner actions even when serve was opened from an agent pane. Identity never comes from the HTTP request.
     for (name, _) in std::env::vars_os() {
@@ -45,17 +71,11 @@ pub(super) async fn run_cli_with_timeout(
             command.env_remove(name);
         }
     }
-    // A chat of a removed worktree keeps its gone folder as cwd, and a spawn there fails, so its
-    // close or archive runs from the swarm home; SWARM_SESSION_ID still names the chat.
-    let cwd = if call.cwd.is_dir() {
-        &call.cwd
-    } else {
-        &app.root
-    };
+
     command
         .args(&call.args)
-        .current_dir(cwd)
-        .env("PWD", cwd)
+        .current_dir(&call.cwd)
+        .env("PWD", &call.cwd)
         .env("SWARM_HOME", app.root.parent().expect("swarm home"))
         .env("SWARM_ADAPTER", &call.adapter)
         .stdin(std::process::Stdio::piped())
@@ -63,12 +83,16 @@ pub(super) async fn run_cli_with_timeout(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .process_group(0);
+
     if let Some(session) = &call.session {
         command
             .env("SWARM_SESSION_ID", session)
             .env("SWARM_AGENT_ID", "orchestrator");
     }
-    let mut child = command.spawn()?;
+
+    let mut child = command
+        .spawn()
+        .map_err(|err| CliFailure::Failed(err.into()))?;
     let mut group = ActionProcessGroup(Some(child.id().expect("running child") as i32));
     let result = tokio::time::timeout(timeout, async {
         let mut stdin = child.stdin.take().expect("piped stdin");
@@ -79,27 +103,39 @@ pub(super) async fn run_cli_with_timeout(
         child.wait_with_output().await
     })
     .await;
+
     let output = match result {
         Ok(Ok(output)) => output,
         Ok(Err(err)) => {
-            return Err(err.into());
+            return Err(CliFailure::Uncertain(err.into()));
         }
         Err(_) => {
-            return Err(error(StatusCode::GATEWAY_TIMEOUT, "swarm action timed out"));
+            return Err(CliFailure::Uncertain(error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "swarm action timed out",
+            )));
         }
     };
+
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.status.success() {
         let message = failure_text(&output);
-        return Err(error(
+        let err = error(
             StatusCode::CONFLICT,
             if message.is_empty() {
                 "swarm action failed"
             } else {
                 &message
             },
-        ));
+        );
+
+        return Err(if output.status.code().is_some() {
+            CliFailure::Failed(err)
+        } else {
+            CliFailure::Uncertain(err)
+        });
     }
+
     // Launch can create a detached pane. Only failed or cancelled calls stop their process group.
     group.0 = None;
     Ok(stdout)

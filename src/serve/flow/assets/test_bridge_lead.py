@@ -17,6 +17,27 @@ from test_bridge import BridgeSwarmTests
 
 
 class BridgeLeadHardeningTests(BridgeSwarmTests):
+    def test_archived_lead_stays_excluded_after_replacement(self) -> None:
+        self.store.set_meta("lead_session_id", "old-lead")
+        self.swarm.snapshot["archived"] = [{"id": "old-lead", "cwd": str(self.root)}]
+        self.swarm.snapshot["agents"]["old-lead"] = [{"id": "orchestrator", "alive": True}]
+        self.store.enqueue_lead_event(
+            event_key="github_pr:42:h1", source="github_pr", item_key="github_pr:42",
+            title="Review PR #42", payload="Review changes",
+        )
+
+        self.b.pump_lead_queue_once()
+        self.assertIsNone(self.store.get_meta("lead_session_id"))
+        self.b.pump_lead_queue_once()
+
+        self.assertEqual(self.store.get_meta("lead_session_id"), "sess-1")
+        self.assertEqual(flow_ctl.list_chats(self.store, self.swarm)["archived_chats"], [])
+        with self.assertRaises(RuntimeError):
+            flow_ctl.followup_chat(
+                self.store, self.swarm, session_id="old-lead", source="github_pr",
+                item_key="github_pr:42", message_text="Review changes",
+            )
+
     def test_lead_start_failure_requeues_pause_holds_queue_and_no_dm_marks_done(self) -> None:
         # 1. Start frame with sendError rejects bad-lead, requeues trigger, and retries cleanly.
         res = self.b.process_trigger(

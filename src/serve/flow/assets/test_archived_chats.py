@@ -26,6 +26,7 @@ class ArchiveTests(unittest.TestCase):
         self.posts = []
         self.reply = 'First review'
         self.fail_resume = False
+        self.history_after_resume = False
 
     def request(self, method, path, body=None, **kwargs):
         if path == '/api/snapshot':
@@ -34,10 +35,15 @@ class ArchiveTests(unittest.TestCase):
             return {'chats': []}
         if path == '/api/sessions/archived':
             return {'sessions': [dict(s, title='Review PR') for s in self.snapshot['archived']]}
+
         if path.startswith('/api/rows?'):
+            if self.history_after_resume:
+                self.assertEqual(self.posts[0][0], '/api/chat/resume')
             query = parse_qs(urlsplit(path).query)
             self.assertEqual(query['agent'], ['chair'])
-            return {'rows': [{'body': {'kind': 'assistant'}, 'text': self.reply}]}
+            return {'rows': [{'body': {'kind': 'assistant'}, 'text': self.reply}],
+                    'page': {'older_cursor': 'old:0'}}
+
         self.assertEqual(method, 'POST')
         self.posts.append((path, body))
         if path == '/api/chat/resume' and self.fail_resume:
@@ -46,9 +52,11 @@ class ArchiveTests(unittest.TestCase):
 
     def test_recent_archives_and_chair_history(self):
         self.store.set_meta('lead_session_id', 'lead')
-        self.review['continuation_of'] = 'old'
+        self.review['continuation_of'] = 'previous'
+        self.snapshot['sessions'] = [{'id': 'current', 'continuation_of': 'old'}]
         self.snapshot['archived'].extend([{'id': 'lead'}, {'id': 'old'},
                                           {'id': 'missing', 'archivedAt': 1, 'cwd': '/nonexistent'}])
+
         result = flow_ctl.list_chats(self.store, self.swarm, archived_limit=1)
         self.assertEqual(result['archived_total'], 2)
         self.assertTrue(result['archived_truncated'])
@@ -56,10 +64,24 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual((row['session_id'], row['title'], row['archived_unix_secs']), ('review', 'Review PR', 42))
         self.assertTrue(row['resumable'])
         self.assertFalse(flow_ctl.list_chats(self.store, self.swarm)['archived_chats'][1]['cwd_exists'])
-        self.assertEqual(flow_ctl.read_chat(self.swarm, 'review')['messages'][0]['text'], self.reply)
+        history = flow_ctl.read_chat(self.swarm, 'review')
+        self.assertEqual(history['messages'][0]['text'], self.reply)
+        self.assertTrue(history['truncated'])
+
+        self.snapshot['archived'].extend({'id': str(i)} for i in range(46))
+        self.assertTrue(flow_ctl.list_chats(self.store, self.swarm, archived_limit=100)['archive_window_full'])
+
         args = flow_ctl._build_parser().parse_args(['list-chats', '--no-archived'])
         self.assertEqual(flow_ctl._dispatch(args, {}, self.store, self.swarm, None)['archived_chats'], [])
         self.assertEqual(self.posts, [])
+
+    def test_live_archive_needs_no_resume(self):
+        self.snapshot['agents']['review'] = [{'id': 'orchestrator', 'alive': True}]
+        result = self.followup()
+        self.assertTrue(result['unarchived'])
+        self.assertFalse(result['resumed'])
+        self.assertEqual(self.posts[0], ('/api/sessions/unarchive', {'ids': ['review']}))
+        self.assertEqual(self.posts[1][0], '/api/chat/send')
 
     def followup(self):
         return flow_ctl.followup_chat(
@@ -70,33 +92,39 @@ class ArchiveTests(unittest.TestCase):
     def test_archived_review_delivers_only_new_reply(self):
         self.store.save_thread(item_key='github_pr:42', source='github_pr', status='replied',
                                swarm_session_id='review', github_head_oid='old')
+
+        self.history_after_resume = True
         result = self.followup()
         thread = self.store.get_thread('github_pr:42')
         self.assertEqual((thread['status'], thread['github_head_oid']), ('open', 'new'))
         self.assertTrue(result['unarchived'] and result['resumed'])
         self.assertEqual(self.posts, [
-            ('/api/sessions/unarchive', {'ids': ['review']}),
-            ('/api/chat/resume', {'session': 'review'}),
+            ('/api/chat/resume', {'session': 'review', 'flow_archived': True}),
             ('/api/chat/send', {'session': 'review', 'agent': 'orchestrator', 'text': 'Review changes'}),
         ])
+
         self.snapshot['sessions'] = self.snapshot.pop('archived')
-        self.snapshot['agents']['review'] = [{'id': 'orchestrator', 'alive': True, 'state': 'done'}]
+        self.snapshot['agents']['review'] = [{'id': 'orchestrator', 'alive': False, 'state': 'done'}]
         config = {'swarm': {'start_timeout_secs': 90}, 'slack': {'draft_dm_channel_id': 'D_SELF'}}
         dm = FakeComposio()
         worker = bridge.Bridge(config, self.store, self.swarm, dm, FakeGitHub(), 'secret')
         self.assertEqual(worker.poll_completions_once(), 0)
+        self.assertEqual(self.store.get_thread('github_pr:42')['status'], 'open')
+        self.snapshot['agents']['review'][0]['alive'] = True
         self.reply = 'Updated review'
         self.assertEqual(worker.poll_completions_once(), 1)
         self.assertIn(self.reply, dm.sent_slack[0]['text'])
 
     def test_stopped_active_review_resumes_without_unarchive(self):
+        self.snapshot['archived'] = [{'id': 'older-branch', 'continuation_of': 'review'}]
+        self.snapshot['sessions'] = [self.review]
         del self.review['archivedAt']
-        self.snapshot['sessions'] = self.snapshot.pop('archived')
         self.assertFalse(self.followup()['unarchived'])
+        self.assertFalse(self.posts[0][1]['flow_archived'])
         self.assertEqual([path for path, _ in self.posts], ['/api/chat/resume', '/api/chat/send'])
 
     def test_invalid_target_does_not_change_archive_or_send(self):
-        for change in [{'cwd': str(self.store.db_path)}, {'chair_id': None}, {}]:
+        for change in [{'cwd': str(self.store.db_path)}, {'chair_id': None}, {'adapter': 'tmux'}, {}]:
             with self.subTest(change=change):
                 self.snapshot['archived'] = [dict(self.review, **change)]
                 if not change:
@@ -105,9 +133,9 @@ class ArchiveTests(unittest.TestCase):
                     self.followup()
                 self.assertEqual(self.posts, [])
 
-    def test_failed_resume_restores_archive_without_tracking(self):
+    def test_failed_resume_leaves_rollback_to_server_without_tracking(self):
         self.fail_resume = True
         with self.assertRaisesRegex(RuntimeError, 'launch failed'):
             self.followup()
-        self.assertEqual(self.posts[-1], ('/api/sessions/archive', {'ids': ['review']}))
+        self.assertEqual(self.posts, [('/api/chat/resume', {'session': 'review', 'flow_archived': True})])
         self.assertIsNone(self.store.get_thread('github_pr:42'))
