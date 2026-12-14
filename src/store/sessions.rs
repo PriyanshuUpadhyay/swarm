@@ -375,14 +375,7 @@ pub fn session_cwd(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    use rusqlite::OptionalExtension;
-    Ok(connection
-        .query_row(
-            "SELECT cwd FROM session WHERE id = ?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .optional()?)
+    Ok(session_cwd_and_archived_at(connection, session_id)?.map(|(cwd, _)| cwd))
 }
 
 /// A session's folder and when it was archived, in Unix seconds.

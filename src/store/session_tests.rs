@@ -99,15 +99,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let log = |connection: &Connection| -> Option<String> {
-            connection
-                .query_row(
-                    "SELECT chair_log FROM session WHERE id = ?1",
-                    [&session],
-                    |r| r.get(0),
-                )
-                .unwrap()
-        };
+        let log = |connection: &Connection| chair_and_log(connection, &session).1;
 
         set_chair_log(&connection, &session, Path::new("/logs/a.jsonl")).unwrap();
         set_chair(&connection, &session, Some(("claude", "a"))).unwrap();
@@ -144,6 +136,11 @@ mod tests {
         let chair = || chair_and_log(&connection, &session);
 
         store_found_chair_log(&connection, &session, ("agy", a), Path::new(&log(a))).unwrap();
+        assert_eq!(chair(), (Some(a.into()), Some(log(a))));
+
+        // A log the row holds stays, even when a search for the same chair finds another path.
+        store_found_chair_log(&connection, &session, ("agy", a), Path::new("/other.jsonl"))
+            .unwrap();
         assert_eq!(chair(), (Some(a.into()), Some(log(a))));
 
         // A snapshot that read the row before a `/clear` hook stored the new log must not undo it.

@@ -455,6 +455,7 @@ fn database_change_bumps_wait_a_second_and_a_held_change_still_goes_out() {
     let start = std::time::Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let mut gate = BumpGate::default();
+
     assert!(gate.take(true, at(0)), "a first change goes out at once");
     assert!(
         !gate.take(true, at(200)),
@@ -465,7 +466,12 @@ fn database_change_bumps_wait_a_second_and_a_held_change_still_goes_out() {
         gate.take(false, at(1000)),
         "the held change goes out when the second ends"
     );
+
     assert!(!gate.take(false, at(1200)), "no change, no bump");
+    assert!(
+        !gate.take(false, at(2200)),
+        "a change that went out does not go out again"
+    );
     assert!(
         gate.take(true, at(2400)),
         "a change after a quiet second goes out at once"
