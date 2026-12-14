@@ -71,6 +71,15 @@ pub fn open(path: &Path) -> Result<rusqlite::Connection, Box<dyn std::error::Err
     Ok(connection)
 }
 
+/// Opens the db at `path` to read only, with no migration, and waits up to 5 s for a writer. A
+/// reader from an older build can then still read a db that a newer build migrated.
+pub fn open_to_read(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(connection)
+}
+
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001.sql"),
     include_str!("../migrations/0002.sql"),

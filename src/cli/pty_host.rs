@@ -15,6 +15,7 @@ mod stale;
 
 pub(crate) use acp::AcpSpawnConfig;
 pub(crate) use client::{acp_answer, acp_status, client, host_supports_acp};
+pub(crate) use stale::archived_too_long;
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;

@@ -53,6 +53,7 @@ pub(super) fn start(
         }),
 
         directories: Mutex::new(HashMap::new()),
+        found_chair_logs: Mutex::new(HashMap::new()),
         stopped: AtomicBool::new(false),
         cli: std::env::current_exe()?,
         actions,

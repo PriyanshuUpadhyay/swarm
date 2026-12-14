@@ -54,3 +54,32 @@ async fn snapshot_reads_real_synthetic_store_without_marking_notices() {
         .unwrap();
     assert!(resolve_log(&fixture.app.root, &fixture.session, "chair").is_ok());
 }
+
+#[test]
+fn the_refresh_stores_and_clears_the_chair_logs_snapshots_found() {
+    let fixture = Fixture::new();
+    let connection = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
+    connection
+        .execute("UPDATE session SET chair_log = NULL", [])
+        .unwrap();
+    let stored = || {
+        connection
+            .query_row("SELECT chair_log FROM session", [], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+    };
+
+    let chair = ("claude".to_owned(), "synthetic".to_owned());
+    let found = (chair, "/logs/found.jsonl".to_owned());
+    let session = fixture.session.clone();
+    fixture
+        .app
+        .found_chair_logs
+        .lock()
+        .unwrap()
+        .insert(session, found);
+    store_found_chair_logs(&fixture.app);
+    assert_eq!(stored().as_deref(), Some("/logs/found.jsonl"));
+    assert!(fixture.app.found_chair_logs.lock().unwrap().is_empty());
+}

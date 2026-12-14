@@ -3,12 +3,7 @@
 use super::*;
 
 pub(super) fn read_connection(root: &Path) -> rusqlite::Result<rusqlite::Connection> {
-    let connection = rusqlite::Connection::open_with_flags(
-        root.join("swarm.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    connection.busy_timeout(Duration::from_secs(5))?;
-    Ok(connection)
+    swarm::store::open_to_read(&root.join("swarm.db"))
 }
 
 pub(super) async fn snapshot(State(app): State<App>) -> Result<Json<Value>, ApiError> {
@@ -23,8 +18,13 @@ pub(super) async fn snapshot(State(app): State<App>) -> Result<Json<Value>, ApiE
     .await?
 }
 
+/// Each live chat's chair log that its chair's id found but its row did not hold, by session id,
+/// with the chair (provider, id) the log belongs to.
+pub(super) type FoundChairLogs = HashMap<String, ((String, String), String)>;
+
 pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::Error>> {
     let connection = read_connection(&app.root)?;
+    let mut found = FoundChairLogs::new();
     let mut sessions = Vec::new();
     // The newest archived sessions too (the store's limit, newest first), apart, so the sidebar can
     // list them under their workspace.
@@ -33,6 +33,13 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         let is_archived = row.archived_at.is_some();
         let cwd = row.cwd.clone();
         let chair_log = chair_log(&row, is_archived);
+        if let (Some(log), Some(provider), Some(chair_id)) =
+            (&chair_log, &row.chair_provider, &row.chair_id)
+            && row.chair_log.as_deref().is_none_or(str::is_empty)
+        {
+            let chair = (provider.clone(), chair_id.clone());
+            found.insert(row.id.clone(), (chair, log.clone()));
+        }
         let session = swarm::bus::Session {
             id: row.id,
             talk_mode: row.talk_mode,
@@ -78,6 +85,8 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         }
     }
 
+    app.found_chair_logs.lock().unwrap().extend(found);
+
     let (version, agents) = {
         let hub = app.hub.lock().unwrap();
         (hub.version, hub.agents.clone())
@@ -89,29 +98,23 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
     }))
 }
 
-/// Stores each live chat's chair log that its chair's id finds but its row does not hold yet, so
-/// later snapshots read it from the row and skip the provider's log folders. The tree refresh
-/// calls it, not a GET. All writes share one transaction, as after an upgrade one pass finds a
-/// log for each live chat. A failed write only leaves the search for the next pass.
-pub(super) fn store_found_chair_logs(root: &Path) {
-    let stored = || -> Result<(), Box<dyn std::error::Error>> {
-        let rows = swarm::store::sessions_with_archived(&read_connection(root)?, false)?;
-        let found: Vec<_> = rows
-            .into_iter()
-            .filter(|row| row.chair_log.as_deref().is_none_or(str::is_empty))
-            .filter_map(|row| chair_log(&row, false).map(|log| (row, log)))
-            .collect();
-        if found.is_empty() {
-            return Ok(());
-        }
+/// Stores the chair logs that snapshots found ([`FoundChairLogs`]), so later snapshots read them
+/// from the row and skip the provider's log folders. The tree refresh calls it after its snapshot,
+/// not a GET, so the folders are searched once per pass. All writes share one transaction, as
+/// after an upgrade one pass finds a log for each live chat. A failed write only leaves the search
+/// for the next pass.
+pub(super) fn store_found_chair_logs(app: &Server) {
+    let found = std::mem::take(&mut *app.found_chair_logs.lock().unwrap());
+    if found.is_empty() {
+        return;
+    }
 
-        let mut db = swarm::store::open(&root.join("swarm.db"))?;
+    let stored = || -> Result<(), Box<dyn std::error::Error>> {
+        let mut db = swarm::store::open(&app.root.join("swarm.db"))?;
         let transaction = db.transaction()?;
-        for (row, log) in &found {
-            if let (Some(provider), Some(chair_id)) = (&row.chair_provider, &row.chair_id) {
-                let chair = (provider.as_str(), chair_id.as_str());
-                swarm::store::store_found_chair_log(&transaction, &row.id, chair, Path::new(log))?;
-            }
+        for (session, ((provider, chair_id), log)) in &found {
+            let chair = (provider.as_str(), chair_id.as_str());
+            swarm::store::store_found_chair_log(&transaction, session, chair, Path::new(log))?;
         }
         Ok(transaction.commit()?)
     };

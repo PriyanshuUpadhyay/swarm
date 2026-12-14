@@ -1,9 +1,12 @@
 //! Flow's guarded resume checks the actual chair, even when the snapshot omits archived agents.
 
 use super::*;
-use crate::cli::{FlowChair, flow_chair};
+use crate::cli::{FlowChair, archived_too_long, flow_chair};
 use std::time::Instant;
 use swarm::providers::Provider;
+
+/// More than the time from the archive check below to its unarchive commit.
+const UNARCHIVE_MARGIN_S: i64 = 10;
 
 enum Target {
     Live(String),
@@ -66,6 +69,22 @@ fn prepare(root: &Path, id: &str, expected: bool, deadline: Instant) -> Result<T
 
     if expected {
         remaining(deadline)?;
+        // The chat's headless host ends a chat archived this long, and may be hanging up the chair
+        // now. The host reads with no lock, so it can still read the archive until this unarchive
+        // commits; the margin covers that time. Once the host is gone, the pane is missing and
+        // resume launches a new chair.
+        let hosted = pane.starts_with(&format!("pty:{id}:"));
+        let soon = swarm::now() as i64 + UNARCHIVE_MARGIN_S;
+        if hosted
+            && saved
+                .archived_at
+                .is_some_and(|at| archived_too_long(at, soon))
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "The archived chair is closing. Try again in a minute.",
+            ));
+        }
         tx.execute("UPDATE session SET archived_at = NULL WHERE id = ?1", [id])?;
     }
     tx.commit()?;
@@ -78,6 +97,7 @@ struct SavedTarget {
     pane: Option<String>,
     provider: Provider,
     chair: String,
+    archived_at: Option<i64>,
 }
 
 fn checked_target(
@@ -102,8 +122,9 @@ fn checked_target(
         ));
     }
 
-    let (cwd, adapter, provider, chair, pane) = tx.query_row(
-        "SELECT s.cwd, s.adapter, s.chair_provider, s.chair_id, a.pane_id FROM session s
+    let (cwd, adapter, provider, chair, pane, archived_at) = tx.query_row(
+        "SELECT s.cwd, s.adapter, s.chair_provider, s.chair_id, a.pane_id, s.archived_at
+         FROM session s
          LEFT JOIN agent a ON a.session_id = s.id AND a.id = 'orchestrator'
          WHERE s.id = ?1",
         [id],
@@ -114,6 +135,7 @@ fn checked_target(
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
             ))
         },
     )?;
@@ -140,5 +162,6 @@ fn checked_target(
         pane,
         provider,
         chair,
+        archived_at,
     })
 }

@@ -164,6 +164,7 @@ impl Fixture {
             }),
 
             directories: Mutex::new(HashMap::new()),
+            found_chair_logs: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
             cli: dir.join("action-cli"),
             actions,

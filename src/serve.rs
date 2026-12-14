@@ -133,6 +133,8 @@ struct Server {
     dev_origin: Option<String>,
     hub: Mutex<Hub>,
     directories: Mutex<HashMap<String, (Option<String>, String)>>,
+    /// Chair logs that snapshots found by their chair's id, for the tree refresh to store.
+    found_chair_logs: Mutex<snapshot::FoundChairLogs>,
     stopped: AtomicBool,
     cli: PathBuf,
     actions: mpsc::Sender<ActionJob>,

@@ -19,7 +19,13 @@ fn chat_is_stale(
     now: i64,
 ) -> bool {
     gone_for.is_some_and(|gone_for| gone_for > GONE_FOLDER_KEEP)
-        || archived_at.is_some_and(|at| now - at > ARCHIVED_HOST_KEEP_S)
+        || archived_at.is_some_and(|at| archived_too_long(at, now))
+}
+
+/// Whether a chat archived at `archived_at` was archived too long ago to keep its host. Flow
+/// resume uses the same rule, so it never reuses a chair that its host may be ending.
+pub(crate) fn archived_too_long(archived_at: i64, now: i64) -> bool {
+    now - archived_at > ARCHIVED_HOST_KEEP_S
 }
 
 /// Whether `folder` is gone. Only "not found" counts: a stat error, as with no permission on a
@@ -70,15 +76,12 @@ impl StaleCheck {
 }
 
 /// The folder and archive time of `session`, read with no migration: a host can outlive an
-/// upgrade that adds one, and the migrating open would then fail at every check.
+/// upgrade that adds one, and the migrating open would then fail at every check. The path does not
+/// claim the swarm folder, so a removed home is not made again each minute.
 fn read_chat(
     session: &str,
 ) -> Result<Option<swarm::store::CwdAndArchivedAt>, Box<dyn std::error::Error>> {
-    let connection = rusqlite::Connection::open_with_flags(
-        swarm::paths::sqlite_db()?,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let connection = swarm::store::open_to_read(&swarm::paths::sqlite_db_to_read()?)?;
     swarm::store::session_cwd_and_archived_at(&connection, session)
 }
 
