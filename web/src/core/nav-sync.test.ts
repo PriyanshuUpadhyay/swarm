@@ -225,19 +225,43 @@ describe("sync after a fresh strip read", () => {
     expect(writes.map((op) => op.op)).toEqual(["pin"]);
   }, 1_000);
 
-  it.each(["click", "start"])("saves a fresh %s during conflict recovery without replaying the rejected choice", async (action) => {
+  it("reports the actual choices error if the first sidebar read fails", async () => {
+    const { app } = harness({ tree: { ...tree, revision: "", choicesError: "choices busy" } });
+    app.revision = null;
+    const warnings: string[] = [];
+    app.notice = (text) => warnings.push(text);
+
+    await app.navigation.refreshSnapshot();
+    await app.navigation.choose({ op: "pin", workspace });
+    expect(warnings).toEqual(["choices busy"]);
+  }, 1_000);
+
+  it.each(["click", "start", "busy store"])("saves a fresh open after conflict recovery (%s) without replaying the rejected choice", async (action) => {
     const pending = deferred<TabsView>();
     const catalog = { ...tree, revision: "rev-2", chats: [
       { ...row, kind: "chat" as const, id: "other", selection: { workspace, chat: "other", agentSession: null, agent: null } },
     ] };
 
+    const revisions: string[] = [];
     const { app, writes } = harness({
       tree: catalog,
       tabs: () => pending.promise,
-      choice: (revision) => revision === "rev-1"
-        ? Promise.reject(new ApiError(409, "choices revision is stale"))
-        : Promise.resolve({ revision: "rev-3", version: 3 }),
+      choice: async (revision) => {
+        revisions.push(revision);
+        if (revision === "rev-1") throw new ApiError(409, "choices revision is stale");
+        return { revision: "rev-3", version: 3 };
+      },
     });
+
+    if (action === "busy store") {
+      let first = true;
+      app.api.tree = () => {
+        const result = first ? { ...tree, choicesError: "choices busy" } : catalog;
+        first = false;
+        return Promise.resolve(result);
+      };
+    }
+
     app.draft.tree = catalog;
     app.draft.snapshot = snapshot;
 
@@ -250,6 +274,7 @@ describe("sync after a fresh strip read", () => {
 
     expect(app.state.openId).toBe("other");
     expect(writes.map((op) => op.op)).toEqual(["pin", "open_tab", "selected_chat"]);
+    expect(revisions).toEqual(["rev-1", "rev-2", "rev-3"]);
   }, 1_000);
 
   it("does not sync while a choice write is in flight", async () => {

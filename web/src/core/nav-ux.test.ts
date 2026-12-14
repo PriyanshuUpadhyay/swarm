@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { chair } from "./chat-fixtures";
 import { App } from "./app";
 import type { Api, Snapshot } from "./api";
 import { chatRows, navRows, paletteSources, recentWork, type SidebarRow, type TreeView } from "./nav";
@@ -19,8 +20,8 @@ const tree: TreeView = { version: 1, revision: "r1", view: "workspaces", selecte
   sections: [{ id: "project", kind: "project",
     path: "/project", folder: false, collapseId: "project:/project", expanded: true,
     title: "Project", status: null, fields: [], rows: [ws] }] };
-const snapshot: Snapshot = { version: 1, agents: {}, sessions: ["one", "two"].map((id, i) => ({
-  id, cwd: workspace, workspace, project: "/project", created_at: i + 1, chair_provider: null, adapter: null,
+const snapshot: Snapshot = { version: 1, agents: { two: [chair()] }, sessions: ["one", "two"].map((id, i) => ({
+  id, cwd: workspace, workspace, project: "/project", created_at: i + 1, chair_provider: null, adapter: "pi",
 })) };
 function harness() {
   const api = { snapshot: async () => snapshot, tree: async (name: string) => name === "archived" ? { ...tree, view: "archived", sections: [] } : tree,
@@ -47,9 +48,9 @@ describe("opening a new chat", () => {
     expect(app.draft.openId).toBe("two");
   });
 
-  it("waits for the session when a new chat reaches the sidebar before the snapshot", async () => {
+  it.each(["session", "chair"])("refreshes a listed chat missing its %s", async (missing) => {
     const app = harness();
-    app.draft.snapshot = { ...snapshot, sessions: [] };
+    app.draft.snapshot = missing === "session" ? { ...snapshot, sessions: [] } : { ...snapshot, agents: {} };
     const refresh = vi.spyOn(app.api, "snapshot");
 
     await app.actions.openNew("two");

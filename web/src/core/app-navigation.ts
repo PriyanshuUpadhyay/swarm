@@ -143,7 +143,7 @@ export class AppNavigation {
       const save = this.pendingOpen;
       this.pendingOpen = null;
       save();
-      return;
+      if (this.app.writing) return;
     }
 
     const tabs = draft.tabs;
@@ -259,7 +259,8 @@ export class AppNavigation {
           if (seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
             && workspaceOf(draft.tree, draft.snapshot, sessionId) === workspace) save();
         };
-        if (moved || !this.app.snapshotBusy) void this.refreshSnapshot();
+        // Request a read after this click even if a prior read is busy. It reports its own errors.
+        void this.refreshSnapshot();
       }
     } else if (moved) void this.refreshSnapshot();
 
@@ -367,7 +368,12 @@ export class AppNavigation {
     if (target && (this.closing === target || this.queuedExplicit.has(target))) return Promise.resolve();
     if (target) this.queuedExplicit.add(target);
 
-    const run = this.closes.then(() => this.closeTabNow(explicit)).finally(() => {
+    // A conflict also refuses closes waiting outside the choice queue.
+    const conflicts = this.app.choiceConflicts;
+    const run = this.closes.then(() => {
+      if (conflicts !== this.app.choiceConflicts) return;
+      return this.closeTabNow(explicit);
+    }).finally(() => {
       this.closing = null;
       if (target) this.queuedExplicit.delete(target);
     });

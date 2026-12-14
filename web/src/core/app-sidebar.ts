@@ -44,6 +44,11 @@ export class AppSidebar {
     else if (this.app.draft.rows[i + 1]?.parentId === row.id) this.select(this.app.draft.rows[i + 1].id, e);
   }
 
+  rebuildRows() {
+    const { draft, archivedTree, folds } = this.app;
+    draft.rows = navRows(draft.treeName === "archived" ? archivedTree : draft.tree, folds);
+  }
+
   /** Folds or opens a header, workspace or chat. It shows at once; the server confirms it. */
   toggle(id: string) {
     const row = this.app.draft.rows.find((r) => r.id === id);
@@ -51,7 +56,7 @@ export class AppSidebar {
     this.app.navigation.stopKeyboardFollow();
     const open = !row.expanded;
     this.app.folds.set(foldId(row), open);
-    this.app.draft.rows = navRows(this.app.draft.treeName === "archived" ? this.app.archivedTree : this.app.draft.tree, this.app.folds);
+    this.rebuildRows();
     this.app.notify();
     void this.app.navigation.choose({ op: open ? "expand" : "collapse", id: foldId(row) });
   }
@@ -139,7 +144,7 @@ export class AppSidebar {
   setTreeName(name: TreeName) {
     if (name === this.app.draft.treeName) return;
     this.app.draft.treeName = name;
-    this.app.draft.rows = navRows(name === "archived" ? this.app.archivedTree : this.app.draft.tree, this.app.folds);
+    this.rebuildRows();
     this.app.notify();
     void this.app.navigation.refreshSnapshot();
   }

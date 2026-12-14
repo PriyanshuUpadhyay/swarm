@@ -4,7 +4,7 @@ mod titles;
 pub use checkout::Checkout;
 pub use projects::{build, order_workspaces};
 use titles::SessionIndex;
-pub use titles::{archived_chats, short_id};
+pub use titles::{archived_chats, archived_titles, short_id};
 
 use super::{choices::OwnerChoices, tabs::TabStrip};
 use serde::{Deserialize, Serialize};

@@ -125,7 +125,7 @@ pub(super) async fn run_owner_write(app: &App, write: OwnerWrite) -> Result<Valu
                     let app = app.clone();
                     tokio::task::spawn_blocking(move || {
                         (loaded_tree(&app)
-                            .is_ok_and(|(tree, _, _)| lifecycle::workspace(&tree, &path).is_ok())
+                            .is_ok_and(|(tree, ..)| lifecycle::workspace(&tree, &path).is_ok())
                             && Path::new(&path).is_dir())
                         .then_some(path)
                     })

@@ -241,6 +241,13 @@ describe("closing tabs", () => {
     expect(writes).toEqual([]);
   }, 1_000);
 
+  it("reports a burst of refused closes only once", async () => {
+    const { app } = harness({ refuse: true, beforeTabs: () => new Promise(() => {}) });
+    app.notice = vi.fn();
+    await Promise.all([app.navigation.closeTab(), app.navigation.closeTab()]);
+    expect(app.notice).toHaveBeenCalledTimes(1);
+  }, 1_000);
+
   it("does not add a refused close to the reopen list", async () => {
     const { app } = harness({ refuse: true });
     await app.navigation.closeTab();

@@ -1,5 +1,5 @@
 import type { App } from "./app";
-import { navRows, shareTree, type Tabs } from "./nav";
+import { shareTree, type Tabs } from "./nav";
 
 export type NavRead = { workspace: string; writeSeq: number; navSeq: number };
 
@@ -22,14 +22,14 @@ export async function loadNav(app: App): Promise<NavRead | null> {
   // A write that landed while these were in flight holds the newer revision and folds.
   if (app.writing === 0 && seq === app.writeSeq) {
     // A busy store can serve the very revision that caused a conflict.
-    if (!tree.choicesError) app.revision = tree.revision;
+    app.revision = tree.choicesError ? null : tree.revision;
     app.folds.clear();
   }
 
   app.draft.tree = shareTree(app.draft.tree, tree);
   if (archivedTree) app.archivedTree = shareTree(app.archivedTree, archivedTree);
   if (tabs && workspace === app.draft.workspace) app.draft.tabs = tabs.view;
-  app.draft.rows = navRows(app.draft.treeName === "archived" ? app.archivedTree : app.draft.tree, app.folds);
+  app.sidebar.rebuildRows();
   return tabs ? { workspace: tabs.view.workspace, writeSeq: seq, navSeq } : null;
 }
 

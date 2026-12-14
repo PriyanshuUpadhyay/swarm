@@ -204,7 +204,7 @@ fn archived_results_keep_the_title_from_the_tree_owner() {
         "sessions": [],
         "archived": [{"id":"old","cwd":"/repo","workspace":"/repo","title":"Automatic title","archivedAt":42}]
     });
-    let titles = archived_titles(&snapshot, &owner);
+    let titles = tree::archived_titles(&snapshot, &owner);
     assert_eq!(titles.get("old").map(String::as_str), Some("Saved title"));
     assert!(!titles.contains_key("missing"));
 }

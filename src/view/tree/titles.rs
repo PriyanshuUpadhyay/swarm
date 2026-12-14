@@ -9,12 +9,24 @@ pub fn short_id(id: &str, snapshot: &Value) -> String {
 }
 
 /// The snapshot's archived sessions in `workspace`, newest first.
+/// A chat with no name or title shows its provider and short id, as a live one does.
 pub fn archived_chats(
     snapshot: &Value,
     workspace: &str,
     owner: &OwnerChoices,
 ) -> Vec<ArchivedChat> {
     SessionIndex::new(snapshot).archived_chats(workspace, owner)
+}
+
+/// Resolve every title for the archive picker with one snapshot index.
+pub fn archived_titles(snapshot: &Value, owner: &OwnerChoices) -> BTreeMap<String, String> {
+    let index = SessionIndex::new(snapshot);
+    index
+        .archived
+        .keys()
+        .flat_map(|workspace| index.archived_chats(workspace, owner))
+        .map(|chat| (chat.id, chat.title))
+        .collect()
 }
 
 pub(super) struct SessionIndex<'a> {

@@ -57,7 +57,6 @@ pub(super) fn apply_choice(app: &App, body: choices::ChoiceWrite) -> Result<Valu
         let mut cache = app.tree_cache.lock().unwrap();
         cache.revision = saved.revision.clone();
         cache.saved = Some(saved.clone());
-        cache.choices_error = None;
     }
     Ok(json!({"revision":saved.revision,"version":app.hub.lock().unwrap().version}))
 }

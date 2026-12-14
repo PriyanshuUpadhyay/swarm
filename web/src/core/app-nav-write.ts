@@ -1,7 +1,7 @@
 import { ApiError } from "./api";
 import type { App } from "./app";
 import { message } from "./app-types";
-import { navRows, type ChoiceOp } from "./nav";
+import type { ChoiceOp } from "./nav";
 
 /** Writes one owner choice after the writes before it, on the newest revision. A refused write
  *  (a stale revision from another writer, or a bad target) shows its error and reloads the tree;
@@ -15,7 +15,7 @@ export function writeChoice(app: App, op: ChoiceOp): Promise<boolean> {
       if (app.revision === null) {
         // A conflict already refused and reported all choices queued on that revision.
         if (hadRevision) return false;
-        throw new Error("The sidebar has not loaded yet.");
+        throw new Error(app.draft.tree?.choicesError ?? "The sidebar has not loaded yet.");
       }
 
       const done = await app.api.choice(app.revision, op);
@@ -25,12 +25,13 @@ export function writeChoice(app: App, op: ChoiceOp): Promise<boolean> {
     } catch (err) {
       const stale = err instanceof ApiError && err.status === 409;
       if (stale) {
+        app.choiceConflicts++;
         app.revision = null;
         app.writeSeq++; // A read started before the conflict cannot restore the stale revision.
       }
 
       app.folds.clear();
-      app.draft.rows = navRows(app.draft.treeName === "archived" ? app.archivedTree : app.draft.tree, app.folds);
+      app.sidebar.rebuildRows();
       app.notice(
         stale ? "Your choices changed elsewhere. Pending changes were not saved. Try again after the list reloads." : message(err),
         true,
@@ -41,7 +42,7 @@ export function writeChoice(app: App, op: ChoiceOp): Promise<boolean> {
       return false;
     } finally {
       app.writing--;
-      // loadNav accepts a new revision only when no writes remain.
+      // Wait for all writes before loading a revision. refreshSnapshot reports errors.
       if (app.writing === 0 && app.revision === null) void app.navigation.refreshSnapshot();
     }
   });

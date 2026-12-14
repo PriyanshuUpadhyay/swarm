@@ -193,7 +193,6 @@ struct TreeCache {
     snapshot: Value,
     revision: String,
     saved: Option<choices_store::Saved>,
-    choices_error: Option<String>,
 }
 
 struct Hub {

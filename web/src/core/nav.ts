@@ -336,6 +336,10 @@ export type RecentChat = {
   unread: boolean;
 };
 
+function titlesByPath(tree: TreeView | null) {
+  return new Map(tree?.projects.map((p) => [p.path, p.title]));
+}
+
 export function projectTitle(tree: TreeView | null, path: string | undefined): string | undefined {
   return tree?.projects.find((project) => project.path === path)?.title;
 }
@@ -343,7 +347,7 @@ export function projectTitle(tree: TreeView | null, path: string | undefined): s
 /** The listed chats across all projects, newest activity first, at most `limit` (HomeModel.recentWork). */
 export function recentWork(tree: TreeView | null, snapshot: Snapshot | null, limit = 8): RecentChat[] {
   const sessions = sessionsById(snapshot);
-  const titles = new Map(tree?.projects.map((p) => [p.path, p.title]));
+  const titles = titlesByPath(tree);
   const projects = new Map<string, string | null>();
   for (const s of sessions.values()) {
     const path = s.workspace ?? s.cwd;
@@ -433,7 +437,7 @@ export function paletteSections(items: PaletteItem[], query: string): { title: s
 /** Workspaces and their full chat catalog for Search, outside the sidebar projection. */
 export function paletteSources(tree: TreeView | null, snapshot: Snapshot | null) {
   if (!tree) return [];
-  const projectTitles = new Map(tree.projects.map((p) => [p.path, p.title]));
+  const projectTitles = titlesByPath(tree);
 
   const sessions = sessionsById(snapshot);
   const grouped = new Map<string, { row: SidebarRow; info?: Session; at: number | null }[]>();
