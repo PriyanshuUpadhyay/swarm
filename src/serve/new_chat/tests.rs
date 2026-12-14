@@ -122,6 +122,46 @@ if [ "$1" = init ]; then mv "$PWD" "$PWD-away"; fi
 }
 
 #[tokio::test]
+async fn implicit_chat_refuses_a_hub_with_an_unknown_default() {
+    let fixture = action_fixture();
+    let repo = git_project(&fixture);
+    let root = repo.parent().unwrap();
+    let hub = root.join("hub/.bare");
+    let bare = hub.to_str().unwrap();
+    lifecycle::check_git(repo.to_str().unwrap(), &["clone", "--bare", ".", bare]).unwrap();
+    let main = root.join("hub/wt/main");
+    let cwd = main.to_str().unwrap();
+    lifecycle::check_git(bare, &["worktree", "add", cwd, "main"]).unwrap();
+
+    // A malformed symbolic ref exercises the same unknown result as a discovery timeout.
+    lifecycle::check_git(
+        bare,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/heads/main",
+        ],
+    )
+    .unwrap();
+    choices_store::update(&fixture.app.root, None, |owner, _| {
+        owner.project_paths.push(cwd.into());
+        Ok(())
+    })
+    .unwrap();
+
+    let response = call_action(&fixture, "/api/chat/new", json!({"cwd": cwd}))
+        .await
+        .unwrap_err();
+    assert_eq!(response.status, StatusCode::CONFLICT);
+    assert!(
+        response.body.0["error"]
+            .as_str()
+            .unwrap()
+            .contains("hub default branch")
+    );
+}
+
+#[tokio::test]
 async fn an_archived_git_root_can_start_only_in_a_new_worktree() {
     let fixture = action_fixture();
     let repo = git_project(&fixture);

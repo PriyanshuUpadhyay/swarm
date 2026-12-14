@@ -1,5 +1,6 @@
 mod sidebar_fixture;
 mod tab_fixture;
+include!("view_tab_sidebar/pr_groups.rs");
 use serde_json::{Value, json};
 use sidebar_fixture::*;
 use std::collections::BTreeMap;

@@ -109,12 +109,13 @@ impl Placement<'_> {
         Ok(repo)
     }
 
-    fn default_branch(&self, bare: bool) -> Result<String> {
-        if let Some(default) = discovery::local_default_branch(self.common, bare, self.deadline)? {
-            return Ok(default);
+    fn is_default_branch(&self, bare: bool, head: &str) -> Result<bool> {
+        let local = discovery::local_default_branch(self.common, bare, self.deadline)?;
+        if local.as_deref() == Some(head) {
+            return Ok(true);
         }
 
-        // With no local origin/HEAD, an ordinary checkout's HEAD could be any topic branch.
+        // Keep the local default protected, but origin/HEAD can lag a change on GitHub.
         self.git(&["ls-remote", "--symref", "origin", "HEAD"])?
             .lines()
             .find_map(|line| {
@@ -122,7 +123,7 @@ impl Placement<'_> {
                     .strip_suffix("\tHEAD")
             })
             .filter(|branch| pr_meta::valid_git_ref_name(branch))
-            .map(str::to_owned)
+            .map(|branch| branch == head)
             .ok_or_else(|| Error::Failed("Could not identify origin's default branch".into()))
     }
 
@@ -172,6 +173,24 @@ impl Placement<'_> {
             .map_err(|err| Error::Failed(format!("Could not record PR at {path}: {err}")))
     }
 
+    fn pending_marker(&self, path: &str) -> Result<PathBuf> {
+        let dir = pr_meta::worktree_git_dir(Path::new(path)).ok_or(Error::Forbidden)?;
+        let dir = std::fs::canonicalize(dir)?;
+        let common = Path::new(self.common);
+        if dir != common && dir.parent() != Some(common.join("worktrees").as_path()) {
+            return Err(Error::Forbidden);
+        }
+        Ok(dir.join("swarm-pr-pending"))
+    }
+
+    fn ready(&self, path: &str) -> Result<bool> {
+        match std::fs::symlink_metadata(self.pending_marker(path)?) {
+            Ok(_) => Ok(false),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(err) => Err(err.into()),
+        }
+    }
+
     fn reusable(
         &self,
         worktrees: &[WorkspaceFact],
@@ -188,6 +207,7 @@ impl Placement<'_> {
                 .iter()
                 .find(|w| active(w) && w.branch.as_deref() == Some(head))
             && self.checkout_matches(&wt.path, Some(head), None)?
+            && self.ready(&wt.path)?
         {
             let mut named = meta.clone();
             named.detached_oid = None;
@@ -208,6 +228,7 @@ impl Placement<'_> {
                 && let Some(saved) = pr_meta::read_pr_meta(Path::new(&wt.path))
                 && saved.same_checkout(meta)
                 && self.checkout_matches(&wt.path, None, meta.detached_oid.as_deref())?
+                && self.ready(&wt.path)?
             {
                 if saved.is_default_branch != meta.is_default_branch {
                     self.bind(&wt.path, meta)?;
@@ -233,14 +254,65 @@ impl Placement<'_> {
         }
 
         std::fs::create_dir_all(parent)?;
-        let branch = meta.local_branch();
-        if let Some(head) = branch {
-            self.git(&["worktree", "add", "-b", head, "--", path, &fetched])?;
-        } else {
-            self.git(&["worktree", "add", "--detach", "--", path, &fetched])?;
+        if let Some(head) = meta.local_branch() {
+            return self.add_named(path, meta, head, &fetched).map_err(|err| {
+                Error::Failed(format!(
+                    "PR setup did not start at {path}: {err}. Retry in a new folder. \
+                     If this checkout remains, inspect it and finish setup manually before \
+                     removing the swarm-pr-pending marker in its Git directory."
+                ))
+            });
         }
 
-        if !self.checkout_matches(path, branch, Some(&fetched))? {
+        self.git(&["worktree", "add", "--detach", "--", path, &fetched])?;
+        self.bind_new(path, meta, &fetched)
+    }
+
+    fn add_named(&self, path: &str, meta: &PrWorktreeMeta, head: &str, oid: &str) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+
+        // An active branch is normally reusable without setup. Mark the new gitdir before
+        // attaching the branch, so even a failed metadata write leaves it out of reuse.
+        self.git(&[
+            "worktree",
+            "add",
+            "--detach",
+            "--no-checkout",
+            "--",
+            path,
+            oid,
+        ])?;
+
+        if !self.checkout_matches(path, None, Some(oid))? {
+            return Err(Error::Failed("The new PR checkout changed".into()));
+        }
+        let marker = self.pending_marker(path)?;
+        let pending = std::fs::File::create_new(&marker)?;
+
+        self.git(&[
+            "-C",
+            path,
+            "checkout",
+            "--no-recurse-submodules",
+            "--no-overwrite-ignore",
+            "-b",
+            head,
+            oid,
+        ])?;
+        self.bind_new(path, meta, oid)?;
+
+        // A manual checkout hook can replace the marker. Never remove its replacement.
+        let ours = pending.metadata()?;
+        let current = std::fs::symlink_metadata(&marker)?;
+        if (ours.dev(), ours.ino()) != (current.dev(), current.ino()) {
+            return Err(Error::Failed("The pending PR marker changed".into()));
+        }
+        std::fs::remove_file(marker)?;
+        Ok(())
+    }
+
+    fn bind_new(&self, path: &str, meta: &PrWorktreeMeta, oid: &str) -> Result<()> {
+        if !self.checkout_matches(path, meta.local_branch(), Some(oid))? {
             return Err(Error::Failed(format!(
                 "Git did not check out the expected PR #{} at {path}",
                 meta.pr
@@ -351,8 +423,11 @@ pub(super) fn create(
     let (mut meta, oid) = pr_details(common, &repo, number, placement.deadline)?;
     let head = meta.head_ref_name.as_str();
     let bare = worktrees.iter().any(|wt| wt.bare);
-    meta.is_default_branch = !meta.is_cross_repository && head == placement.default_branch(bare)?;
-    let prefer_branch = !meta.is_cross_repository && !meta.is_default_branch;
+    meta.is_default_branch =
+        !meta.is_cross_repository && placement.is_default_branch(bare, head)?;
+    // Sending the review prompt on an unnamed chat's branch could rename that branch.
+    let prefer_branch =
+        !meta.is_cross_repository && !meta.is_default_branch && !crate::task::unnamed_chat(head);
 
     // A local ref also blocks creation of its parent or child, but not a sibling.
     let held = worktrees.iter().filter_map(|w| w.branch.as_deref());

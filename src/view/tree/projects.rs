@@ -143,6 +143,21 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
             .project_paths
             .iter()
             .any(|p| *p == fact.path || fact.workspaces.iter().any(|w| w.path == *p));
+
+        let bare = fact.workspaces.iter().any(|w| w.bare);
+        let default_branch = fact.default_branch.or_else(|| {
+            fact.workspaces
+                .iter()
+                .find(|w| w.hub_main)
+                .and_then(|w| w.branch.clone())
+        });
+        let hub_default = default_branch.as_deref().filter(|_| bare);
+        let main_branches = if hub_default.is_some() {
+            hub_default.as_slice()
+        } else {
+            &["main", "master"]
+        };
+
         let mut workspaces = Vec::new();
         let mut matched = BTreeSet::new();
         for ws in fact.workspaces.iter().filter(|w| !w.bare) {
@@ -169,9 +184,14 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                     .filter_map(|s| s["id"].as_str())
                     .map(str::to_owned),
             );
+
             // An opened project lists main and the worktrees the owner made, opened, pinned, or archived.
+            let main = ws
+                .branch
+                .as_deref()
+                .is_some_and(|b| main_branches.contains(&b));
             let kept = ws.path == fact.path
-                || (!ws.detached && matches!(ws.branch.as_deref(), Some("main" | "master")))
+                || (!ws.detached && main)
                 || owner.project_paths.contains(&ws.path)
                 || owner.pinned.contains(&ws.path)
                 || owner.archived.contains(&ws.path);
@@ -268,12 +288,13 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
             continue;
         }
 
-        let main_path = if fact
-            .common
-            .as_ref()
-            .is_some_and(|c| *c != format!("{}/.git", fact.path))
+        let main_path = if bare
+            || fact
+                .common
+                .as_ref()
+                .is_some_and(|c| *c != format!("{}/.git", fact.path))
         {
-            ["main", "master"].into_iter().find_map(|name| {
+            main_branches.iter().find_map(|&name| {
                 workspaces
                     .iter()
                     .find(|w| !w.detached && w.branch.as_deref() == Some(name))
@@ -285,18 +306,12 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
 
         order_workspaces(&mut workspaces, main_path.as_deref(), &fact.path);
 
-        let default_branch = fact.default_branch.or_else(|| {
-            fact.workspaces
-                .iter()
-                .find(|w| w.hub_main)
-                .and_then(|w| w.branch.clone())
-        });
-
         projects.push(Project {
             id: fact.id,
             name: basename(&fact.path),
             path: fact.path,
             main_path,
+            bare,
             default_branch,
             launch_directory: fact.launch_directory,
             workspaces,

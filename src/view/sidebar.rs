@@ -431,30 +431,27 @@ impl<'a> Projection<'a> {
     }
 
     fn group_key<'b>(project: &Project, w: &'b Workspace) -> GroupKey<'b> {
-        // An ordinary clone's main_path is its root, even on a feature branch.
-        let is_default = match project.default_branch.as_deref() {
-            Some(default) => w.branch.as_deref() == Some(default),
-            None => matches!(w.branch.as_deref(), Some("main" | "master")),
+        let Some(branch) = w.branch.as_deref() else {
+            return GroupKey::Path(&w.path);
         };
-
-        if !w.missing
-            && !w.removed
-            && let Some(branch) = w.branch.as_deref()
-            && w.pr_meta.as_ref().is_some_and(|m| m.is_default_branch)
-        {
-            return GroupKey::DefaultReview(branch);
+        if w.missing || w.removed || w.hub_main {
+            return GroupKey::Path(&w.path);
         }
 
-        if !is_default
-            && !w.hub_main
-            && !w.pr_meta.as_ref().is_some_and(|m| m.is_cross_repository)
-            && !w.missing
-            && !w.removed
-            && let Some(branch) = w.branch.as_deref()
-        {
-            GroupKey::Branch(branch)
+        if let Some(meta) = &w.pr_meta {
+            if meta.is_cross_repository {
+                return GroupKey::Fork(&meta.repo, meta.pr, branch);
+            }
+            if meta.is_default_branch {
+                return GroupKey::DefaultReview(branch);
+            }
+        }
+
+        // A clone without origin/HEAD may have a remote default other than main or master.
+        if project.default_branch.as_deref() == Some(branch) {
+            GroupKey::Path(&w.path)
         } else {
-            GroupKey::Path(w.path.as_str())
+            GroupKey::Branch(branch)
         }
     }
 
@@ -522,6 +519,7 @@ impl<'a> Projection<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum GroupKey<'a> {
     DefaultReview(&'a str),
+    Fork(&'a str, u64, &'a str),
     Branch(&'a str),
     Path(&'a str),
 }

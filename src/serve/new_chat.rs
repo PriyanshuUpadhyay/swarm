@@ -123,6 +123,16 @@ async fn checked_start(app: &App, body: NewChat) -> Result<(Start, Launch), ApiE
             }
         }
 
+        if place.is_none() {
+            let project = target.tree_project()?;
+            if project.bare && project.default_branch.is_none() {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Cannot identify the hub default branch. Refresh and retry.",
+                ));
+            }
+        }
+
         // With no place, a hub's main makes the chat's own worktree and any other folder starts
         // the chat in itself (ADR 0146); the composer's `new` makes one in any git project.
         Ok::<_, ApiError>(match place {

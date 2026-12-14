@@ -231,6 +231,7 @@ pub struct Project {
     pub path: String,
     pub name: String,
     pub main_path: Option<String>,
+    pub bare: bool,
     pub default_branch: Option<String>,
     pub launch_directory: String,
     pub workspaces: Vec<Workspace>,

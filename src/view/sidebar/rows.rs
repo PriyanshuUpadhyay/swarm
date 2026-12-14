@@ -38,6 +38,7 @@ impl Projection<'_> {
         let mut grouped_workspaces = Vec::new();
         let mut members = vec![w];
         let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
         for item in &p.workspaces {
             // A chat opened from search may still be below the list cut in this snapshot.
             if !archived

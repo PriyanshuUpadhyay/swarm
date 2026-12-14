@@ -208,6 +208,7 @@ fn a_close_of_a_dropped_workspace_ends_only_its_own_shells() {
             path: "/w/repo".into(),
             name: "repo".into(),
             main_path: None,
+            bare: false,
             default_branch: None,
             launch_directory: "/w/repo".into(),
             workspaces: vec![workspace("/w/repo")],

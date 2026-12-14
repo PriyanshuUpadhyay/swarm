@@ -124,7 +124,16 @@ fn lookup_matching(
             .map(|s| s.trim().to_owned())
     };
 
-    let current = || discovery::checkout(path, &git(&["branch", "--show-current"])?);
+    let current = || {
+        let checkout = discovery::checkout(path, &git(&["branch", "--show-current"])?)?;
+        if let Some(repo) = checkout.bound_repo()
+            && repository(&git(&["remote", "get-url", "--", "origin"])?)? != repo
+        {
+            return None;
+        }
+        Some(checkout)
+    };
+
     let checkout = current()?;
     if expected.is_some_and(|expected| *expected != checkout) {
         return None;
@@ -135,24 +144,24 @@ fn lookup_matching(
     };
 
     let requests = match &checkout {
-        Checkout::Branch(branch) => lookup_branch(branch, &head, include_merged, &git, &gh)?,
-        Checkout::Pr(meta) => lookup_pr(meta, &head, include_merged, &git, &gh)?,
+        Checkout::Branch(branch) | Checkout::ReviewBranch { branch, .. } => {
+            let (repo, targets) = branch_repositories(branch, checkout.bound_repo(), &git, &gh)?;
+            lookup_branch(branch, &repo, targets, &head, include_merged, &gh)?
+        }
+        Checkout::Pr(meta) => lookup_pr(meta, &head, include_merged, &gh)?,
     };
+
     if current()? != checkout || git(&["rev-parse", "HEAD"])? != head {
         return None;
     }
     Some(Lookup { checkout, requests })
 }
 
-fn lookup_branch(
+fn push_repository(
     branch: &str,
-    head: &str,
-    include_merged: bool,
+    remotes: &[String],
     git: &impl Fn(&[&str]) -> Option<String>,
-    gh: &impl Fn(&[&str]) -> Option<Value>,
-) -> Option<Vec<Value>> {
-    let remotes: Vec<_> = git(&["remote"])?.lines().map(str::to_owned).collect();
-
+) -> Option<String> {
     let configured = [
         format!("branch.{branch}.pushRemote"),
         "remote.pushDefault".into(),
@@ -180,10 +189,27 @@ fn lookup_branch(
     if head_repositories.len() != 1 {
         return None;
     }
-    let head_repository = head_repositories.first()?.clone();
+    head_repositories.into_iter().next()
+}
+
+fn branch_repositories(
+    branch: &str,
+    bound_repo: Option<&str>,
+    git: &impl Fn(&[&str]) -> Option<String>,
+    gh: &impl Fn(&[&str]) -> Option<Value>,
+) -> Option<(String, BTreeSet<String>)> {
+    let remotes: Vec<_> = git(&["remote"])?.lines().map(str::to_owned).collect();
+    let head_repository = match bound_repo {
+        Some(repo) => repo.to_owned(),
+        None => push_repository(branch, &remotes, git)?,
+    };
 
     let mut targets = BTreeSet::from([head_repository.clone()]);
     for remote in remotes {
+        // A named review already verified origin as its head, not its only possible base.
+        if bound_repo.is_some() && remote == "origin" {
+            continue;
+        }
         if let Some(repo) =
             git(&["remote", "get-url", "--", &remote]).and_then(|url| repository(&url))
         {
@@ -210,6 +236,17 @@ fn lookup_branch(
         ))?);
     }
 
+    Some((head_repository, targets))
+}
+
+fn lookup_branch(
+    branch: &str,
+    head_repository: &str,
+    targets: BTreeSet<String>,
+    head: &str,
+    include_merged: bool,
+    gh: &impl Fn(&[&str]) -> Option<Value>,
+) -> Option<Vec<Value>> {
     let matching = |state: &str| {
         let mut matches = Vec::new();
         let mut identities = BTreeSet::new();
@@ -292,11 +329,9 @@ fn lookup_pr(
     meta: &PrWorktreeMeta,
     head: &str,
     include_merged: bool,
-    git: &impl Fn(&[&str]) -> Option<String>,
     gh: &impl Fn(&[&str]) -> Option<Value>,
 ) -> Option<Vec<Value>> {
-    let origin = || repository(&git(&["remote", "get-url", "--", "origin"])?);
-    if origin()? != meta.repo || meta.detached_oid.as_deref() != Some(head) {
+    if meta.detached_oid.as_deref() != Some(head) {
         return None;
     }
     let number = meta.pr;
@@ -319,7 +354,7 @@ fn lookup_pr(
         return None;
     }
 
-    if pr_repository(&request["url"], number)? != meta.repo || origin()? != meta.repo {
+    if pr_repository(&request["url"], number)? != meta.repo {
         return None;
     }
 

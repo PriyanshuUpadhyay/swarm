@@ -1,6 +1,6 @@
 //! GitHub reads use the same repository and PR identity boundary as sidebar fields.
 use super::lifecycle::github_origin_until as repository;
-use super::{discovery, github, lifecycle::Error, tree::Checkout};
+use super::{discovery, github, lifecycle::Error};
 use serde_json::{Value, json};
 use std::{
     process::Command,
@@ -141,7 +141,7 @@ pub fn pr(root: &str) -> Result<Value> {
     let local_head = git(root, &["rev-parse", "HEAD"], deadline)?;
     let branch = git(root, &["branch", "--show-current"], deadline)?;
     if discovery::checkout(root, &branch).as_ref() != Some(&open.checkout)
-        || matches!(&open.checkout, Checkout::Pr(meta) if repository(root, deadline)? != meta.repo)
+        || matches!(open.checkout.bound_repo(), Some(repo) if repository(root, deadline)? != repo)
     {
         return Err(Error::Failed(
             "The branch changed during the read. Refresh it".into(),

@@ -388,6 +388,7 @@ class Store:
                 status = excluded.status,
                 created_unix_secs = excluded.created_unix_secs,
                 source_url = COALESCE(excluded.source_url, threads.source_url),
+                github_pr_number = COALESCE(excluded.github_pr_number, threads.github_pr_number),
                 github_head_oid = COALESCE(excluded.github_head_oid, threads.github_head_oid),
                 swarm_start_id = excluded.swarm_start_id,
                 swarm_session_id = excluded.swarm_session_id,

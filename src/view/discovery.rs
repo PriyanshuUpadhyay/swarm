@@ -163,11 +163,11 @@ pub(super) fn local_default_branch(
 
 /// An empty branch after a successful Git read means detached HEAD.
 pub(super) fn checkout(path: &str, branch: &str) -> Option<Checkout> {
+    let meta = super::pr_meta::read_pr_meta(Path::new(path));
     if !branch.is_empty() {
-        return Some(Checkout::Branch(branch.into()));
+        return Some(Checkout::branch(branch, meta.as_ref()));
     }
-    super::pr_meta::read_pr_meta(Path::new(path))
-        .filter(|meta| meta.detached_oid.is_some())
+    meta.filter(|meta| meta.detached_oid.is_some())
         .map(Checkout::Pr)
 }
 

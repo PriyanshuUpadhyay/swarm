@@ -76,6 +76,27 @@ class FlowPrTests(unittest.TestCase):
         )
         self.assertEqual(self.store.get_thread("github_pr:2506")["github_pr_number"], 2506)
 
+    def test_repeated_spawn_fills_in_the_thread_pr_number(self) -> None:
+        key = "github_pr:7"
+        self.store.save_thread(item_key=key, source="github_pr", swarm_session_id="prior")
+        self.assertIsNone(self.store.get_thread(key)["github_pr_number"])
+
+        flow_ctl.spawn_chat(
+            self.config, self.store, self.swarm, source="github_pr", item_key=key,
+            title="Review", role="chat", prompt_text="Review",
+        )
+        self.assertEqual(self.store.get_thread(key)["github_pr_number"], 7)
+
+    def test_direct_respawn_cannot_reuse_another_repository_thread(self) -> None:
+        args = dict(source="github_pr", item_key="github_pr:7", title="Review", role="chat", prompt_text="Review")
+        flow_ctl.spawn_chat(self.config, self.store, self.swarm, **args)
+        self.assertEqual(self.store.get_thread("github_pr:7")["source_url"], "https://github.com/acme/demo/pull/7")
+
+        self.config["github"]["repo"] = "other/project"
+        with self.assertRaises(ValueError):
+            flow_ctl.spawn_chat(self.config, self.store, self.swarm, **args)
+        self.assertEqual(len(self.swarm.started), 1)
+
     def test_queued_pr_cannot_move_to_another_repository(self) -> None:
         self.assertEqual(self.b.run_github_poll_once(), 0)
         original = "https://github.com/acme/demo/pull/7"

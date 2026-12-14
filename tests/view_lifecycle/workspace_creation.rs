@@ -42,6 +42,33 @@ isolated!(creates_worktree, |f| {
         main
     );
 });
+isolated!(pr_named_main_keeps_the_hub_default, |f| {
+    f.commit();
+    f.git(&["branch", "-m", "trunk"]);
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let hub = f.root.join("hub").to_string_lossy().into_owned();
+    let bare = format!("{hub}/.bare");
+    let trunk = format!("{hub}/wt/trunk");
+    f.git(&["clone", "--bare", &f.repo, &bare]);
+    f.git(&["-C", &bare, "config", "remote.origin.followRemoteHEAD", "never"]);
+    f.git(&["-C", &bare, "worktree", "add", &trunk, "trunk"]);
+
+    f.git(&["checkout", "-qb", "main"]);
+    f.commit();
+    f.git(&["update-ref", "refs/pull/7/head", "HEAD"]);
+    f.pr_response(7, "main", false, &f.git(&["rev-parse", "HEAD"]));
+    f.git(&["checkout", "trunk"]);
+    f.repo = hub.clone();
+    f.owner.project_paths = vec![hub];
+
+    let review = f.create("Review", json!({"mode":"pr","pr":7}));
+    let next = f.create("Next", json!({"base":null}));
+    assert_eq!(lifecycle::check_git(&next, &["rev-parse", "HEAD"]).unwrap(), base);
+    let project = f.project();
+    assert_eq!(project.main_path, Some(trunk));
+    let pr = project.workspaces.iter().find(|w| w.path == review).unwrap();
+    assert!(!pr.detached && lifecycle::can_delete(&project, pr));
+});
 isolated!(creates_orphan_and_refuses_unborn_starts, |f| {
     let refs = lifecycle::references(&format!("{}/.git", f.repo)).unwrap();
     assert!(refs.default_branch.is_none());

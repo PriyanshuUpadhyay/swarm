@@ -195,6 +195,11 @@ def spawn_chat(
         url = pr_url(repo, effective_pr)
         if source_url and source_url.lower() != url.lower():
             raise ValueError(f"--source-url does not match {url}")
+        thread = store.get_thread(item_key)
+        if thread and thread["source_url"] and thread["source_url"].lower() != url.lower():
+            raise ValueError(f"The existing thread belongs to a different PR than {url}")
+        source_url = url
+
         key = f"{SOURCE_GITHUB_PR}:{effective_pr}"
         if store.has_conflicting_lead_header(source, key, pr_header(effective_pr, url)):
             raise ValueError(f"The queued PR does not match {url}. Check github.repo and the trigger.")

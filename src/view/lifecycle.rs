@@ -246,22 +246,21 @@ fn has_ref(path: &str, reference: &str) -> Result<bool> {
         _ => output(out).map(|_| false),
     }
 }
-fn default_reference(path: &str) -> Result<Option<String>> {
-    let remote = git(
-        path,
-        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-    )?;
-    if remote.status.success() {
-        let remote = output(remote)?;
-        if let Some(name) = remote.strip_prefix("refs/remotes/origin/") {
-            let local = format!("refs/heads/{name}");
-            return Ok(Some(if has_ref(path, &local)? {
-                local
-            } else {
-                remote
-            }));
+fn default_reference(path: &str, bare: bool) -> Result<Option<String>> {
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    if let Some(name) = discovery::local_default_branch(path, bare, deadline)? {
+        let local = format!("refs/heads/{name}");
+        if has_ref(path, &local)? {
+            return Ok(Some(local));
         }
+        let remote = format!("refs/remotes/origin/{name}");
+        // A bare HEAD can name an unborn branch. Do not substitute an unrelated main.
+        if bare && !has_ref(path, &remote)? {
+            return Ok(None);
+        }
+        return Ok(Some(remote));
     }
+
     for branch in ["main", "master"] {
         let reference = format!("refs/heads/{branch}");
         if has_ref(path, &reference)? {
@@ -293,12 +292,21 @@ pub fn references(common: &str) -> Result<References> {
             "refs/remotes/origin",
         ],
     )?;
-    let default_branch: Option<String> = default_reference(common)?.map(|s| {
+
+    let listing = git(common, &["worktree", "list", "--porcelain", "-z"])?;
+    if !listing.status.success() {
+        output(listing)?;
+        unreachable!();
+    }
+    let worktrees = discovery::parse_worktrees(&listing.stdout);
+    let bare = worktrees.iter().any(|w| w.bare);
+    let default_branch: Option<String> = default_reference(common, bare)?.map(|s| {
         s.strip_prefix("refs/heads/")
             .or_else(|| s.strip_prefix("refs/remotes/"))
             .unwrap_or(&s)
             .into()
     });
+
     let mut local = Vec::new();
     let mut remote = Vec::new();
     for line in raw.lines() {
@@ -313,12 +321,7 @@ pub fn references(common: &str) -> Result<References> {
     for list in [&mut local, &mut remote] {
         list.sort_by_key(|b| Some(b) != default_branch.as_ref());
     }
-    let listing = git(common, &["worktree", "list", "--porcelain", "-z"])?;
-    if !listing.status.success() {
-        output(listing)?;
-        unreachable!();
-    }
-    let worktrees = discovery::parse_worktrees(&listing.stdout);
+
     let held: BTreeSet<_> = worktrees.iter().filter_map(|w| w.branch.clone()).collect();
     let checkouts = worktrees
         .into_iter()
