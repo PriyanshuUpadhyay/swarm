@@ -341,6 +341,13 @@ mod tests {
         );
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
         let pane = format!("pty:{session}:2");
+        // The question reader opens its own connection to check the current pane.
+        let db = root.join("swarm.db");
+        connection
+            .execute("VACUUM INTO ?1", [db.to_str().unwrap()])
+            .unwrap();
+        let connection = swarm::store::open(&db).unwrap();
+        swarm::store::set_pane(&connection, &session, CODER, &pane).unwrap();
         let send = |text| {
             crate::cli::type_text(&connection, &adapter, &root, &session, CODER, &pane, text)
         };
@@ -348,7 +355,15 @@ mod tests {
             "questions": [{"question": "Which file?"}]
         }))
         .unwrap();
-        let id = add_request(&root, &session, CODER, std::process::id(), questions).unwrap();
+        let request = add_request(
+            &connection,
+            &root,
+            &session,
+            CODER,
+            Some(pane.clone()),
+            questions,
+        )
+        .unwrap();
 
         // The host reports only native ACP dialogs. The MCP request is already live on disk.
         let sock = socket_of(&session).unwrap();
@@ -371,7 +386,7 @@ mod tests {
             }
         });
         let pending = send("pending");
-        answer_single_text(&root, &session, CODER, &id, "main.rs").unwrap();
+        answer_single_text(&connection, &root, &session, CODER, &request.id, "main.rs").unwrap();
         let ready = send("ready");
         swarm::store::set_state(
             &connection,
@@ -388,7 +403,8 @@ mod tests {
         std::fs::remove_file(sock).unwrap();
         let log = std::fs::read_to_string(root.join("screen.log")).unwrap();
         std::fs::remove_dir_all(root).unwrap();
-        assert!(pending.is_err());
+        let refusal = pending.unwrap_err().to_string();
+        assert!(refusal.contains("shows a question"), "{refusal}");
         ready.unwrap();
         assert!(blocked.is_err());
         assert_eq!(log, "ready\n");
