@@ -21,7 +21,7 @@ pub struct Prompt {
     /// screen.
     #[serde(skip)]
     pub cut: bool,
-    /// The active choices and footer are Codex's hook review, even with history above its title.
+    /// Codex hook choices and footer block sends even when the title is off screen.
     #[serde(skip)]
     pub codex_hook_review: bool,
     /// The Codex `questionItemId` of an async question read from the log. The answer goes as
@@ -146,6 +146,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
     let last_choice = (last.saturating_sub(3)..=last)
         .rev()
         .find(|&row| numbered_choice(lines[row]).is_some());
+
     let (first, choices, numbered, cursor) = if let Some(mut index) = last_choice {
         let mut number = numbered_choice(lines[index])?.0;
         let mut rows = vec![index];
@@ -158,6 +159,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             number -= 1;
         }
         rows.reverse();
+
         // A label takes every row up to the next choice, so a wrapped path or a description
         // is shown and hashed with it. A row left of the label column is not the label's, so
         // the list is not a prompt — except in AGY's `↑/↓ Navigate` prompts, whose Bubbletea
@@ -170,6 +172,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             .iter()
             .any(|&row| lines[row].trim_start().starts_with(CURSORS));
         let allow_unindented_wrap = nav_footer && has_cursor;
+
         let labels: Vec<String> = rows
             .iter()
             .zip(ends)
@@ -181,6 +184,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
                     if text.is_empty() || text.starts_with('─') {
                         continue;
                     }
+
                     if indent(line) < column {
                         if !allow_unindented_wrap || text.starts_with(CURSORS) {
                             return None;
@@ -194,9 +198,11 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
                         joined.push_str(text);
                     }
                 }
+
                 Some(joined)
             })
             .collect::<Option<_>>()?;
+
         let cursor = rows
             .iter()
             .position(|&row| lines[row].trim_start().starts_with(CURSORS))
@@ -207,6 +213,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         let label_column = |line: &str| {
             let text = line.trim_start();
             let indent = line.chars().count() - text.chars().count();
+
             match text.strip_prefix(CURSORS) {
                 Some(rest) => {
                     indent + 1 + (text.chars().count() - 1 - rest.trim_start().chars().count())
@@ -214,6 +221,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
                 None => indent,
             }
         };
+
         let column = label_column(lines[last]);
         let mut first = last;
         while first > 0
@@ -222,6 +230,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         {
             first -= 1;
         }
+
         let rows = first..=last;
         let cursors: Vec<usize> = rows
             .clone()
@@ -231,6 +240,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         let [cursor] = cursors[..] else {
             return None;
         };
+
         let labels: Vec<String> = rows
             .map(|row| {
                 lines[row]
@@ -269,8 +279,6 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
     }
     question.reverse();
 
-    // History can precede the active dialog in a capture. A title inside a heredoc must
-    // never truncate the question or change the boundary used for an answer.
     let codex_hook_review = numbered
         && choices
             == [
@@ -280,9 +288,10 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             ]
         && lines
             .get(footer)
-            .is_some_and(|line| line.trim() == "enter confirm · esc skip")
-        && question.contains(&HOOK_TITLE);
+            .is_some_and(|line| line.trim() == "enter confirm · esc skip");
 
+    // Only a leading title with a body bounds the card. A title inside a heredoc
+    // must not truncate the question or change the boundary used for an answer.
     if codex_hook_review && matches!(question.as_slice(), [HOOK_TITLE, _, ..]) {
         bounded = true;
     }

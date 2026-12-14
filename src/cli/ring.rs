@@ -96,6 +96,7 @@ impl Bus<'_> {
             deadline: Some(deadline),
             ..adapter.clone()
         };
+
         let acp = super::pty_host::acp_status(pane).is_some();
         let vars = [("pane", pane)];
         let read = || {
@@ -112,15 +113,21 @@ impl Bus<'_> {
         if !acp
             && proof == Proof::Wait
             && let Some(provider) = provider.filter(|p| swarm::screen::reads_composer(*p))
-            && wait_for_input_box(provider, &read).0 == InputBox::HookReview
         {
-            return Ok(Some(RingResult::Held));
+            let (input, _) = wait_for_input_box(provider, &read);
+            if input == InputBox::HookReview
+                || (provider == Provider::Codex && input == InputBox::TimedOut)
+            {
+                return Ok(Some(RingResult::Held));
+            }
         }
+
         let rung_at = unix_now()?;
         adapter.run("ring", &[("pane", pane), ("text", &text)])?;
         if proof == Proof::Later {
             return Ok(None);
         }
+
         let mut enters = 0;
         loop {
             std::thread::sleep(RING_POLL);
@@ -313,8 +320,18 @@ fn waits_on_question(
     if provider.is_none() {
         return false;
     }
+
     let rows = read();
     let screen = screen_of(adapter, &[("pane", pane)], &rows).unwrap_or_else(|| rows.clone());
+
+    // Even a review too incomplete for an answer card can take the ring's Enter.
+    let hook_review = |text: &str| swarm::screen::prompt(text).is_some_and(|p| p.codex_hook_review);
+    if provider == Some(Provider::Codex)
+        && (hook_review(&screen) || (rows != screen && hook_review(&rows)))
+    {
+        return true;
+    }
+
     // A dialog can appear after capture. Its visible rows can prove a wait even when
     // the older history cannot supply the missing top of the question.
     matches!(
@@ -332,6 +349,7 @@ fn waits_on_question(
 enum InputBox {
     Ready,
     Delayed,
+    TimedOut,
     HookReview,
 }
 
@@ -353,7 +371,7 @@ fn wait_for_input_box(provider: Provider, read: &impl Fn() -> String) -> (InputB
         state = InputBox::Delayed;
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    (InputBox::Delayed, rows)
+    (InputBox::TimedOut, rows)
 }
 
 /// The pane's screen for `ring_proof`: the `screen` verb's output, or the capture `rows` when the

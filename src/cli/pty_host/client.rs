@@ -27,7 +27,7 @@ fn request_within(
     let stream = UnixStream::connect(socket)
         .map_err(|error| format!("swarm pty: no host at {}: {error}", socket.display()))?;
     stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout.min(REQUEST_TIMEOUT)))?;
+    stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     exchange(stream, request)
 }
 

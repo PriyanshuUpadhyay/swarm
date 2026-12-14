@@ -155,17 +155,30 @@ fn type_in_box(
             .capture_within(&vars, PANE_READ_TIMEOUT)
             .unwrap_or_default()
     };
-    let (input, rows) = provider
-        .map(|provider| wait_for_input_box(provider, &read))
-        .unwrap_or((InputBox::Delayed, String::new()));
 
+    let startup = || {
+        let rows = read();
+        if provider == Some(Provider::Codex) && rows.trim().is_empty() {
+            adapter.screen(&vars, PANE_READ_TIMEOUT).unwrap_or_default()
+        } else {
+            rows
+        }
+    };
+
+    let (input, rows) = provider
+        .map(|provider| wait_for_input_box(provider, &startup))
+        .unwrap_or((InputBox::Delayed, String::new()));
     let started = match input {
         InputBox::HookReview => {
             return Err("swarm: not sent. Answer the Codex hook review, then resend.".into());
         }
+        InputBox::TimedOut if provider == Some(Provider::Codex) => {
+            return Err("swarm: not sent. Timed out waiting for Codex input. Resend.".into());
+        }
         InputBox::Ready => true,
-        InputBox::Delayed => false,
+        InputBox::Delayed | InputBox::TimedOut => false,
     };
+
     if provider == Some(Provider::Pi) {
         let checked = || {
             let rows = read();

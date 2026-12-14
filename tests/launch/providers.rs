@@ -106,12 +106,38 @@ fn codex_chair_recording_keys(home: &Path) -> [(&'static str, String); 3] {
         home,
         "fake",
         "self = printf chair\nspawn = printf pane\nlist = printf pane\nclose = true\n\
-         capture = cat \"$HOME/screen\"\n\
+         capture = if test -f \"$HOME/status\"; then code=$(cat \"$HOME/status\"); \
+         rm \"$HOME/status\"; exit \"$code\"; fi; cat \"$HOME/history\"\n\
+         screen = cat \"$HOME/screen\"\n\
          ring = printf '%s\\n' \"$SWARM_TEXT\" Enter >> \"$HOME/keys\"\n\
          key = printf '%s\\n' \"$SWARM_KEY\" >> \"$HOME/keys\"\n",
     );
     std::fs::write(home.join("keys"), "").unwrap();
     env
+}
+
+fn assert_hook_refusal(home: &Path, case: &str, refused: Output) {
+    let keys = std::fs::read_to_string(home.join("keys")).unwrap();
+    assert_eq!(keys, "", "{case}");
+    let error = stderr(&refused);
+    assert!(!refused.status.success(), "{case}");
+    assert!(error.to_lowercase().contains("hook"), "{case}: {error}");
+}
+
+fn check_hook_frames(home: &Path, rows: &str, send: &impl Fn() -> Output) {
+    let clipped = rows.split_once('\n').unwrap().1;
+    for frame in [clipped, &format!("$ codex\n{rows}"), rows] {
+        std::fs::write(home.join("screen"), frame).unwrap();
+        std::fs::write(home.join("history"), frame).unwrap();
+        assert_hook_refusal(home, frame, send());
+    }
+
+    // A failed or empty first capture hides the hooks. The next capture sees a composer.
+    std::fs::write(home.join("history"), format!("{rows}\n› Ask")).unwrap();
+    for (status, case) in [("1", "failed capture"), ("0", "empty capture")] {
+        std::fs::write(home.join("status"), status).unwrap();
+        assert_hook_refusal(home, case, send());
+    }
 }
 
 #[test]
@@ -121,17 +147,12 @@ fn a_first_message_cannot_answer_codex_hook_review() {
     let env = codex_chair_recording_keys(&home);
     let app = env.each_ref().map(|(key, value)| (*key, value.as_str()));
     let send = || swarm_input(&home, &app, &["type", "orchestrator"], Some("2"));
-    let keys = || std::fs::read_to_string(home.join("keys")).unwrap();
+    check_hook_frames(&home, rows, &send);
 
-    for prefix in ["", "$ codex\n"] {
-        std::fs::write(home.join("screen"), format!("{prefix}{rows}")).unwrap();
-        let refused = send();
-        assert_eq!(keys(), "");
-        assert!(!refused.status.success() && stderr(&refused).to_lowercase().contains("hook"));
-    }
     std::fs::write(home.join("screen"), format!("{rows}\n› Ask")).unwrap();
     assert!(send().status.success());
-    assert_eq!(keys(), "2\nEnter\n");
+    let keys = std::fs::read_to_string(home.join("keys")).unwrap();
+    assert_eq!(keys, "2\nEnter\n");
 }
 
 /// The owner's send starts a turn, so the agent lists as working at once, not when its own first

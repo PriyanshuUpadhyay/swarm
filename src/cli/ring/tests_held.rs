@@ -6,6 +6,32 @@ mod cases {
     use super::*;
     use crate::cli::test_support::*;
 
+    fn codex_later_ring(screen: &str, capture: &str) -> (Option<RingResult>, bool) {
+        let verbs = "screen = cat '{screen}.visible'\nring = echo ring > '{screen}.rings'";
+        let (root, mut conn, session) = ring_session("codex-later", Some("codex"), verbs, capture);
+        std::fs::write(root.join("screen.visible"), screen).unwrap();
+        let result = Bus::named(&mut conn, &root, "fake", &session)
+            .ring_pane(CODER, "%2", Proof::Later)
+            .unwrap();
+        let typed = root.join("screen.rings").exists();
+        std::fs::remove_dir_all(root).unwrap();
+        (result, typed)
+    }
+
+    #[test]
+    fn a_nonwaiting_ring_holds_for_a_live_codex_hook_review_before_listing() {
+        let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
+        let dialog = format!("$ codex\n{hooks}");
+        let held = (Some(RingResult::Held), false);
+        assert_eq!(codex_later_ring(&dialog, &dialog), held);
+        assert_eq!(codex_later_ring(&dialog, ""), held);
+        assert_eq!(codex_later_ring("", &dialog), held);
+
+        let idle = include_str!("../../../tests/fixtures/screens/codex-idle.txt");
+        let history = format!("{dialog}\n{idle}");
+        assert_eq!(codex_later_ring(idle, &history), (None, true));
+    }
+
     /// The owner's question took the ring's Enter as its answer (the chair's review question, 2026-11-24).
     #[test]
     fn a_ring_waits_for_an_open_question_and_goes_once_it_closes() {
