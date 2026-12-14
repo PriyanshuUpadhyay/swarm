@@ -246,9 +246,13 @@ pub(crate) fn launch(
 
     let kind = runner.provider;
     let mut extra = swarm::bus::extra_args(kind, &extra, force)?;
-    if let Some((_, id)) = &resume {
+    if let Some((original, id)) = &resume {
+        if kind != *original {
+            return Err(format!("swarm: cannot resume {original} history with {kind}; switch model with a file handoff instead").into());
+        }
         extra = resume_args(kind, id);
     }
+
     // Trust and pane environment must use the same native pick.
     // A provider with no account source launches on its CLI's own login, so `auto` means
     // nothing there; the chat profile passes it whichever runner starts.

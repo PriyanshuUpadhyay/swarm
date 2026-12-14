@@ -148,7 +148,7 @@ pub(crate) fn hook(
     // The providers give a hook about 3 s; a busy bus loses this report rather than the turn.
     connection.busy_timeout(std::time::Duration::from_secs(1))?;
 
-    let reporter = Reporter::from_env(&connection, &report.session, &report.agent);
+    let reporter = Reporter::from_env(&report.session, &report.agent);
     let stored = reporter.store(
         &connection,
         Some(report.provider),
@@ -191,6 +191,20 @@ pub(crate) fn hook(
     Ok(None)
 }
 
+/// The host sets SWARM_PTY_PANE even on feeds without SWARM_ADAPTER. A custom
+/// adapter can inherit an unrelated TMUX_PANE, so ask its self verb instead.
+pub(super) fn report_pane() -> Option<String> {
+    if let Ok(pane) = env::var("SWARM_PTY_PANE")
+        && !pane.is_empty()
+    {
+        return Some(pane);
+    }
+    if swarm::adapter::shipped(&adapter_name()).is_some() {
+        return env::var("TMUX_PANE").ok().filter(|pane| !pane.is_empty());
+    }
+    own_pane().ok()
+}
+
 /// The process that observed a report, not whichever pane holds the seat when SQLite is free.
 struct Reporter<'a> {
     session: &'a str,
@@ -199,23 +213,11 @@ struct Reporter<'a> {
 }
 
 impl<'a> Reporter<'a> {
-    fn from_env(connection: &rusqlite::Connection, session: &'a str, agent: &'a str) -> Self {
-        let pane = env::var("SWARM_PTY_PANE")
-            .or_else(|_| env::var("TMUX_PANE"))
-            .ok()
-            .or_else(|| {
-                // A custom adapter may have no terminal environment. Pin its pane once.
-                // Never infer a hosted or tmux origin from a replacement's row.
-                swarm::store::pane_of(connection, session, agent)
-                    .ok()
-                    .flatten()
-                    .filter(|id| !id.starts_with("pty:") && !id.starts_with('%'))
-            });
-
+    fn from_env(session: &'a str, agent: &'a str) -> Self {
         Self {
             session,
             agent,
-            pane,
+            pane: report_pane(),
         }
     }
 
@@ -339,16 +341,7 @@ fn post_change(
     Ok(())
 }
 
-pub(crate) fn store_host_state(
-    root: &std::path::Path,
-    session: &str,
-    agent: &str,
-    report: &AgentState,
-) {
-    store_host_state_at(root, session, agent, None, report);
-}
-
-/// The PTY host serves many panes; the MCP process runs in just one.
+/// Keep the same origin through a wait, even when the pane could not be identified.
 pub(crate) fn store_host_state_at(
     root: &std::path::Path,
     session: &str,
@@ -366,13 +359,10 @@ pub(crate) fn store_host_state_at(
 
     if let Ok(connection) = swarm::store::open(&db) {
         let _ = connection.busy_timeout(std::time::Duration::from_secs(1));
-        let reporter = match pane {
-            Some(pane) => Reporter {
-                session,
-                agent,
-                pane: Some(pane.into()),
-            },
-            None => Reporter::from_env(&connection, session, agent),
+        let reporter = Reporter {
+            session,
+            agent,
+            pane: pane.map(str::to_owned),
         };
         let _ = reporter.store(&connection, None, None, Some(report), Source::Host);
     }
@@ -389,7 +379,7 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
     let mut scanner = swarm::host::StatusScanner::default();
     let mut seen_work = false;
     let db = swarm::paths::sqlite_db()?;
-    let reporter = Reporter::from_env(&swarm::store::open(&db)?, &session, &agent);
+    let reporter = Reporter::from_env(&session, &agent);
 
     // The new feed may start while the old pane still owns the row and Pi session file.
     // Discover the log only on this pane's first report, then probe at most once per second.

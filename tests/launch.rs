@@ -52,7 +52,7 @@ fn seat_session(home: &Path, provider: &str, ring: &str) -> (String, rusqlite::C
         std::fs::write(
             home.join(".swarm/adapters/fake.conf"),
             format!(
-                "self = printf chair\nspawn = printf pane\nring = {ring}\n\
+                "self = if test \"$SWARM_AGENT_ID\" = seat; then printf pane; else printf chair; fi\nspawn = printf pane\nring = {ring}\n\
                  list = printf 'pane chair\\n'\nclose = true\ncapture = cat \"$HOME/screen\"\n\
                  screen = cat \"$HOME/screen\"\n"
             ),

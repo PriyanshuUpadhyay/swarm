@@ -29,8 +29,15 @@ pub const MCP_SERVER_NAME: &str = "swarm";
 pub const TOOL_NAME: &str = "ask_user_question";
 /// Claude Code qualified MCP tool name for `--allowedTools`.
 pub const CLAUDE_MCP_TOOL_NAME: &str = "mcp__swarm__ask_user_question";
-/// Environment variables forwarded from each CLI to the `swarm mcp` child process.
-pub const MCP_ENV_VARS: [&str; 3] = ["SWARM_HOME", "SWARM_SESSION_ID", "SWARM_AGENT_ID"];
+/// Codex forwards these from the running pane, not the process launching it.
+pub const MCP_ENV_VARS: [&str; 6] = [
+    "SWARM_HOME",
+    "SWARM_SESSION_ID",
+    "SWARM_AGENT_ID",
+    "SWARM_ADAPTER",
+    "SWARM_PTY_PANE",
+    "TMUX_PANE",
+];
 /// Environment variable set on ACP AGY children when Swarm's question MCP server is attached.
 pub const QUESTION_MCP_ENV: &str = "SWARM_QUESTION_MCP";
 /// Value set for `QUESTION_MCP_ENV` when Swarm's question MCP server is attached.

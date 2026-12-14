@@ -199,6 +199,7 @@ pub(crate) fn spawn_agent(
     let account = options.account.cloned();
     let session_id = session_id()?;
     let provider = options.provider;
+
     // Check before any pane or agent row. A failed list read leaves launch to the CLI.
     if let (provider @ (Provider::Claude | Provider::Codex), Some(model)) =
         (provider, swarm::bus::command_model(options.command))
@@ -207,6 +208,7 @@ pub(crate) fn spawn_agent(
             .as_ref()
             .map(|account| account.env.clone())
             .unwrap_or_default();
+
         let models = provider.models(|cli, args| {
             let mut command = std::process::Command::new(cli);
             command.args(args);
@@ -219,6 +221,7 @@ pub(crate) fn spawn_agent(
                 .map_err(|error| error.to_string())?;
             checked_stdout(cli, output).map_err(|error| error.to_string())
         });
+
         if let Ok(models) = models
             && !models.is_empty()
             && !models.iter().any(|listed| listed.id == model)
@@ -230,6 +233,7 @@ pub(crate) fn spawn_agent(
                 }))
         {
             let current_account = account.as_ref().map(|account| account.name.as_str());
+
             let other_accounts = load_accounts(provider, account_deadline)
                 .map(|list| {
                     list.accounts
@@ -239,6 +243,7 @@ pub(crate) fn spawn_agent(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+
             let models = models.into_iter().map(|model| model.id).collect::<Vec<_>>();
             return Err(swarm::bus::model_refusal(
                 provider,
@@ -308,20 +313,12 @@ pub(crate) fn spawn_agent(
     } else {
         None
     };
+
     if let Some(files) = &acp_files {
         vars.push(("acp_config", files.config_arg.as_str()));
     }
 
-    let line = || {
-        // A duplicate launch must not erase a live Pi pane's text or activity (ADR 0131).
-        // Replacements clear these files only after committing the new pane.
-        if provider == Provider::Pi && options.replacement.is_none() {
-            clear_live_files(root, &session_id, agent_id);
-        }
-        if use_acp || options.command.is_empty() {
-            return Ok(None);
-        }
-
+    let line = || -> CliResult<String> {
         // When run through the pane's `runs/<session>/bin/swarm` link, current_exe is that link,
         // and linking to it would make the link point at itself.
         let exe = std::fs::canonicalize(env::current_exe()?)?;
@@ -370,6 +367,7 @@ pub(crate) fn spawn_agent(
         } else {
             swarm::adapter::shell_line(command)
         };
+
         // tmux answers no OSC 7501 probe, so a CLI that sends reports gets a terminal that does
         // when the pane feeds `swarm status-feed`; Codex sends none (ADR 0123).
         // A chair on its own host needs no shim: the host answers the probe and feeds the store,
@@ -383,9 +381,11 @@ pub(crate) fn spawn_agent(
         } else {
             child
         };
+
         let line = script_line(root, &session_id, agent_id, &format!("{path}{child}"))?;
-        Ok(Some(format!("{line}; {hook}")))
+        Ok(format!("{line}; {hook}"))
     };
+    let command = (!use_acp && !options.command.is_empty()).then_some(line);
 
     let launch = swarm::store::LaunchMetadata {
         runner: options.runner,
@@ -394,8 +394,19 @@ pub(crate) fn spawn_agent(
     };
 
     let spawned = if let Some(failed) = options.replacement {
-        failed.replace(connection, &adapter, &vars, launch, line)
+        failed
+            .replace(connection, &adapter, &vars, launch, command)
+            .map(|pane| (pane, None))
     } else {
+        let line = || {
+            // A duplicate launch must not erase a live Pi pane's text or activity (ADR 0131).
+            // Replacements clear these files only after committing the new pane.
+            if provider == Provider::Pi {
+                clear_live_files(root, &session_id, agent_id);
+            }
+            command.map(|line| line()).transpose()
+        };
+
         register_spawned_pane(
             connection,
             &adapter,
@@ -424,9 +435,7 @@ pub(crate) fn spawn_agent(
     }
 
     if let Some(text) = ring {
-        // The leading space keeps the line out of the pane shell's history when the shell ignores
-        // such lines (zsh `hist_ignore_space`, bash `ignorespace`, fish by default).
-        adapter.run("ring", &[("pane", &pane), ("text", &format!(" {text}"))])?;
+        ring_launch(&adapter, &pane, &text)?;
     }
     println!("{pane}");
     if let Some(account) = account {
@@ -438,6 +447,13 @@ pub(crate) fn spawn_agent(
         eprintln!("model {model}");
     }
     Ok(pane)
+}
+
+fn ring_launch(adapter: &swarm::adapter::Adapter, pane: &str, text: &str) -> CliResult {
+    // The leading space keeps the line out of the pane shell's history when the shell ignores
+    // such lines (zsh `hist_ignore_space`, bash `ignorespace`, fish by default).
+    adapter.run("ring", &[("pane", pane), ("text", &format!(" {text}"))])?;
+    Ok(())
 }
 
 fn clear_live_files(root: &std::path::Path, session: &str, agent: &str) {

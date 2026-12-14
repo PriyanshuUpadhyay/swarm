@@ -1,6 +1,9 @@
 //! Failed profile workers restart on the next runner without losing their seat.
 
 use super::*;
+use sha2::{Digest, Sha256};
+
+const FAILURE_DETAIL: &str = "quota exhausted";
 
 fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection, i64) {
     let home = scratch(name);
@@ -23,6 +26,7 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection, i64
         include_str!("../fixtures/screens/pi-idle.txt"),
     )
     .unwrap();
+
     std::fs::write(
         home.join(".swarm/adapters/fake.conf"),
         "self = printf chair\n\
@@ -55,11 +59,12 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection, i64
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
+
     swarm::store::set_state(
         &connection,
         &session,
         "seat",
-        &swarm::agent_state::AgentState::Failed(Some("quota exhausted".into())),
+        &swarm::agent_state::AgentState::Failed(Some(FAILURE_DETAIL.into())),
         swarm::agent_state::Source::Host,
         now,
     )
@@ -70,6 +75,8 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection, i64
 fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
     let cwd = std::fs::canonicalize(home).unwrap();
     let timestamp = at.to_string();
+    let digest = format!("{:x}", Sha256::digest(FAILURE_DETAIL));
+
     let mut args = vec![
         "launch",
         "seat",
@@ -79,7 +86,7 @@ fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
         "--failed-at",
         &timestamp,
         "--failed-detail-sha256",
-        "ee503d1efdb86b9a9f62dee8b533ae792eefa6c3667438c37ad5d2352d2f4304",
+        &digest,
     ];
 
     args.extend([

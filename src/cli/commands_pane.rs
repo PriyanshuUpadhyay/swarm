@@ -207,10 +207,32 @@ fn require_empty_composer(
     let rows = adapter
         .capture_within(&[("pane", pane)], std::time::Duration::from_secs(2))
         .ok_or("swarm: cannot check the handoff composer")?;
-    if swarm::screen::prompt(&rows).is_some()
-        || swarm::screen::composer(provider, &rows).is_none_or(|text| !text.is_empty())
-    {
+    if swarm::screen::prompt(&rows).is_some() || !empty_input(provider, &rows) {
         return Err("swarm: handoff requires an empty input box".into());
     }
     Ok(())
+}
+
+// A fresh native CLI can draw a hint in the empty box and status below it.
+fn empty_input(provider: Provider, rows: &str) -> bool {
+    let Some(text) = swarm::screen::composer(provider, rows) else {
+        return false;
+    };
+    if text.is_empty() {
+        return true;
+    }
+
+    match provider {
+        Provider::Claude => text
+            .strip_prefix("Try \"")
+            .and_then(|s| s.strip_suffix('"'))
+            .is_some_and(|hint| !hint.is_empty() && !hint.contains('"')),
+        Provider::Codex => {
+            let input = text
+                .split_once("? for shortcuts")
+                .map_or(text.as_str(), |(input, _)| input);
+            matches!(input.trim(), "" | "Ask Codex to do anything")
+        }
+        Provider::Agy | Provider::Pi => false,
+    }
 }

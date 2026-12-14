@@ -125,7 +125,30 @@ pub fn refresh_agy(deadline: Instant) -> Result<Usage, String> {
     let path = cache::cache_path(Provider::Agy)?;
     let previous = read_agy(now_seconds());
     let meters = match fresh_agy(deadline) {
-        Ok(meters) => meters,
+        Ok(mut meters) => {
+            // A partial reply must not erase a still-current weekly limit from the cache.
+            for old in previous {
+                if old.state != "fresh"
+                    || old.used_pct.is_none()
+                    || old
+                        .reset_time_seconds
+                        .is_some_and(|reset| reset <= now_seconds())
+                {
+                    continue;
+                }
+
+                let matches = |m: &UsageMeter| m.label == old.label && m.window == old.window;
+                if !meters
+                    .iter()
+                    .any(|m| matches(m) && m.state == "fresh" && m.used_pct.is_some())
+                {
+                    meters.retain(|m| !matches(m));
+                    meters.push(old);
+                }
+            }
+            meters
+        }
+
         Err(_) => {
             let retained: Vec<_> = if previous.iter().any(|meter| meter.used_pct.is_some()) {
                 previous
@@ -155,6 +178,7 @@ pub fn refresh_agy(deadline: Instant) -> Result<Usage, String> {
             }
         }
     };
+
     let cache = Cache {
         accounts: vec![CachedAccount {
             home: AGY_CACHE_HOME.into(),

@@ -18,7 +18,10 @@ impl Bus<'_> {
             return Ok(false);
         }
 
-        let note = note()?;
+        let note = note().unwrap_or_else(|err| {
+            eprintln!("swarm: cannot save exit log for {child}: {err}");
+            format!("agent {child} exited without a summary; screen log unavailable")
+        });
         if !swarm::store::answered(connection, session_id, child)? {
             let orchestrator = swarm::store::orchestrator_of(connection, session_id)?;
             self.deliver(child, &orchestrator, &Kind::Summary, &note, Proof::Wait)?;

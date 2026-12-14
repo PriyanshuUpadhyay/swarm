@@ -12,7 +12,7 @@ pub(super) fn answer_session(home: &Path, key_then: &str) -> String {
     std::fs::write(
         home.join(".swarm/adapters/fake.conf"),
         format!(
-            "self = printf chair\nspawn = printf pane\nring = true\nlist = printf 'pane claude\\n'\n\
+            "self = if test \"$SWARM_AGENT_ID\" = seat; then printf pane; else printf chair; fi\nspawn = printf pane\nring = true\nlist = printf 'pane claude\\n'\n\
              close = true\ncapture = cat \"$HOME/screen\"\nscreen = cat \"$HOME/screen\"\n\
              key = printf '%s\\n' \"$SWARM_KEY\" >> \"$HOME/keys\"; {key_then}\n"
         ),

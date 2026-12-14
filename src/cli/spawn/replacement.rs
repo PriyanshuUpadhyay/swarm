@@ -1,6 +1,8 @@
 //! Reuse a failed profile worker's row, never its provider session.
 
 use super::*;
+use rusqlite::OptionalExtension;
+use std::fs;
 use std::path::Path;
 use swarm::adapter::Adapter;
 use swarm::config::{Profile, Runner};
@@ -104,6 +106,7 @@ impl<'a> FailedPane<'a> {
                 Some(AgentState::Failed(Some(detail))),
                 Some(Source::Host | Source::Hook),
             ) if *hash == failure_digest(detail) => false,
+
             (
                 None,
                 Some(AgentState::Done { .. } | AgentState::Failed(_) | AgentState::Working),
@@ -151,16 +154,16 @@ impl<'a> FailedPane<'a> {
     }
 
     fn verify_store(&self, db: &rusqlite::Connection, adapter: &Adapter) -> CliResult {
-        let sql = "SELECT EXISTS (SELECT 1 FROM agent a JOIN session s ON s.id = a.session_id
-             WHERE s.id = ?1 AND a.id = ?2 AND a.pane_id = ?3 AND a.role = ?4 AND a.profile = ?4
-               AND a.runner = ?5 AND a.state_at = ?6 AND s.adapter = ?7 AND s.archived_at IS NULL
-               AND a.state = ?8 AND a.state_source IS ?9 AND a.state_detail IS ?10
-               AND a.provider = ?11 AND a.log IS ?12 AND a.sent_at IS ?13
-               AND (a.sent_at IS NULL OR a.sent_at <= a.state_at)
-               AND NOT EXISTS (SELECT 1 FROM message WHERE session_id = ?1 AND recipient_id = ?2
-                               AND created_at > ?6)
-               AND NOT EXISTS (SELECT 1 FROM agent WHERE pane_id = ?3
-                               AND (session_id != ?1 OR id != ?2)))";
+        let sql = "SELECT s.archived_at IS NOT NULL,
+                   (a.sent_at IS NOT NULL AND a.sent_at > ?6) OR EXISTS (
+                       SELECT 1 FROM message WHERE session_id = ?1 AND recipient_id = ?2
+                                                AND created_at > ?6),
+                   a.pane_id IS ?3 AND a.role IS ?4 AND a.profile IS ?4
+                   AND a.runner IS ?5 AND a.state_at IS ?6 AND s.adapter IS ?7
+                   AND a.state IS ?8 AND a.state_source IS ?9 AND a.state_detail IS ?10
+                   AND a.provider IS ?11 AND a.log IS ?12 AND a.sent_at IS ?13
+               FROM agent a JOIN session s ON s.id = a.session_id
+               WHERE s.id = ?1 AND a.id = ?2";
         let row = &self.row;
 
         let expected = (
@@ -179,9 +182,50 @@ impl<'a> FailedPane<'a> {
             row.sent_at,
         );
 
-        let current: bool = db.query_row(sql, expected, |row| row.get(0))?;
+        let (archived, newer, current): (bool, bool, bool) = db
+            .query_row(sql, expected, |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?
+            .ok_or("swarm: worker no longer exists")?;
+
+        if archived {
+            return Err("swarm: cannot replace a worker in an archived session".into());
+        }
+        if newer {
+            return Err("swarm: worker received a newer message before replacement".into());
+        }
         if !current {
-            return Err("swarm: worker or its messages changed before replacement".into());
+            return Err("swarm: worker generation changed before replacement".into());
+        }
+        self.verify_ownership(db, adapter, &self.route.pane)
+    }
+
+    // Pane ids are local to an adapter. Only the failed generation may already own a pane.
+    fn verify_ownership(
+        &self,
+        db: &rusqlite::Connection,
+        adapter: &Adapter,
+        pane: &str,
+    ) -> CliResult {
+        let occupied: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent a JOIN session s ON s.id = a.session_id
+               WHERE s.adapter = ?1 AND a.pane_id = ?2
+                 AND NOT (s.id = ?3 AND a.id = ?4 AND a.pane_id = ?5))",
+            (
+                &adapter.name,
+                pane,
+                self.session,
+                &self.row.id,
+                &self.route.pane,
+            ),
+            |row| row.get(0),
+        )?;
+
+        if occupied {
+            return Err(
+                "swarm: worker pane already belongs to another launch on this adapter".into(),
+            );
         }
         Ok(())
     }
@@ -223,12 +267,14 @@ impl<'a> FailedPane<'a> {
         {
             return Err("swarm: the pane now reports a different failure".into());
         }
+
         // Claude's warning has no end row, so writing() can report Working.
         // The live warning parser rejects a spinner, interrupt hint or later turn.
         let terminal_warning = self.live_limit
             && self.provider == Provider::Claude
             && screen == AgentState::Working
             && limit.is_some();
+
         if prompt.is_some()
             || queue.is_some_and(|queue| !queue.is_empty())
             || !(terminal_warning || matches!(screen, AgentState::Failed(_) | AgentState::Idle))
@@ -249,6 +295,7 @@ impl<'a> FailedPane<'a> {
         let tx =
             rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
         self.verify_store(&tx, adapter)?;
+        self.verify_ownership(&tx, adapter, pane)?;
 
         tx.execute(
             "UPDATE agent SET pane_id = ?3, provider = ?4, log = NULL, sent_at = NULL, turn_at = NULL,
@@ -263,24 +310,62 @@ impl<'a> FailedPane<'a> {
         Ok(())
     }
 
+    fn start_and_install(
+        &self,
+        db: &rusqlite::Connection,
+        adapter: &Adapter,
+        pane: &str,
+        launch: swarm::store::LaunchMetadata<'_>,
+        command: Option<impl FnOnce() -> CliResult<String>>,
+    ) -> CliResult {
+        let Some(command) = command else {
+            // ACP completes its handshake in spawn, without a shell command.
+            return self.install(db, adapter, pane, launch);
+        };
+
+        // The shell can source the script after ring returns. Keep its stable path and
+        // restore the old script (including its private mode) if startup or the swap fails.
+        let dir = self.root.join("runs").join(self.session);
+        let script = dir.join(format!("{}.sh", self.row.id));
+        let backup = dir.join(format!(".{}.sh", self.launch_id));
+        let saved = match fs::rename(&script, &backup) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+
+        let installed = (|| {
+            // Only the launch command goes here. Serve sends the handoff after readiness.
+            ring_launch(adapter, pane, &command()?)?;
+            self.verify_pane(adapter, Some(pane))?;
+            self.install(db, adapter, pane, launch)
+        })();
+
+        if installed.is_err() {
+            if saved {
+                fs::rename(&backup, &script)?;
+            } else if script.try_exists()? {
+                fs::remove_file(&script)?;
+            }
+        } else if saved && let Err(error) = fs::remove_file(&backup) {
+            eprintln!("swarm: could not remove the previous worker script: {error}");
+        }
+        installed
+    }
+
     pub(super) fn replace(
         &self,
         db: &rusqlite::Connection,
         adapter: &Adapter,
         vars: &[(&str, &str)],
         launch: swarm::store::LaunchMetadata<'_>,
-        line: impl FnOnce() -> CliResult<Option<String>>,
-    ) -> CliResult<(String, Option<String>)> {
+        command: Option<impl FnOnce() -> CliResult<String>>,
+    ) -> CliResult<String> {
         // Spawn an empty shell or complete the ACP handshake without retiring the old worker.
         self.verify_store(db, adapter)?;
         let pane = adapter.run("spawn", vars)?;
 
-        let occupied: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent WHERE pane_id = ?1)",
-            [&pane],
-            |row| row.get(0),
-        )?;
-        if pane.is_empty() || pane == self.route.pane || occupied {
+        if pane.is_empty() || pane == self.route.pane {
             return Err("swarm: adapter did not create a new worker pane".into());
         }
 
@@ -288,9 +373,8 @@ impl<'a> FailedPane<'a> {
         let prepared = (|| -> CliResult<_> {
             self.verify_pane(adapter, Some(&pane))?;
             self.verify_store(db, adapter)?;
-            let text = line()?;
-            self.install(db, adapter, &pane, launch)?;
-            Ok(text)
+            self.verify_ownership(db, adapter, &pane)?;
+            self.start_and_install(db, adapter, &pane, launch, command)
         })();
 
         // The committed row determines which pane may still report or receive work.
@@ -299,10 +383,14 @@ impl<'a> FailedPane<'a> {
         } else {
             &pane
         };
-        if let Err(error) = adapter.run("close", &[("pane", retired)]) {
+
+        if let Err(error) = self
+            .verify_ownership(db, adapter, retired)
+            .and_then(|()| adapter.run("close", &[("pane", retired)]))
+        {
             eprintln!("swarm: could not close unused pane {retired}: {error}");
         }
-        let text = prepared?;
+        prepared?;
 
         let (session, agent) = (self.session, &self.row.id);
         clear_live_files(self.root, session, agent);
@@ -310,6 +398,6 @@ impl<'a> FailedPane<'a> {
             let path = self.root.join(format!("runs/{session}/{agent}.pi-id"));
             swarm::paths::write_atomic(&path, &self.launch_id)?;
         }
-        Ok((pane, text))
+        Ok(pane)
     }
 }

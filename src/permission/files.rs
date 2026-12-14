@@ -178,7 +178,10 @@ pub fn close_permission_requests(
             }
             _ => false,
         };
-        if request.expires_at_ms <= now_ms || (request.agent == agent && finished) {
+
+        // A delayed StopFailure from a retired Claude session cannot close its successor's dialog.
+        let same_session = request.payload["session_id"] == payload["session_id"];
+        if request.expires_at_ms <= now_ms || (request.agent == agent && same_session && finished) {
             remove_permission_request(root, session, &request.id)?;
         }
     }

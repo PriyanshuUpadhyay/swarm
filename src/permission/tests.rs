@@ -74,6 +74,32 @@ fn a_request_must_match_the_current_tool_and_permission_screen() {
 }
 
 #[test]
+fn late_stop_failure_keeps_the_replacement_claude_session_waiting() {
+    let session = uuid::Uuid::now_v7().to_string();
+    let root = std::env::temp_dir().join(format!("swarm-permission-{session}"));
+    let mut failure = json!({
+        "hook_event_name": "StopFailure",
+        "session_id": "aaaaaaaa-d790-71d0-a700-e881b817e512",
+        "error": "rate_limit"
+    });
+
+    // The old hook committed its state, but the replacement published before cleanup.
+    let mut request = payload();
+    request["session_id"] = json!("aaaaaaaa-d791-7ba1-9990-cb8b3ef3fc7a");
+    let id = add_permission_request(&root, &session, "worker", &request, 1000).unwrap();
+    close_permission_requests(&root, &session, "worker", &failure, 101).unwrap();
+    let after_old = poll_permission_request(&root, &session, &id, 102).unwrap();
+
+    failure["session_id"] = request["session_id"].clone();
+    close_permission_requests(&root, &session, "worker", &failure, 103).unwrap();
+    let after_current = poll_permission_request(&root, &session, &id, 104).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert!(matches!(after_old, PermissionPoll::Waiting));
+    assert!(matches!(after_current, PermissionPoll::Closed));
+}
+
+#[test]
 fn two_waiting_hooks_for_one_dialog_leave_the_answer_to_the_dialog_keys() {
     let root = std::env::temp_dir().join(format!("swarm-permission-two-{}", uuid::Uuid::now_v7()));
     let session = uuid::Uuid::now_v7().to_string();

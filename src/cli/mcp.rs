@@ -29,16 +29,18 @@ struct RemoveOnDrop {
     root: PathBuf,
     session: String,
     agent: String,
+    pane: Option<String>,
     id: String,
 }
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         let _ = remove_request(&self.root, &self.session, &self.id);
-        super::hooks::store_host_state(
+        super::hooks::store_host_state_at(
             &self.root,
             &self.session,
             &self.agent,
+            self.pane.as_deref(),
             &AgentState::Working,
         );
     }
@@ -73,18 +75,21 @@ fn ask_owner_blocking(
     cancelled: &AtomicBool,
     watch_ppid: Option<u32>,
 ) -> Result<AskOutcome, Box<dyn std::error::Error>> {
+    let pane = super::hooks::report_pane();
     let id = add_request(root, session, agent, std::process::id(), questions)?;
-    let _cleanup = RemoveOnDrop {
+    let cleanup = RemoveOnDrop {
         root: root.to_path_buf(),
         session: session.to_owned(),
         agent: agent.to_owned(),
+        pane,
         id: id.clone(),
     };
 
-    super::hooks::store_host_state(
+    super::hooks::store_host_state_at(
         root,
         session,
         agent,
+        cleanup.pane.as_deref(),
         &AgentState::waiting(Some(WaitKind::Question)),
     );
 

@@ -468,12 +468,19 @@ fn acp_mcp_servers(config: &AcpSpawnConfig, pane: &str) -> Vec<Value> {
         return Vec::new();
     }
 
-    let mut env_vars = vec![json!({ "name": "SWARM_PTY_PANE", "value": pane })];
+    // The host owns this pane. Never copy competing identities from the child environment.
+    let home = std::path::Path::new(&config.root)
+        .parent()
+        .and_then(std::path::Path::to_str);
+
+    let mut env_vars = Vec::new();
     for name in swarm::question::MCP_ENV_VARS {
         let value = match name {
+            "SWARM_HOME" => home,
             "SWARM_SESSION_ID" => Some(config.session.as_str()),
             "SWARM_AGENT_ID" => Some(config.agent.as_str()),
-            _ => config.env.get(name).map(String::as_str),
+            "SWARM_PTY_PANE" => Some(pane),
+            _ => None,
         };
         if let Some(value) = value {
             env_vars.push(json!({ "name": name, "value": value }));
