@@ -158,6 +158,7 @@ struct Host {
     /// can own the file at this path, and this host must not remove that one.
     bound: (u64, u64),
     children: Children,
+    session: String,
 }
 
 /// The host socket of `session`, in its checked private folder.
@@ -242,6 +243,7 @@ impl Host {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |since| since.as_millis() as u64);
         let next = Arc::new(AtomicU64::new(start));
+        let served_session = session.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else {
@@ -249,7 +251,8 @@ impl Host {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     continue;
                 };
-                let (children, next, session) = (served.clone(), next.clone(), session.clone());
+                let (children, next, session) =
+                    (served.clone(), next.clone(), served_session.clone());
                 std::thread::spawn(move || dispatch::serve(stream, &children, &next, &session));
             }
         });
@@ -257,12 +260,41 @@ impl Host {
             socket,
             bound: (meta.dev(), meta.ino()),
             children,
+            session,
         })
     }
 }
 
 /// How long a headless host waits for its first pane, which the launch that started it spawns.
 const FIRST_PANE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How often a headless host checks whether its chat still needs it.
+const STALE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
+/// An archived chat keeps its host this long, so Flow can reuse a recently archived chair. After
+/// that Flow launches a new chair, which is slower but works.
+const ARCHIVED_HOST_KEEP_S: i64 = 60 * 60;
+
+/// Whether a chat no longer needs its host: its folder is gone, as `swarm task drop` removes a
+/// worktree, or it was archived more than [`ARCHIVED_HOST_KEEP_S`] ago. Agents left idle in such
+/// a chat otherwise hold their memory until the next reboot.
+fn chat_is_stale(cwd_exists: bool, archived_at: Option<i64>, now: i64) -> bool {
+    !cwd_exists || archived_at.is_some_and(|at| now - at > ARCHIVED_HOST_KEEP_S)
+}
+
+/// Reads `session` from the store. An unknown session or a failed read keeps the host, since
+/// ending it would hang up live agents.
+fn session_is_stale(session: &str) -> bool {
+    let read = || -> Result<Option<(String, Option<i64>)>, Box<dyn std::error::Error>> {
+        let connection = swarm::store::open(&swarm::paths::root_dir()?.join("swarm.db"))?;
+        swarm::store::session_cwd_and_archived_at(&connection, session)
+    };
+    let Ok(Some((cwd, archived_at))) = read() else {
+        return false;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64);
+    chat_is_stale(std::path::Path::new(&cwd).is_dir(), archived_at, now)
+}
 
 /// `swarm pty host`: a host with no chair terminal of its own, which `launch orchestrator` starts
 /// for a chat (ADR 0131). It prints its socket once it listens. The chair is its first pane, and
@@ -283,15 +315,24 @@ pub(crate) fn headless() -> i32 {
         unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&null), 1) };
     }
     let started = std::time::Instant::now();
+    let mut checked = started;
     // The chair is the lowest pane once one runs; a spawn that failed used up its number.
     let mut chair = None;
     loop {
         std::thread::sleep(LOCK_POLL * 10);
-        let children = lock(&host.children);
-        chair = chair.or_else(|| children.keys().min().copied());
-        let gone = chair.is_none_or(|n| !children.contains_key(&n));
-        if gone && (chair.is_some() || started.elapsed() > FIRST_PANE_WAIT) {
-            return 0;
+        {
+            let children = lock(&host.children);
+            chair = chair.or_else(|| children.keys().min().copied());
+            let gone = chair.is_none_or(|n| !children.contains_key(&n));
+            if gone && (chair.is_some() || started.elapsed() > FIRST_PANE_WAIT) {
+                return 0;
+            }
+        }
+        if checked.elapsed() >= STALE_CHECK {
+            checked = std::time::Instant::now();
+            if session_is_stale(&host.session) {
+                return 0;
+            }
         }
     }
 }
@@ -413,5 +454,24 @@ fn hang_up(hosted: &Hosted) {
             libc::kill(-foreground, libc::SIGHUP);
         }
         libc::kill(-hosted.group, libc::SIGHUP);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_is_stale_when_its_folder_is_gone_or_it_was_archived_over_an_hour_ago() {
+        let now = 10_000;
+        assert!(!chat_is_stale(true, None, now));
+        assert!(chat_is_stale(false, None, now));
+        // A recently archived chair stays for Flow to reuse.
+        assert!(!chat_is_stale(true, Some(now - ARCHIVED_HOST_KEEP_S), now));
+        assert!(chat_is_stale(
+            true,
+            Some(now - ARCHIVED_HOST_KEEP_S - 1),
+            now
+        ));
     }
 }

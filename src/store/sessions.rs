@@ -366,10 +366,46 @@ pub fn session_cwd(
         .optional()?)
 }
 
+/// The folder a session was opened in and when it was archived (Unix seconds), or None for an
+/// unknown session.
+pub fn session_cwd_and_archived_at(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Option<(String, Option<i64>)>, Box<dyn std::error::Error>> {
+    use rusqlite::OptionalExtension;
+    Ok(connection
+        .query_row(
+            "SELECT cwd, archived_at FROM session WHERE id = ?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::*;
     use super::*;
+
+    #[test]
+    fn reads_a_sessions_cwd_and_archive_time() {
+        let mut connection = open(Path::new(":memory:")).unwrap();
+        let session =
+            create_session(&connection, TalkMode::Lane, Path::new("/w"), None, None).unwrap();
+        assert_eq!(
+            session_cwd_and_archived_at(&connection, &session).unwrap(),
+            Some(("/w".into(), None))
+        );
+        set_sessions_archived(&mut connection, &[session.clone()], true).unwrap();
+        let (_, archived_at) = session_cwd_and_archived_at(&connection, &session)
+            .unwrap()
+            .unwrap();
+        assert!(archived_at.is_some());
+        assert_eq!(
+            session_cwd_and_archived_at(&connection, "no-such").unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn creates_sessions_with_unique_uuid_v7_ids() {
