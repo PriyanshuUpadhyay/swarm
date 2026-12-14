@@ -91,7 +91,10 @@ pub(crate) fn select_account(
     if requested != "auto"
         && let Ok(list) = &accounts
         && let Some(account) = list.accounts.iter().find(|account| {
-            account.name == requested && account.auth_state == swarm::profiles::AuthState::SignedOut
+            account.name == requested
+                && account.auth_state == swarm::profiles::AuthState::SignedOut
+                // A free account falls through to `resolve_account`, which refuses it.
+                && !account.is_free_plan()
         })
     {
         eprintln!(
@@ -407,5 +410,23 @@ mod tests {
         ] {
             assert_eq!(auto(skip).as_deref(), picked, "{skip:?}");
         }
+    }
+
+    #[test]
+    fn naming_a_free_plan_account_is_refused_before_a_pane_opens() {
+        let mut list = swarm::profiles::empty_accounts(Provider::Codex);
+        list.accounts = vec![account("merlin-in", Some(100), AuthState::SignedIn)];
+        list.accounts[0].plan = Some("free".into());
+        let named = |list: &AccountList| {
+            select_account(Provider::Codex, "merlin-in", None, 10, Ok(list))
+                .map(|account| account.map(|account| account.name))
+        };
+        let refusal =
+            "swarm: account merlin-in is on the free Codex plan; Swarm does not use free accounts";
+        assert_eq!(named(&list), Err(refusal.into()));
+        list.accounts[0].auth_state = AuthState::SignedOut;
+        assert_eq!(named(&list), Err(refusal.into()));
+        list.accounts[0].plan = None;
+        assert_eq!(named(&list), Ok(Some("merlin-in".into())));
     }
 }

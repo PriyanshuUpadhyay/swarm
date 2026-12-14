@@ -108,7 +108,7 @@ pub fn empty_accounts(provider: Provider) -> AccountList {
 
 /// The fresh account with the most left when it has at least `min_usage_left_pct`, else the stale
 /// one, else the first renewable account by name, else the fresh account with the most left, else
-/// the current home. A signed-out account is never picked. A stale reading comes from a failed
+/// the current home. A signed-out or free-plan account is never picked. A stale reading comes from a failed
 /// refresh, so a stale account with room left beats a fresh one that is spent.
 pub fn pick_auto(
     accounts: &[Account],
@@ -117,17 +117,16 @@ pub fn pick_auto(
     min_usage_left_pct: u8,
 ) -> Result<Option<String>, String> {
     let fable = is_fable_model(model);
-    let signed_in: Vec<_> = accounts
-        .iter()
-        .filter(|account| account.auth_state == AuthState::SignedIn)
-        .collect();
+    let usable =
+        |account: &&Account| account.auth_state == AuthState::SignedIn && !account.is_free_plan();
+    let signed_in: Vec<_> = accounts.iter().filter(usable).collect();
     if fable && !signed_in.is_empty() && signed_in.iter().all(|account| account.fable_spent) {
         return Err("every signed-in Claude account has used its Fable limit".into());
     }
     let signed_in = || {
         accounts
             .iter()
-            .filter(|account| account.auth_state == AuthState::SignedIn)
+            .filter(usable)
             .filter(|account| !fable || !account.fable_spent)
     };
     let most_left = |state: &str| {
@@ -240,6 +239,11 @@ pub fn resolve_account<'a>(
         .iter()
         .find(|account| account.name == name)
         .ok_or_else(|| format!("unknown {} account {name}", accounts.provider))?;
+    if account.is_free_plan() {
+        return Err(format!(
+            "account {name} is on the free Codex plan; Swarm does not use free accounts"
+        ));
+    }
     match account.auth_state {
         AuthState::SignedIn => Ok(account),
         AuthState::SignedOut => Err(format!(

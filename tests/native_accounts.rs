@@ -175,6 +175,7 @@ fn cached_windows_choose_least_left_and_match_the_shared_account_fixture() {
         fable_spent: false,
         renewable: false,
         login: None,
+        plan: None,
     });
     let mut meters: Vec<swarm::profiles::UsageMeter> = serde_json::from_value(serde_json::json!([
         {"provider":"codex","account":"work","label":"work","used_pct":10,"state":"fresh","as_of_seconds":700},

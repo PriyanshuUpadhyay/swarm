@@ -147,7 +147,7 @@ fn auto_takes_a_renewable_account_only_below_the_threshold_and_never_a_signed_ou
 
 #[test]
 fn the_spec_lists_each_reason_code_with_its_text_and_no_other() {
-    let spec = include_str!("../docs/usage-format.md");
+    let spec = include_str!("../../docs/usage-format.md");
     let section = spec.split("## Reason codes").nth(1).unwrap();
     let section = section.split("\n## ").next().unwrap();
     let rows: Vec<_> = section
@@ -291,4 +291,37 @@ fn fable_windows_affect_only_claude_fable_models_and_stay_out_of_json() {
     assert!(json.get("meters").is_none());
     assert!(json.get("current_home").is_none());
     assert!(json["accounts"][0].get("fable_spent").is_none());
+}
+
+#[test]
+fn auto_never_picks_a_free_plan_account() {
+    let free = |mut account: Account| {
+        account.plan = Some("free".into());
+        account
+    };
+    let mut rows = vec![
+        free(account(
+            "merlin-in",
+            AuthState::SignedIn,
+            "fresh",
+            Some(100),
+        )),
+        account("work", AuthState::SignedIn, "fresh", Some(40)),
+    ];
+    assert_eq!(
+        pick_auto(&rows, None, None, 5).unwrap().as_deref(),
+        Some("work")
+    );
+    rows[0].usage_state = "stale".into();
+    rows[1].remaining_pct = Some(0);
+    assert_eq!(
+        pick_auto(&rows, None, None, 5).unwrap().as_deref(),
+        Some("work")
+    );
+    rows[0].renewable = true;
+    rows[1].plan = Some("free".into());
+    assert_eq!(
+        pick_auto(&rows, Some("/profiles/merlin-in"), None, 5),
+        Ok(None)
+    );
 }
