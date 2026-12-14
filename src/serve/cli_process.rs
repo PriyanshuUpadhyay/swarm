@@ -10,12 +10,18 @@ pub(super) async fn run_cli(
     call: CliCall,
     text: Option<String>,
 ) -> Result<String, ApiError> {
-    let timeout = if call.args.first().is_some_and(|arg| arg == "launch") {
-        LAUNCH_TIMEOUT
-    } else {
-        ACTION_TIMEOUT
-    };
+    let timeout = call.timeout();
     run_cli_with_timeout(app, call, text, timeout).await
+}
+
+impl CliCall {
+    pub(super) fn timeout(&self) -> Duration {
+        if self.args.first().is_some_and(|arg| arg == "launch") {
+            LAUNCH_TIMEOUT
+        } else {
+            ACTION_TIMEOUT
+        }
+    }
 }
 
 pub(super) async fn run_cli_with_timeout(

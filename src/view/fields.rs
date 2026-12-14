@@ -322,13 +322,14 @@ pub fn chat_context(
     context.add_workspace(cache);
     context
 }
-pub fn workspace_context(
-    workspaces: &[Workspace],
+pub fn workspace_context<'a>(
+    workspaces: impl IntoIterator<Item = &'a Workspace>,
     title: &str,
     state: &ViewState,
     now: i64,
     cache: &BTreeMap<String, WorkspaceFields>,
 ) -> Context {
+    let workspaces: Vec<_> = workspaces.into_iter().collect();
     let chats: Vec<_> = workspaces.iter().flat_map(|w| &w.chats).collect();
     let contexts: Vec<_> = chats
         .iter()
@@ -356,10 +357,9 @@ pub fn workspace_context(
             .collect::<Vec<_>>()
             .join(" · "),
     );
-    context.text.insert(
-        "children".into(),
-        count_text(workspaces.iter().flat_map(|w| &w.chats).count(), "chat"),
-    );
+    context
+        .text
+        .insert("children".into(), count_text(chats.len(), "chat"));
     if let Some(latest) = chats.iter().map(|c| c.last_activity).max() {
         context.text.insert("age".into(), age(latest, now));
     }

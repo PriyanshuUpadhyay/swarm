@@ -146,6 +146,7 @@ pub(super) async fn execute_lifecycle(
 pub(super) const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The checkout selected under the project lock, before a setup script can change it.
+#[derive(Clone)]
 pub(super) struct PrCheckout {
     pub(super) common: String,
     pub(super) meta: swarm::view::pr_meta::PrWorktreeMeta,
@@ -202,6 +203,7 @@ pub(super) async fn apply_lifecycle_action(
         LifecycleAction::New(request) | LifecycleAction::FlowPr(request, _) => {
             let project = lifecycle::project(&tree, &request.project).map_err(lifecycle_error)?;
             let pr = matches!(request.mode, lifecycle::Mode::Pr);
+
             if pr && held.is_some() {
                 let common = lifecycle::common(project).ok_or_else(|| {
                     error(StatusCode::BAD_REQUEST, "PR reviews need a Git project")
@@ -216,6 +218,7 @@ pub(super) async fn apply_lifecycle_action(
         }
         _ => None,
     };
+
     let held = match (&creation, held) {
         (Some((starts, _)), None) => Some(starts.creating.lock().await),
         (_, held) => held,
@@ -226,9 +229,11 @@ pub(super) async fn apply_lifecycle_action(
     } else {
         None
     };
+
     let cloned = app.clone();
     let (result, checkout) = blocking(move || {
         let result = apply_lifecycle(&cloned, action, &tree, &saved, targets.len())?;
+
         let checkout = if let Some((common, number, repo)) = review {
             let meta = result["workspace"]
                 .as_str()
@@ -243,10 +248,12 @@ pub(super) async fn apply_lifecycle_action(
         Ok::<_, ApiError>((result, checkout))
     })
     .await??;
+
     let setup = match &creation {
         Some((starts, pr)) => starts.prepare(&result, script, *pr)?,
         None => None,
     };
+
     drop(held);
     Ok((result, setup, checkout))
 }

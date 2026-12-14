@@ -34,6 +34,19 @@ fn checkout_id(path: &str) -> std::io::Result<CheckoutId> {
 }
 
 impl Server {
+    pub(super) fn prune_setups(&self, project: &str) {
+        let starts = self.worktree_locks.lock().unwrap().get(project).cloned();
+        if let Some(starts) = starts {
+            starts.pending.lock().unwrap().retain(|path, setup| {
+                // An unreadable live checkout must not lose its failed-setup guard.
+                match checkout_id(path) {
+                    Ok(id) => id == setup.checkout,
+                    Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+                }
+            });
+        }
+    }
+
     pub(super) fn project_starts(&self, project: &str) -> Arc<ProjectStarts> {
         self.worktree_locks
             .lock()
@@ -78,8 +91,10 @@ impl ProjectStarts {
         let Some(script) = script else {
             return Ok(None);
         };
+
         let checkout = checkout_id(path)?;
         let (ready, receiver) = watch::channel(None);
+
         pending.insert(
             path.to_owned(),
             PendingSetup {
@@ -87,6 +102,7 @@ impl ProjectStarts {
                 ready: receiver,
             },
         );
+
         Ok(Some(WorkspaceSetup::Run {
             starts: Arc::clone(self),
             script,
@@ -109,6 +125,7 @@ impl WorkspaceSetup {
                 ready,
             } => {
                 let mut result = run_setup(app, path, &script, SETUP_TIMEOUT).await;
+
                 if result["state"] == "completed" {
                     let mut pending = starts.pending.lock().unwrap();
                     let current = ready.subscribe();
@@ -124,6 +141,7 @@ impl WorkspaceSetup {
                         });
                     }
                 }
+
                 // Keep a failure for this checkout. Only cancellation closes without a result.
                 let _ = ready.send_replace(Some(result.clone()));
                 result

@@ -298,6 +298,17 @@ class Store:
             ).fetchone()
             return dict(row) if row else None
 
+    def has_conflicting_lead_header(self, source: str, item_key: str, header: str) -> bool:
+        # One key can have several deliveries. A newer one must not hide an older conflict.
+        prefix = header + "\n"
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM lead_queue WHERE source = ? AND item_key = ? "
+                "AND substr(payload, 1, ?) != ? COLLATE NOCASE LIMIT 1",
+                (source, item_key, len(prefix), prefix),
+            ).fetchone()
+            return row is not None
+
     def get_thread(self, item_key: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(

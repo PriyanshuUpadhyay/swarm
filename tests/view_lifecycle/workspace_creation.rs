@@ -353,7 +353,7 @@ isolated!(pr_worktree_correlates_head_ref_without_local_branch_collision, |f| {
     let built9 = tree::build(&snap9, &f.owner);
     let ws9 = built9.workspace(&pr9).unwrap().1;
     assert!(!ws9.hub_main);
-    assert!(ws9.pr_cross_repo);
+    assert!(ws9.pr_meta.as_ref().unwrap().is_cross_repository);
 
     // A new PR commit gets a fresh snapshot without resetting the old review or its work.
     fs::write(PathBuf::from(&pr9).join("review-notes"), "keep notes").unwrap();

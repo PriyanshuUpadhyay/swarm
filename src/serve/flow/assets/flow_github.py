@@ -14,6 +14,15 @@ if TYPE_CHECKING:
 LOG = logging.getLogger("flow-composio-bridge")
 
 
+def pr_url(repo: str, number: int) -> str:
+    return f"https://github.com/{repo}/pull/{number}"
+
+
+def pr_header(number: int, url: str) -> str:
+    # This prefix is the persisted intake identity. It precedes all contributor text.
+    return f"- PR: #{number}\n- URL: {url}"
+
+
 def _pr_event_key(pr: dict[str, Any]) -> tuple[int, str, str]:
     num = int(pr["number"])
     head_oid = str(pr.get("headRefOid") or "")
@@ -33,6 +42,11 @@ def _relay_pr_event(bridge: Bridge, pr: dict[str, Any]) -> int:
     if bridge.store.has_event(event_key):
         return 0
 
+    url = str(pr.get("url") or "")
+    if url.lower() != pr_url(bridge.repo(), num).lower():
+        LOG.warning("Ignoring PR #%d: its URL does not match github.repo", num)
+        return 0
+
     item_key = f"{SOURCE_GITHUB_PR}:{num}"
     pr_title = str(pr.get("title") or f"PR #{num}").strip()
     pr_body = str(pr.get("body") or "(empty PR body)").strip()
@@ -40,8 +54,7 @@ def _relay_pr_event(bridge: Bridge, pr: dict[str, Any]) -> int:
     author = (pr.get("author") or {}).get("login") or "unknown"
 
     header_lines = [
-        f"- PR: #{num}",
-        f"- URL: {pr.get('url') or ''}",
+        pr_header(num, url),
         f"- Trigger reason: {reasons}",
         f"- Author: @{author}",
         f"- Base: `{pr.get('baseRefName') or bridge.base_branch()}` | Head: `{pr.get('headRefName') or ''}` (`{head_oid[:8]}`)",

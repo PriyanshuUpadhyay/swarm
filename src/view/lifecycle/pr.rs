@@ -1,6 +1,7 @@
 //! PR placement uses the requested GitHub repository, not the branch's configured push remote.
 use super::*;
 use crate::view::{
+    github,
     pr_meta::{self, PrWorktreeMeta},
     tree::WorkspaceFact,
 };
@@ -11,7 +12,20 @@ const PR_LOOKUP_MAX_BYTES: usize = 64 * 1024;
 const MAX_DETACHED: usize = 64;
 const MAX_FOLDER_SUFFIX: usize = 99;
 
-pub(super) fn pr_details(path: &str, repo: &str, number: u64, deadline: Instant) -> Result<Value> {
+pub(super) fn pr_details(
+    path: &str,
+    repo: &str,
+    number: u64,
+    deadline: Instant,
+) -> Result<(PrWorktreeMeta, String)> {
+    const FIELDS: [&str; 5] = [
+        "number",
+        "headRefName",
+        "isCrossRepository",
+        "headRefOid",
+        "url",
+    ];
+
     let mut command = Command::new("gh");
     command
         .current_dir(path)
@@ -22,7 +36,7 @@ pub(super) fn pr_details(path: &str, repo: &str, number: u64, deadline: Instant)
             "--repo",
             &format!("github.com/{repo}"),
             "--json",
-            "number,headRefName,isCrossRepository,headRefOid,url",
+            &FIELDS.join(","),
         ])
         .env("GH_PROMPT_DISABLED", "1");
 
@@ -32,25 +46,57 @@ pub(super) fn pr_details(path: &str, repo: &str, number: u64, deadline: Instant)
     if overflow {
         return Err(Error::Failed("GitHub returned too much PR data".into()));
     }
+
     let pr: Value =
         serde_json::from_str(&output(result)?).map_err(|e| Error::Failed(e.to_string()))?;
-    if pr["number"].as_u64() != Some(number) {
+    let [id, branch, cross_repo, commit, url] = FIELDS;
+    if pr[id].as_u64() != Some(number)
+        || github::pr_repository(&pr[url], number).as_deref() != Some(repo)
+    {
         return Err(Error::Invalid(
             "GitHub returned a different pull request".into(),
         ));
     }
-    Ok(pr)
+
+    let head_ref = pr[branch]
+        .as_str()
+        .filter(|name| pr_meta::valid_git_ref_name(name))
+        .ok_or_else(|| Error::Invalid("GitHub returned an invalid pull request branch".into()))?;
+    let is_cross_repository = pr[cross_repo]
+        .as_bool()
+        .ok_or_else(|| Error::Invalid("GitHub did not identify the PR source".into()))?;
+    let oid = pr[commit]
+        .as_str()
+        .filter(|s| pr_meta::valid_oid(s))
+        .ok_or_else(|| Error::Invalid("GitHub returned an invalid PR commit".into()))?;
+
+    let meta = PrWorktreeMeta {
+        repo: repo.to_owned(),
+        pr: number,
+        detached_oid: None,
+        head_ref_name: head_ref.to_owned(),
+        is_cross_repository,
+        is_default_branch: false,
+    };
+    Ok((meta, oid.to_owned()))
 }
 
 struct Placement<'a> {
     root: &'a Path,
     common: &'a str,
     deadline: Instant,
+    automated: bool,
 }
 
 impl Placement<'_> {
     fn git(&self, args: &[&str]) -> Result<String> {
-        output(git_until(self.common, args, self.deadline)?)
+        // Before trust is granted, even a post-checkout hook could run code from the PR.
+        output(git_with_hooks(
+            self.common,
+            args,
+            self.deadline,
+            !self.automated,
+        )?)
     }
 
     fn origin(&self, path: &str, expected_repo: Option<&str>) -> Result<String> {
@@ -80,38 +126,6 @@ impl Placement<'_> {
             .ok_or_else(|| Error::Failed("Could not identify origin's default branch".into()))
     }
 
-    fn lookup_pr(
-        &self,
-        number: u64,
-        expected_repo: Option<&str>,
-    ) -> Result<(PrWorktreeMeta, String)> {
-        let repo = self.origin(self.common, expected_repo)?;
-        let pr = pr_details(self.common, &repo, number, self.deadline)?;
-
-        let head_ref = pr["headRefName"]
-            .as_str()
-            .filter(|name| pr_meta::valid_git_ref_name(name))
-            .ok_or_else(|| {
-                Error::Invalid("GitHub returned an invalid pull request branch".into())
-            })?;
-        let is_cross_repository = pr["isCrossRepository"]
-            .as_bool()
-            .ok_or_else(|| Error::Invalid("GitHub did not identify the PR source".into()))?;
-        let oid = pr["headRefOid"]
-            .as_str()
-            .filter(|s| pr_meta::valid_oid(s))
-            .ok_or_else(|| Error::Invalid("GitHub returned an invalid PR commit".into()))?;
-
-        let meta = PrWorktreeMeta {
-            repo,
-            pr: number,
-            detached_oid: None,
-            head_ref_name: head_ref.to_owned(),
-            is_cross_repository,
-        };
-        Ok((meta, oid.to_owned()))
-    }
-
     /// Never move an active branch to match the remote tip. A freshly created checkout and a
     /// detached review, on the other hand, must have the exact requested commit.
     fn checkout_matches(
@@ -123,6 +137,7 @@ impl Placement<'_> {
         if !checked_path(self.root, path, true).is_ok_and(|p| p == Path::new(path)) {
             return Ok(false);
         }
+
         let result = git_until(
             path,
             &[
@@ -136,6 +151,7 @@ impl Placement<'_> {
             ],
             self.deadline,
         )?;
+
         let Ok(info) = output(result) else {
             return Ok(false);
         };
@@ -187,14 +203,21 @@ impl Placement<'_> {
                     meta.pr
                 )));
             }
+
             if checked_path(self.root, &wt.path, true).is_ok_and(|p| p == Path::new(&wt.path))
-                && pr_meta::read_pr_meta(Path::new(&wt.path)).as_ref() == Some(meta)
+                && let Some(saved) = pr_meta::read_pr_meta(Path::new(&wt.path))
+                && saved.same_checkout(meta)
                 && self.checkout_matches(&wt.path, None, meta.detached_oid.as_deref())?
             {
-                self.origin(&wt.path, Some(&meta.repo))?;
+                if saved.is_default_branch != meta.is_default_branch {
+                    self.bind(&wt.path, meta)?;
+                } else {
+                    self.origin(&wt.path, Some(&meta.repo))?;
+                }
                 return Ok(Some(wt.path.clone()));
             }
         }
+
         Ok(None)
     }
 
@@ -240,9 +263,11 @@ pub fn verify_pr_checkout(
         root,
         common: common.to_str().ok_or(Error::Forbidden)?,
         deadline: Instant::now() + GIT_TIMEOUT,
+        automated: false,
     };
+
     if !placement.checkout_matches(path, meta.local_branch(), meta.detached_oid.as_deref())?
-        || pr_meta::read_pr_meta(Path::new(path)).as_ref() != Some(meta)
+        || pr_meta::read_pr_meta(Path::new(path)).is_none_or(|saved| !saved.same_checkout(meta))
     {
         return Err(Error::Failed(format!(
             "The checkout for PR #{} changed at {path}. Try again.",
@@ -287,6 +312,7 @@ fn pick_pr_folder(
             Ok(_) => continue,
         }
     }
+
     Err(Error::Invalid(format!(
         "No free worktree folder for PR #{number} in {}",
         parent.display()
@@ -305,6 +331,7 @@ pub(super) fn create(
         root,
         common,
         deadline: Instant::now() + PLACEMENT_TIMEOUT,
+        automated: expected_repo.is_some(),
     };
     let number = request
         .pr
@@ -320,10 +347,12 @@ pub(super) fn create(
         ));
     }
 
-    let (mut meta, oid) = placement.lookup_pr(number, expected_repo)?;
+    let repo = placement.origin(common, expected_repo)?;
+    let (mut meta, oid) = pr_details(common, &repo, number, placement.deadline)?;
     let head = meta.head_ref_name.as_str();
     let bare = worktrees.iter().any(|wt| wt.bare);
-    let prefer_branch = !meta.is_cross_repository && head != placement.default_branch(bare)?;
+    meta.is_default_branch = !meta.is_cross_repository && head == placement.default_branch(bare)?;
+    let prefer_branch = !meta.is_cross_repository && !meta.is_default_branch;
 
     // A local ref also blocks creation of its parent or child, but not a sibling.
     let held = worktrees.iter().filter_map(|w| w.branch.as_deref());

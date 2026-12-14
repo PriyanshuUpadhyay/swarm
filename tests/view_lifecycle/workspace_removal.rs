@@ -80,6 +80,7 @@ isolated!(verified_detached_pr_snapshot_allows_only_clean_unchanged_removal, |f|
         pr: 7,
         head_ref_name: "fork-review".into(),
         is_cross_repository: true,
+        is_default_branch: false,
         detached_oid: Some(snapshot.clone()),
     };
     write_pr_meta(&root, &meta).unwrap();

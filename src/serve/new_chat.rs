@@ -43,12 +43,11 @@ pub(super) async fn new_chat_now(app: &App, body: NewChat) -> Result<Value, ApiE
 
     if let Err(err) = launch_chair(
         app,
-        &launch.body,
-        &launch.role,
-        launch.account.as_deref(),
+        &launch,
         cwd,
         &session,
         launch.body.model.is_none(),
+        None,
     )
     .await
     {
@@ -241,7 +240,7 @@ fn chat_call(cwd: &str, session: Option<&str>) -> CliCall {
 async fn open_session(
     app: &App,
     cwd: &str,
-    review: Option<PrCheckout>,
+    review: Option<&PrCheckout>,
 ) -> Result<String, ApiError> {
     let call = chat_call(cwd, None);
     let _create = app.chat_create.lock().await;
@@ -254,16 +253,12 @@ async fn open_session(
         if saved.owner.archived.contains(&cwd) {
             return Err(read_only_error("chat"));
         }
-        if let Some(review) = review {
-            lifecycle::verify_pr_checkout(&root, &cwd, &review.common, &review.meta)
-                .map_err(lifecycle_error)?;
-        }
         Ok(())
     })
     .await??;
 
-    run_cli(app, call.args(&["init"]), None).await?;
-    let output = run_cli(app, call.args(&["session", "new", "lane"]), None).await?;
+    start_cli(app, call.args(&["init"]), review).await?;
+    let output = start_cli(app, call.args(&["session", "new", "lane"]), review).await?;
     let session = output.trim();
     if uuid::Uuid::parse_str(session).is_err() {
         return Err(error(
@@ -324,12 +319,11 @@ async fn forget_chat(app: &App, cwd: &str, session: Option<&str>, branch: &str) 
 /// Records a chat worktree, then launches the chair of `session`. Returns the record's warning.
 async fn start_chair(
     app: &App,
-    body: &NewChat,
-    role: &str,
-    account: Option<&str>,
+    launch: &Launch,
     cwd: &str,
     session: &str,
     own_worktree: bool,
+    review: Option<&PrCheckout>,
 ) -> Result<Option<String>, ApiError> {
     let mut warning = None;
     if own_worktree {
@@ -344,22 +338,22 @@ async fn start_chair(
         warning = found;
     }
 
-    launch_chair(app, body, role, account, cwd, session, false).await?;
+    launch_chair(app, launch, cwd, session, false, review).await?;
     remember_started_model(app, session).await;
     Ok(warning)
 }
 
 async fn launch_chair(
     app: &App,
-    body: &NewChat,
-    role: &str,
-    account: Option<&str>,
+    launch: &Launch,
     cwd: &str,
     session: &str,
     cli_default_model: bool,
+    review: Option<&PrCheckout>,
 ) -> Result<(), ApiError> {
+    let body = &launch.body;
     let mut call = chat_call(cwd, Some(session));
-    call.args = vec!["launch".into(), "orchestrator".into(), role.to_owned()];
+    call.args = vec!["launch".into(), "orchestrator".into(), launch.role.clone()];
 
     if let Some(provider) = &body.provider {
         call.args.extend(["--provider".into(), provider.clone()]);
@@ -370,14 +364,15 @@ async fn launch_chair(
     if cli_default_model {
         call.args.push(swarm::bus::CLI_DEFAULT_MODEL_FLAG.into());
     }
+
     append_run_flags(
         &mut call,
         body.model.as_deref(),
         body.effort.as_deref(),
-        account,
+        launch.account.as_deref(),
     );
 
-    let output = run_cli(app, call, None).await?;
+    let output = start_cli(app, call, review).await?;
     first_line(&output)
         .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "swarm returned no pane"))?;
     Ok(())
@@ -589,7 +584,7 @@ mod menu;
 pub(super) use menu::{new_chat_commands, new_chat_files};
 #[path = "new_chat/start.rs"]
 pub(super) mod start;
-use start::{Launch, Start, Step, Worktree};
+use start::{Launch, Start, Step, Worktree, start_cli};
 
 #[cfg(test)]
 #[path = "new_chat/tests.rs"]

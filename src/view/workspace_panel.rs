@@ -1,4 +1,5 @@
 //! GitHub reads use the same repository and PR identity boundary as sidebar fields.
+use super::lifecycle::github_origin_until as repository;
 use super::{discovery, github, lifecycle::Error, tree::Checkout};
 use serde_json::{Value, json};
 use std::{
@@ -36,11 +37,6 @@ fn git(root: &str, args: &[&str], deadline: Instant) -> Result<String> {
     String::from_utf8(bytes)
         .map(|s| s.trim().to_owned())
         .map_err(|_| Error::Failed("Git returned invalid UTF-8".into()))
-}
-fn repository(root: &str, deadline: Instant) -> Result<String> {
-    let url = git(root, &["remote", "get-url", "--", "origin"], deadline)?;
-    github::repository(&url)
-        .ok_or_else(|| Error::Invalid("This project has no GitHub origin".into()))
 }
 pub fn issues(root: &str) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(30);

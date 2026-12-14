@@ -149,6 +149,7 @@ fn mark_chat_rows(tree: &Tree, sections: &mut [Section], open_only: Option<&str>
 
         // A branch group shows its primary's marks, not those of the other checkouts.
         row.stands_for_workspace = row.parent_id.is_none();
+
         for mark in [
             workspace.missing.then_some("folder missing"),
             workspace.mark.as_deref(),
@@ -436,9 +437,17 @@ impl<'a> Projection<'a> {
             None => matches!(w.branch.as_deref(), Some("main" | "master")),
         };
 
+        if !w.missing
+            && !w.removed
+            && let Some(branch) = w.branch.as_deref()
+            && w.pr_meta.as_ref().is_some_and(|m| m.is_default_branch)
+        {
+            return GroupKey::DefaultReview(branch);
+        }
+
         if !is_default
             && !w.hub_main
-            && !w.pr_cross_repo
+            && !w.pr_meta.as_ref().is_some_and(|m| m.is_cross_repository)
             && !w.missing
             && !w.removed
             && let Some(branch) = w.branch.as_deref()
@@ -512,6 +521,7 @@ impl<'a> Projection<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum GroupKey<'a> {
+    DefaultReview(&'a str),
     Branch(&'a str),
     Path(&'a str),
 }

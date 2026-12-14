@@ -148,6 +148,7 @@ pub(super) fn workspace_qualifiers(
         .filter(|p| *p != &workspace.path)
         .cloned()
         .collect();
+
     let custom = nonblank(owner.names.get(&workspace.path).map(String::as_str)).is_some();
     let mut parts = Vec::new();
     if !others.is_empty() {
@@ -157,6 +158,7 @@ pub(super) fn workspace_qualifiers(
     if !in_project && custom && !parts.contains(&project_name) {
         parts.push(project_name);
     }
+
     if let Some(branch) = &workspace.branch
         && !parts.contains(branch)
         && branch != &title

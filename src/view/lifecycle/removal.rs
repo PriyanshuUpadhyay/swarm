@@ -58,10 +58,10 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
         }
     } else if !check_git(path, &["log", "--oneline", "HEAD", "--not", "--remotes"])?.is_empty() {
         // A PR fetch can leave the published commit only in FETCH_HEAD, not in --remotes.
-        if let Some(meta) = read_pr_meta(Path::new(path))
-            && let Some(oid) = &meta.detached_oid
-        {
-            if published_snapshot(path, &meta, oid).unwrap_or(false) {
+        let snapshot = read_pr_meta(Path::new(path)).filter(|meta| meta.detached_oid.is_some());
+
+        if let Some(meta) = snapshot {
+            if published_snapshot(path, &meta).unwrap_or(false) {
                 return Ok(None);
             }
             return Ok(Some(format!(
@@ -69,6 +69,7 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
                 meta.pr
             )));
         }
+
         return Ok(Some(
             "This worktree has unpushed commits and no upstream. Push them before removing it."
                 .into(),
@@ -78,20 +79,15 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn published_snapshot(path: &str, meta: &PrWorktreeMeta, oid: &str) -> Result<bool> {
+fn published_snapshot(path: &str, meta: &PrWorktreeMeta) -> Result<bool> {
     let deadline = Instant::now() + GIT_TIMEOUT;
     if github_origin_until(path, deadline)? != meta.repo {
         return Ok(false);
     }
-    let pr = pr::pr_details(path, &meta.repo, meta.pr, deadline)?;
-    let url = format!("https://github.com/{}/pull/{}", meta.repo, meta.pr);
-    if pr["url"]
-        .as_str()
-        .is_none_or(|s| !s.eq_ignore_ascii_case(&url))
-        || pr["headRefName"] != meta.head_ref_name
-        || pr["isCrossRepository"] != meta.is_cross_repository
-        || pr["headRefOid"] != oid
-    {
+
+    let (mut published, head) = pr::pr_details(path, &meta.repo, meta.pr, deadline)?;
+    published.detached_oid = Some(head);
+    if !published.same_checkout(meta) {
         return Ok(false);
     }
 
@@ -107,6 +103,7 @@ fn published_snapshot(path: &str, meta: &PrWorktreeMeta, oid: &str) -> Result<bo
         deadline,
     )?;
     let workspace = Path::new(path);
+
     Ok(output(status)?.is_empty()
         && crate::task::open_asks(workspace).is_none()
         && github_origin_until(path, deadline)? == meta.repo

@@ -16,6 +16,7 @@ from flow_chats import (
     DEFAULT_ARCHIVED_LIMIT, DEFAULT_LIST_LIMIT, archive_titles, chat_state, list_chats, sessions,
 )
 from flow_clients import SOURCE_GITHUB_PR, ComposioClient, SwarmClient, project_cwd_of, reply_hash
+from flow_github import pr_header, pr_url
 from flow_lead import is_lead_title, lead_session_ids
 from flow_store import Store
 
@@ -186,8 +187,17 @@ def spawn_chat(
     place: dict[str, Any] = {"kind": "new"}
     if source == SOURCE_GITHUB_PR:
         repo = str((cfg.get("github") or {}).get("repo") or "").strip()
-        if not repo or effective_pr is None:
-            raise ValueError("A Flow PR review needs github.repo and a positive PR number")
+        if not repo:
+            raise ValueError("Set github.repo before starting a Flow PR review")
+        if effective_pr is None:
+            raise ValueError("Provide a positive PR number with --pr or the github_pr item key")
+
+        url = pr_url(repo, effective_pr)
+        if source_url and source_url.lower() != url.lower():
+            raise ValueError(f"--source-url does not match {url}")
+        key = f"{SOURCE_GITHUB_PR}:{effective_pr}"
+        if store.has_conflicting_lead_header(source, key, pr_header(effective_pr, url)):
+            raise ValueError(f"The queued PR does not match {url}. Check github.repo and the trigger.")
         place = {"kind": "flow-pr", "number": effective_pr, "repo": repo}
 
     start_id = swarm.begin_chat(cwd=cwd, role=role, prompt=prompt_text, place=place)

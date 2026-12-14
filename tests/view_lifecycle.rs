@@ -218,6 +218,7 @@ fn first_commit_notices_include_the_required_next_action() {
     );
 }
 include!("view_lifecycle/workspace_creation.rs");
+include!("view_lifecycle/pr_placement.rs");
 isolated!(initialization_and_shared_history, |f| {
     fs::write(
         f.root.join(".gitconfig"),

@@ -163,10 +163,12 @@ pub(super) fn local_default_branch(
 
 /// An empty branch after a successful Git read means detached HEAD.
 pub(super) fn checkout(path: &str, branch: &str) -> Option<Checkout> {
-    if let Some(meta) = super::pr_meta::read_pr_meta(Path::new(path)) {
-        return (meta.local_branch().unwrap_or_default() == branch).then_some(Checkout::Pr(meta));
+    if !branch.is_empty() {
+        return Some(Checkout::Branch(branch.into()));
     }
-    (!branch.is_empty()).then(|| Checkout::Branch(branch.into()))
+    super::pr_meta::read_pr_meta(Path::new(path))
+        .filter(|meta| meta.detached_oid.is_some())
+        .map(Checkout::Pr)
 }
 
 pub fn parse_worktrees(bytes: &[u8]) -> Vec<WorkspaceFact> {
@@ -231,6 +233,7 @@ fn worktree_facts(common: &str) -> (Vec<WorkspaceFact>, Option<String>) {
             ws.pr_meta = Some(meta);
         }
     }
+
     (workspaces, default)
 }
 

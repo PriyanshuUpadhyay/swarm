@@ -12,6 +12,7 @@ async fn setup_waiter_keeps_failure_without_poisoning_a_replacement_checkout() {
     let path = workspace.to_str().unwrap();
 
     lifecycle::check_git(cwd, &["init", "-qb", "main"]).unwrap();
+
     lifecycle::check_git(
         cwd,
         &[
@@ -30,7 +31,7 @@ async fn setup_waiter_keeps_failure_without_poisoning_a_replacement_checkout() {
 
     lifecycle::check_git(cwd, &["worktree", "add", "-q", "-b", "feature", path]).unwrap();
 
-    let starts = Arc::new(ProjectStarts::default());
+    let starts = fixture.app.project_starts(cwd);
     let made = json!({"workspace": path, "created": true});
     let reused = json!({"workspace": path, "created": false});
     let manual = starts
@@ -50,6 +51,9 @@ async fn setup_waiter_keeps_failure_without_poisoning_a_replacement_checkout() {
     let expected = json!({"state": "failed", "exit_code": 17});
     assert_eq!(original, expected);
     assert_eq!(waited, expected);
+
+    fixture.app.prune_setups(cwd);
+    assert!(starts.prepare(&reused, None, true).unwrap().is_some());
 
     // Keep the old .git inode alive so the replacement cannot reuse it.
     let old_git = std::fs::File::open(workspace.join(".git")).unwrap();

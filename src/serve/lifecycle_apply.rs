@@ -60,6 +60,8 @@ pub(super) fn apply_lifecycle(
             lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
             lifecycle::check_git(common, &["worktree", "remove", "--", &p.workspace])
                 .map_err(lifecycle_error)?;
+            app.prune_setups(&project.path);
+
             // A refused removal keeps the workspace, so its shells end only after the removal ran.
             shells::close_all(app, &p.workspace);
             choices_store::update(&app.root, None, |owner, state| {
@@ -85,6 +87,7 @@ pub(super) fn apply_lifecycle(
                 .ok_or_else(|| error(StatusCode::BAD_REQUEST, "not a Git project"))?;
             lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
             lifecycle::check_git(common, &["worktree", "prune"]).map_err(lifecycle_error)?;
+            app.prune_setups(&project.path);
         }
         LifecycleAction::Create(request) => {
             if request.name.trim().is_empty() {
@@ -232,6 +235,9 @@ fn new_workspace(
         request.name = format!("{number}-{}", issue["title"].as_str().unwrap());
         result["issue"] = issue;
     }
+
+    // Worktrees can also disappear outside Swarm, including after a failed chat start.
+    app.prune_setups(&project.path);
     let made =
         lifecycle::create_workspace_for_repo(&app.root, project, owner, &request, expected_repo);
     let (path, settings, created) = match made {

@@ -44,6 +44,15 @@ pub fn name(path: &str) -> Option<String> {
         }))
     .then(|| path.to_ascii_lowercase())
 }
+
+pub(super) fn pr_repository(url: &Value, number: u64) -> Option<String> {
+    let path = url
+        .as_str()?
+        .strip_prefix("https://github.com/")?
+        .strip_suffix(&format!("/pull/{number}"))?;
+    name(path)
+}
+
 pub fn lookup(path: &str) -> Option<Value> {
     lookup_until(path, Instant::now() + LOOKUP_TIMEOUT)
 }
@@ -242,11 +251,9 @@ fn lookup_branch(
                     return None;
                 }
 
-                let url_repo = request["url"]
-                    .as_str()?
-                    .strip_prefix("https://github.com/")?
-                    .strip_suffix(&format!("/pull/{number}"))?;
-                if name(url_repo).as_ref() != Some(target) || !identities.insert((target, number)) {
+                if pr_repository(&request["url"], number)?.as_str() != target
+                    || !identities.insert((target, number))
+                {
                     return None;
                 }
                 matches.push((target, number, request.clone()));
@@ -289,7 +296,7 @@ fn lookup_pr(
     gh: &impl Fn(&[&str]) -> Option<Value>,
 ) -> Option<Vec<Value>> {
     let origin = || repository(&git(&["remote", "get-url", "--", "origin"])?);
-    if origin()? != meta.repo || meta.detached_oid.as_deref().is_some_and(|oid| oid != head) {
+    if origin()? != meta.repo || meta.detached_oid.as_deref() != Some(head) {
         return None;
     }
     let number = meta.pr;
@@ -311,11 +318,8 @@ fn lookup_pr(
     {
         return None;
     }
-    let url_repo = request["url"]
-        .as_str()?
-        .strip_prefix("https://github.com/")?
-        .strip_suffix(&format!("/pull/{number}"))?;
-    if name(url_repo)? != meta.repo || origin()? != meta.repo {
+
+    if pr_repository(&request["url"], number)? != meta.repo || origin()? != meta.repo {
         return None;
     }
 

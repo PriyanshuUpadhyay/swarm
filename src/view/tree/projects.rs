@@ -201,7 +201,6 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
 
                 detached: ws.detached,
                 pr_meta: ws.pr_meta.clone(),
-                pr_cross_repo: ws.pr_meta.as_ref().is_some_and(|m| m.is_cross_repository),
                 removed: false,
                 hub_main: ws.hub_main,
                 chats: listed,
@@ -239,7 +238,6 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                     mark: None,
                     detached: false,
                     pr_meta: None,
-                    pr_cross_repo: false,
                     removed,
                     hub_main: false,
 

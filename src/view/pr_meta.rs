@@ -13,11 +13,23 @@ pub struct PrWorktreeMeta {
     pub pr: u64,
     pub head_ref_name: String,
     pub is_cross_repository: bool,
+    /// The remote default may be known only at placement, not during offline discovery.
+    #[serde(default)]
+    pub is_default_branch: bool,
     /// Named reviews follow the local branch, including the owner's unpublished commits.
     pub detached_oid: Option<String>,
 }
 
 impl PrWorktreeMeta {
+    /// Multiple PRs can share a live branch. Detached snapshots belong to one PR only.
+    pub(super) fn same_checkout(&self, other: &Self) -> bool {
+        self.repo == other.repo
+            && self.head_ref_name == other.head_ref_name
+            && self.is_cross_repository == other.is_cross_repository
+            && self.detached_oid == other.detached_oid
+            && (self.detached_oid.is_none() || self.pr == other.pr)
+    }
+
     pub(super) fn local_branch(&self) -> Option<&str> {
         self.detached_oid
             .is_none()

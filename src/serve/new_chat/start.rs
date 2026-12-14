@@ -31,6 +31,30 @@ pub(super) enum Worktree {
     Issue { number: u64 },
 }
 
+/// Each previous command may have outlived the reviewed checkout.
+pub(super) async fn start_cli(
+    app: &App,
+    call: CliCall,
+    review: Option<&PrCheckout>,
+) -> Result<String, ApiError> {
+    let Some(review) = review else {
+        return run_cli(app, call, None).await;
+    };
+
+    let root = app.root.clone();
+    let cwd = call.cwd.clone();
+    let review = review.clone();
+    blocking(move || {
+        let path = cwd.to_str().ok_or(lifecycle::Error::Forbidden)?;
+        lifecycle::verify_pr_checkout(&root, path, &review.common, &review.meta)
+    })
+    .await?
+    .map_err(lifecycle_error)?;
+
+    let timeout = call.timeout();
+    run_cli_at_cwd(app, call, None, timeout).await
+}
+
 /// What a checked start launches, and where.
 pub(super) struct Launch {
     pub(super) body: NewChat,
@@ -139,7 +163,7 @@ impl Start {
         &mut self,
         launch: &Launch,
     ) -> Result<(String, String, Option<String>), ApiError> {
-        let (body, role, account) = (&launch.body, &launch.role, launch.account.as_deref());
+        let body = &launch.body;
         let app = self.app.clone();
         let prompt = body
             .prompt
@@ -157,6 +181,7 @@ impl Start {
                 self.chat_worktree(project.clone(), body, place.clone(), prompt)
                     .await?
             }
+
             None => Made {
                 path: body.cwd.clone(),
                 own_branch: None,
@@ -168,7 +193,7 @@ impl Start {
         self.enter(Step::Start);
         // In a hub, a chat that did not start removes its own worktree, so a retry does not add
         // another; outside a hub the worktree stays (ADR 0149).
-        let session = match open_session(&app, &cwd, review).await {
+        let session = match open_session(&app, &cwd, review.as_ref()).await {
             Ok(session) => session,
             Err(err) => {
                 if let Some(branch) = &own_branch {
@@ -180,12 +205,11 @@ impl Start {
 
         let started = start_chair(
             &app,
-            body,
-            role,
-            account,
+            launch,
             &cwd,
             &session,
             own_branch.is_some(),
+            review.as_ref(),
         )
         .await;
         if let (Some(branch), Err(_)) = (&own_branch, &started) {
@@ -380,6 +404,7 @@ impl Start {
                             .map(|code| format!("Exit code {code}."))
                     })
                     .unwrap_or_default();
+
                 return Err(error(
                     StatusCode::BAD_GATEWAY,
                     &format!(

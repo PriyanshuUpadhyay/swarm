@@ -10,10 +10,8 @@ pub enum Checkout {
 
 impl Workspace {
     pub fn checkout(&self) -> Option<Checkout> {
-        if let Some(meta) = &self.pr_meta {
-            Some(Checkout::Pr(meta.clone()))
-        } else if self.detached {
-            None
+        if self.detached {
+            self.pr_meta.clone().map(Checkout::Pr)
         } else {
             self.branch.clone().map(Checkout::Branch)
         }

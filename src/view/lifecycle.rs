@@ -169,12 +169,21 @@ pub fn git(path: &str, args: &[&str]) -> Result<Output> {
 }
 
 pub(super) fn git_until(path: &str, args: &[&str], deadline: Instant) -> Result<Output> {
+    git_with_hooks(path, args, deadline, true)
+}
+
+fn git_with_hooks(path: &str, args: &[&str], deadline: Instant, hooks: bool) -> Result<Output> {
     let now = Instant::now();
     if now >= deadline {
         return Err(Error::Failed("Git command deadline expired".into()));
     }
-    let mut command = crate::process::git(path, args);
+    let mut command = crate::process::git(path, &[]);
+    if !hooks {
+        command.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+
     command
+        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C");

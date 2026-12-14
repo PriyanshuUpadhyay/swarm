@@ -257,6 +257,7 @@ isolated!(
                 pr: 42,
                 head_ref_name: "feat/rate-limit".into(),
                 is_cross_repository: true,
+                is_default_branch: false,
                 detached_oid: Some(base.clone()),
             },
         )

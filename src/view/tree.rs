@@ -177,7 +177,6 @@ pub struct Workspace {
     pub mark: Option<String>,
     pub detached: bool,
     pub pr_meta: Option<super::pr_meta::PrWorktreeMeta>,
-    pub pr_cross_repo: bool,
     pub removed: bool,
     pub hub_main: bool,
     pub chats: Vec<Chat>,

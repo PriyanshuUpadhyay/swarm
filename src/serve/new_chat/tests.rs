@@ -59,10 +59,8 @@ async fn new_chat_route() {
     assert!(action_calls(&fixture).ends_with("|launch orchestrator chat --account auto\n"));
 }
 
-#[tokio::test]
-async fn an_archived_git_root_can_start_only_in_a_new_worktree() {
-    let fixture = action_fixture();
-    let repo = fixture.dir.join("archived-repo");
+fn git_project(fixture: &Fixture) -> PathBuf {
+    let repo = fixture.dir.join("repo");
     std::fs::create_dir(&repo).unwrap();
     let repo = std::fs::canonicalize(repo).unwrap();
     let cwd = repo.to_str().unwrap();
@@ -85,6 +83,49 @@ async fn an_archived_git_root_can_start_only_in_a_new_worktree() {
     )
     .unwrap();
 
+    repo
+}
+
+#[tokio::test]
+async fn a_review_cannot_start_in_swarm_home_after_init_loses_its_checkout() {
+    let fixture = action_fixture();
+    let repo = git_project(&fixture);
+    let cwd = repo.to_str().unwrap();
+    let origin = "https://github.com/acme/demo";
+    lifecycle::check_git(cwd, &["remote", "add", "origin", origin]).unwrap();
+
+    let review = PrCheckout {
+        common: format!("{cwd}/.git"),
+        meta: swarm::view::pr_meta::PrWorktreeMeta {
+            repo: "acme/demo".into(),
+            pr: 7,
+            head_ref_name: "main".into(),
+            is_cross_repository: false,
+            is_default_branch: false,
+            detached_oid: None,
+        },
+    };
+    swarm::view::pr_meta::write_pr_meta(&repo, &review.meta).unwrap();
+
+    std::fs::write(
+        &fixture.app.cli,
+        r#"#!/bin/sh
+printf '%s\n' "$1" >> "$SWARM_HOME/actions"
+if [ "$1" = init ]; then mv "$PWD" "$PWD-away"; fi
+"#,
+    )
+    .unwrap();
+    let result = open_session(&fixture.app, cwd, Some(&review)).await;
+    assert!(!repo.exists());
+    assert!(result.is_err());
+    assert_eq!(action_calls(&fixture), "init\n");
+}
+
+#[tokio::test]
+async fn an_archived_git_root_can_start_only_in_a_new_worktree() {
+    let fixture = action_fixture();
+    let repo = git_project(&fixture);
+    let cwd = repo.to_str().unwrap();
     choices_store::update(&fixture.app.root, None, |owner, _| {
         owner.project_paths.push(cwd.into());
         owner.archived.insert(cwd.into());

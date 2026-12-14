@@ -47,7 +47,7 @@ class FlowPrTests(unittest.TestCase):
         )
         self.assertEqual(self.swarm.started[-1]["place"], {"kind": "new"})
 
-        # The configured repository identifies the PR even if no source URL was supplied.
+        # A direct call may supply both identifiers.
         pr_spawn = flow_ctl.spawn_chat(
             self.config, self.store, self.swarm, source="github_pr",
             item_key="github_pr:2505", title="Review PR #2505: Add rate limiter",
@@ -59,7 +59,12 @@ class FlowPrTests(unittest.TestCase):
             self.swarm.started[-1]["place"], {"kind": "flow-pr", "number": 2505, "repo": "acme/demo"}
         )
 
-        # Even if --pr is omitted, github_pr:<N> item_key still resolves the PR place.
+        # The intake URL identifies the repository even when --source-url and --pr are omitted.
+        self.assertEqual(self.b.run_github_poll_once(), 0)
+        self.github.prs = [{
+            "number": 2506, "url": "https://github.com/Acme/Demo/pull/2506", "headRefOid": "dd33",
+        }]
+        self.assertEqual(self.b.run_github_poll_once(), 1)
         pr_spawn_inferred = flow_ctl.spawn_chat(
             self.config, self.store, self.swarm, source="github_pr",
             item_key="github_pr:2506", title="Review PR #2506",
@@ -71,18 +76,54 @@ class FlowPrTests(unittest.TestCase):
         )
         self.assertEqual(self.store.get_thread("github_pr:2506")["github_pr_number"], 2506)
 
+    def test_queued_pr_cannot_move_to_another_repository(self) -> None:
+        self.assertEqual(self.b.run_github_poll_once(), 0)
+        original = "https://github.com/acme/demo/pull/7"
+        self.github.prs = [{"number": 7, "url": original, "headRefOid": "aaaa1111bbbb"}]
+        self.assertEqual(self.b.run_github_poll_once(), 1)
+        starts = len(self.swarm.started)
+
+        self.config["github"]["repo"] = "other/demo"
+        self.config["swarm"]["project_cwd"] = "/tmp/work/other/wt/main"
+        for url in ["", original, "https://github.com/other/demo/pull/7"]:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                flow_ctl.spawn_chat(
+                    self.config, self.store, self.swarm, source="github_pr", item_key="github_pr:7",
+                    title="Review", role="chat", prompt_text="Review", source_url=url,
+                )
+
+        # A newer event for the same number cannot erase the old event's identity.
+        self.github.prs = [{"number": 7, "url": "https://github.com/other/demo/pull/7", "headRefOid": "bb22"}]
+        self.assertEqual(self.b.run_github_poll_once(), 1)
+        with self.assertRaises(ValueError):
+            flow_ctl.spawn_chat(
+                self.config, self.store, self.swarm, source="github_pr", item_key="github_pr:7",
+                title="Review", role="chat", prompt_text="Review",
+            )
+        self.assertEqual(len(self.swarm.started), starts)
+        self.assertIsNone(self.store.get_thread("github_pr:7"))
+
     def test_invalid_pr_never_starts_a_chat(self) -> None:
-        for item, repo, number in [
-            ("github_pr:bad", "acme/demo", None),
-            ("github_pr:7", " ", None),
-            ("github_pr:7", "acme/demo", 8),
+        self.store.enqueue_lead_event(
+            event_key="github_pr:9:old", source="github_pr", item_key="github_pr:9",
+            title="Review", payload="- PR: #9\n- URL: \n",
+        )
+
+        for item, repo, number, url in [
+            ("github_pr:bad", "acme/demo", None, ""),
+            ("github_pr:7", " ", None, ""),
+            ("github_pr:7", "acme/demo", 8, ""),
+            ("github_pr:7", "acme/demo", 7, "https://github.com/other/demo/pull/7"),
+            ("github_pr:7", "acme/demo", 7, "https://github.com/acme/demo/pull/8"),
+            ("github_pr:9", "acme/demo", 9, "https://github.com/acme/demo/pull/9"),
         ]:
-            with self.subTest(item=item, repo=repo, number=number):
+            with self.subTest(item=item, repo=repo, number=number, url=url):
                 self.config["github"]["repo"] = repo
+
                 with self.assertRaises(ValueError):
                     flow_ctl.spawn_chat(
                         self.config, self.store, self.swarm, source="github_pr", item_key=item,
-                        title="Review", role="chat", prompt_text="Review", pr_number=number,
+                        title="Review", role="chat", prompt_text="Review", pr_number=number, source_url=url,
                     )
                 self.assertEqual(self.swarm.started, [])
                 self.assertIsNone(self.store.get_thread(item))

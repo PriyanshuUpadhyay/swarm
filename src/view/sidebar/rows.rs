@@ -36,6 +36,7 @@ impl Projection<'_> {
         let title = workspace_heading(p, w, owner, in_project);
         let key = Self::group_key(p, w);
         let mut grouped_workspaces = Vec::new();
+        let mut members = vec![w];
         let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for item in &p.workspaces {
             // A chat opened from search may still be below the list cut in this snapshot.
@@ -47,6 +48,7 @@ impl Projection<'_> {
                 && owner.pinned.contains(&item.path) == pinned
             {
                 grouped_workspaces.push(item.path.clone());
+                members.push(item);
             }
 
             ids.entry(super::super::navigation::title_key(&workspace_heading(
@@ -67,16 +69,8 @@ impl Projection<'_> {
         }
 
         let status = AgentStatus::aggregate(chats.iter().filter_map(|(_, c)| c.status));
-        let mut seen_ws = BTreeSet::from([w.path.as_str()]);
-        let mut grouped_ws = vec![w.clone()];
-        for (ws, _) in chats {
-            if seen_ws.insert(ws.path.as_str()) {
-                grouped_ws.push((*ws).clone());
-            }
-        }
-
         let mut context =
-            fields::workspace_context(&grouped_ws, &title, self.state, self.now, self.cache);
+            fields::workspace_context(members, &title, self.state, self.now, self.cache);
         // The workspace's newest activity, which fields.rs already folds for the age field.
         let newest_age = context.text.get("age").cloned();
 

@@ -194,7 +194,6 @@ fn a_close_of_a_dropped_workspace_ends_only_its_own_shells() {
         missing: false,
         mark: None,
         detached: false,
-        pr_cross_repo: false,
         pr_meta: None,
         removed: false,
         hub_main: false,
