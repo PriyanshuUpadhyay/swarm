@@ -97,12 +97,12 @@ describe("Flow state-machine model", () => {
 
   it("marks old sent events as No decision when the Lead chair is idle and keeps recent deliveries working", () => {
     const idleSwarm = makeSwarmSnapshot("lead-sess-1", [], "done");
-    // sent_events is newest-first; when the oldest loaded row is stalled, off-page older rows count as stalled too.
     const snap = makeFlowSnapshot({
       sent_total: 5,
+      sent_stale_total: 4,
       sent_events: [
-        { event_key: "ev-fresh", item_key: "github_pr:2521", source: "github_pr", title: "PR #2521", status: "delivered", created_unix_secs: NOW - 10, delivered_unix_secs: NOW - 10 },
-        { event_key: "ev-old", item_key: "github_pr:2518", source: "github_pr", title: "PR #2518", status: "delivered", created_unix_secs: NOW - 600, delivered_unix_secs: NOW - 600 },
+        { event_key: "ev-fresh", item_key: "github_pr:2521", source: "github_pr", title: "PR #2521", status: "delivered", created_unix_secs: NOW - 10, delivered_unix_secs: NOW - 10, stale: false },
+        { event_key: "ev-old", item_key: "github_pr:2518", source: "github_pr", title: "PR #2518", status: "delivered", created_unix_secs: NOW - 600, delivered_unix_secs: NOW - 600, stale: true },
       ],
       events: [
         makeFlowEvent({ event_key: "ev-dismissed", item_key: "github_pr:2437", source: "github_pr", received_unix_secs: NOW - 900, disposition: "dismissed", title: "PR #2437" }),

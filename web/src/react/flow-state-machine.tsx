@@ -53,8 +53,7 @@ function segmentClass(prev: StageState, next: StageState): string {
 }
 
 const TRACK_COL_W = "w-[260px] @[960px]:w-[290px]";
-const ACTION_COL_W = "min-w-[208px]";
-const ACTION_COL_W_WIDE = "@[760px]:min-w-[208px]";
+const ACTION_COL_W = "@[760px]:min-w-[208px]";
 const AGE_COL_W = "w-[44px]";
 
 export function StageTrackHeader() {
@@ -359,7 +358,7 @@ export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({
       </div>
       <StageTrackBar track={row.track} />
       {row.canResend ? (
-        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0", ACTION_COL_W_WIDE)}>
+        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0", ACTION_COL_W)}>
           <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
             disabled={busy} onClick={() => void onResend(row.eventKey)}>Resend</Button>
         </div>

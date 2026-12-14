@@ -67,6 +67,7 @@ export type FlowPendingEvent = {
 export type FlowSentEvent = Omit<FlowPendingEvent, "status"> & {
   status: string;
   delivered_unix_secs: number | null;
+  stale?: boolean;
 };
 
 export type FlowSnapshot = {

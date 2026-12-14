@@ -155,6 +155,7 @@ pub(super) fn read_resolution_events(
                     .entry(trigger_owned.clone())
                     .or_default()
                     .push(ts);
+
                 if let Some(tracked) = item_key
                     .as_deref()
                     .filter(|ik| *ik != trigger_owned.as_str())

@@ -101,6 +101,9 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     );
     let schema_sql = std::fs::read_to_string(assets_dir.join("schema.sql")).unwrap();
     let flow_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow.rs")).unwrap();
+    let probe_rs =
+        std::fs::read_to_string(manifest_dir.join("src/serve/flow/setup/probe.rs")).unwrap();
+    let bridge_py = std::fs::read_to_string(assets_dir.join("bridge.py")).unwrap();
     let lead_py = std::fs::read_to_string(assets_dir.join("flow_lead.py")).unwrap();
     let ctl_py = std::fs::read_to_string(assets_dir.join("flow_ctl.py")).unwrap();
     let intake_py = std::fs::read_to_string(assets_dir.join("flow_intake.py")).unwrap();
@@ -216,6 +219,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "matched_intake_keys",
         "unresolved",
         "delivered_unix_secs",
+        "stale",
         "delivery_pending",
         "holding_worker_ids",
     ] {
@@ -304,6 +308,19 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             "db.rs missing delivery_pending status {status}"
         );
     }
+
+    // Pin local /pump nudge token file, route path, and Bearer header between Rust and bridge.py.
+    assert!(
+        flow_rs.contains("\"pump-token\"") && bridge_py.contains("\"pump-token\""),
+        "pump-token filename must stay synced between flow.rs and bridge.py"
+    );
+    assert!(
+        probe_rs.contains("POST /pump ")
+            && bridge_py.contains("\"/pump\"")
+            && probe_rs.contains("Authorization: Bearer ")
+            && bridge_py.contains("Bearer {"),
+        "/pump route and Authorization: Bearer format must stay synced between probe.rs and bridge.py"
+    );
 
     // 4. FlowConfig JSON contains every key read by bridge.py.
     let env = super::setup::FlowEnv::for_app(&fixture.app);

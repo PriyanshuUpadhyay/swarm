@@ -253,6 +253,28 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         self.assertNotIn("payload", listing["events"][0])
         self.assertFalse(listing["capped"])
 
+        # Clamp caller limit to [1, MAX_PENDING_EVENTS_LIMIT].
+        many = [
+            {
+                "event_key": f"github_pr:{i}:h1",
+                "item_key": f"github_pr:{i}",
+                "source": "github_pr",
+                "title": f"PR #{i}",
+                "status": "delivered",
+                "created_unix_secs": 100 + i,
+                "delivered_unix_secs": 100 + i,
+            }
+            for i in range(flow_ctl.MAX_PENDING_EVENTS_LIMIT + 5)
+        ]
+        saved_flow = self.swarm.flow
+        self.swarm.flow = {"sent_events": many, "sent_total": len(many), "sent_capped": False}
+        self.assertEqual(
+            len(flow_ctl.pending_events(self.store, self.swarm, limit=999)["events"]),
+            flow_ctl.MAX_PENDING_EVENTS_LIMIT,
+        )
+        self.assertEqual(len(flow_ctl.pending_events(self.store, self.swarm, limit=0)["events"]), 1)
+        self.swarm.flow = saved_flow
+
         single = flow_ctl.pending_events(self.store, self.swarm, event_key="github_pr:2518:h1")
         self.assertEqual(len(single["events"]), 1)
         self.assertEqual(single["events"][0]["payload"], "body-2518")
@@ -293,6 +315,9 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         claimed = self.store.claim_pending_lead_events([1, 4], now_unix_secs=400)
         self.assertEqual([r["event_key"] for r in claimed], ["github_pr:2518:h1"])
         self.assertEqual(self.store.get_lead_event("github_pr:2522:h1")["status"], "dismissed")
+        # expected_status guard refuses to overwrite a dismissed row that is not 'starting'.
+        self.store.mark_lead_events_status([4], "delivered", 400, expected_status="starting")
+        self.assertEqual(self.store.get_lead_event("github_pr:2522:h1")["status"], "dismissed")
         self.store.mark_lead_events_status([1], "pending", None, expected_status="starting")
 
         self.store.set_meta("lead_session_id", "lead-1")
@@ -315,6 +340,20 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         after_fail = self.store.get_lead_event("github_pr:2518:h1")
         self.assertEqual(after_fail["status"], "pending")
         self.assertIsNone(after_fail["delivered_unix_secs"])
+
+        # Pause landing while get_snapshot() is in flight must abort before claiming or sending.
+        orig_snapshot = self.swarm.get_snapshot
+
+        def pause_during_snapshot() -> dict[str, object]:
+            pathlib.Path(self.config["pause_file"]).write_text("paused\n", encoding="utf-8")
+            return orig_snapshot()
+
+        self.swarm.get_snapshot = pause_during_snapshot  # type: ignore[method-assign]
+        self.assertEqual(self.b.pump_lead_queue_once(now_unix_secs=401), 0)
+        self.assertEqual(len(self.swarm.sent_messages), 0)
+        self.assertEqual(self.store.get_lead_event("github_pr:2518:h1")["status"], "pending")
+        self.swarm.get_snapshot = orig_snapshot  # type: ignore[method-assign]
+        pathlib.Path(self.config["pause_file"]).unlink()
 
         self.swarm.send_message = orig_send  # type: ignore[method-assign]
         delivered = self.b.pump_lead_queue_once(now_unix_secs=402)

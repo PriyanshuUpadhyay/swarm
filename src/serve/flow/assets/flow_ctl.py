@@ -80,7 +80,7 @@ def _chat_row(
     }
 
 
-def list_chats(store: Store, swarm: SwarmClient, limit: int = 30) -> dict[str, Any]:
+def list_chats(store: Store, swarm: SwarmClient, limit: int = DEFAULT_LIST_LIMIT) -> dict[str, Any]:
     """Return metadata of active and recent Swarm chats (both manual and Flow-triggered)."""
     snapshot = swarm.get_snapshot()
     tree = swarm.get_tree()
@@ -184,14 +184,15 @@ def pending_events(
 ) -> dict[str, Any]:
     """Return delivered triggers that do not yet have a recorded Lead decision via `/api/flow`."""
     flow = swarm.get_flow()
-    sent_raw: list[dict[str, Any]] = flow.get("sent_events") or []
-    sent_total = int(flow.get("sent_total", len(sent_raw)))
-    sent_capped = bool(flow.get("sent_capped", False))
+    sent_raw: list[dict[str, Any]] = flow["sent_events"]
+    sent_total: int = flow["sent_total"]
+    sent_capped: bool = flow["sent_capped"]
     capped_limit = max(1, min(limit, MAX_PENDING_EVENTS_LIMIT))
 
     wanted_key = event_key.strip()
     if wanted_key:
         selected = [ev for ev in sent_raw if ev["event_key"] == wanted_key]
+
         if not selected:
             reason = _missing_event_reason(
                 store,
@@ -199,6 +200,7 @@ def pending_events(
                 has_more_sent=sent_total > len(sent_raw),
                 sent_capped=sent_capped,
             )
+
             return {
                 "events": [],
                 "total": 0,

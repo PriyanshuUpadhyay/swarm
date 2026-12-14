@@ -40,7 +40,6 @@ export * from "./flow-machine-types";
 
 const BRANCH_COUNT_LABEL = `${LEAD_BRANCHES.length} possible outcomes`;
 const PRE_LEAD_EXIT_TRACK: StageTrack = ["ended", "bypass", "bypass", "bypass", "bypass"];
-const LEAD_IDLE_GRACE_SECS = 30;
 
 type QueueRowSpec = Pick<
   PendingMachineRow,
@@ -112,12 +111,10 @@ function buildPendingRow(ev: FlowPendingEvent, linked: FlowEvent[]): PendingMach
 function buildSentRow(
   ev: FlowSentEvent,
   linked: FlowEvent[],
-  nowUnixSecs: number,
   paused: boolean,
   leadStatus: LeadChairLiveStatus,
 ): PendingMachineRow {
   const timestampUnixSecs = ev.delivered_unix_secs ?? ev.created_unix_secs;
-  const ageSecs = Math.max(0, nowUnixSecs - timestampUnixSecs);
 
   if (leadStatus === "blocked") {
     return buildQueueRow({
@@ -142,7 +139,7 @@ function buildSentRow(
     }, linked);
   }
 
-  if (leadStatus === "idle" && ageSecs >= LEAD_IDLE_GRACE_SECS) {
+  if (leadStatus === "idle" && ev.stale === true) {
     return buildQueueRow({
       kind: "sent",
       stalled: true,
@@ -372,19 +369,14 @@ export function buildFlowMachine(
   const leadStatus = leadChairLiveStatus(snapshot.lead_session_id, swarmSnapshot);
 
   const sentRows = snapshot.sent_events.map((ev) =>
-    buildSentRow(ev, eventsByItem.get(ev.item_key) ?? [], snapshot.now_unix_secs, snapshot.paused, leadStatus),
+    buildSentRow(ev, eventsByItem.get(ev.item_key) ?? [], snapshot.paused, leadStatus),
   );
   const pendingRows: PendingMachineRow[] = [
     ...snapshot.pending_events.map((ev) => buildPendingRow(ev, eventsByItem.get(ev.item_key) ?? [])),
     ...sentRows,
   ];
   const totalSent = sentCount(snapshot);
-  const loadedStalled = sentRows.filter((row) => row.stalled).length;
-  // sent_events is newest-first; combine server-counted stale rows with page-tail extrapolation when Lead is idle.
-  const offPageStalled = sentRows.at(-1)?.stalled ? Math.max(0, totalSent - sentRows.length) : 0;
-  const stalledCount = leadStatus === "idle"
-    ? Math.max(loadedStalled + offPageStalled, snapshot.sent_stale_total)
-    : 0;
+  const stalledCount = leadStatus === "idle" ? snapshot.sent_stale_total : 0;
 
   const preLeadExits: PreLeadExitRow[] = [];
   const decisionRows: DecisionMachineRow[] = [];

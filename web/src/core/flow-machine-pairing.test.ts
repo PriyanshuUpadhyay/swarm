@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildItemCanvasGraph, buildMapCanvasGraph, resolveCanvasTarget } from "./flow-canvas";
+import { resolveCanvasTarget } from "./flow-canvas";
 import { FLOW_TEST_NOW, makeFlowEvent, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot, rowByKey } from "./flow-fixtures";
 import { buildFlowMachine } from "./flow-machine";
 
@@ -141,23 +141,25 @@ describe("Flow state-machine pairing isolation", () => {
 
     // 5. Superseded matched_intake_keys resolves earlier Canvas targets, merges all loaded intakes into
     //    cross-item follow-up history, and claims every key so fallback decisions cannot steal earlier intakes.
+    const supersededEvents = [
+      makeFlowEvent({
+        event_key: "lead_followup:github_pr:72:s-b@1",
+        item_key: "chat:B",
+        trigger_key: "github_pr:72",
+        matched_intake_key: "ev-72-b",
+        matched_intake_keys: ["ev-72-a", "ev-72-b"],
+        source: "github_pr",
+        received_unix_secs: NOW - 10,
+        disposition: "lead_followup",
+      }),
+      makeFlowEvent({ event_key: "lead_skip:github_pr:72@legacy", item_key: "github_pr:72", source: "github_pr", received_unix_secs: NOW - 5, disposition: "lead_skipped: extra" }),
+      makeFlowEvent({ event_key: "ev-72-b", item_key: "github_pr:72", source: "github_pr", received_unix_secs: NOW - 20, disposition: "sent_to_lead", title: "PR #72 head2" }),
+      makeFlowEvent({ event_key: "ev-72-a", item_key: "github_pr:72", source: "github_pr", received_unix_secs: NOW - 30, disposition: "sent_to_lead", title: "PR #72 head1" }),
+    ];
+
     const supersededModel = buildFlowMachine(makeFlowSnapshot({
       items: [makeFlowItem({ item_key: "chat:B", source: "github_pr", status: "open", swarm_session_id: "s-b", created_unix_secs: NOW - 200 })],
-      events: [
-        makeFlowEvent({
-          event_key: "lead_followup:github_pr:72:s-b@1",
-          item_key: "chat:B",
-          trigger_key: "github_pr:72",
-          matched_intake_key: "ev-72-b",
-          matched_intake_keys: ["ev-72-a", "ev-72-b"],
-          source: "github_pr",
-          received_unix_secs: NOW - 10,
-          disposition: "lead_followup",
-        }),
-        makeFlowEvent({ event_key: "lead_skip:github_pr:72@legacy", item_key: "github_pr:72", source: "github_pr", received_unix_secs: NOW - 5, disposition: "lead_skipped: extra" }),
-        makeFlowEvent({ event_key: "ev-72-b", item_key: "github_pr:72", source: "github_pr", received_unix_secs: NOW - 20, disposition: "sent_to_lead", title: "PR #72 head2" }),
-        makeFlowEvent({ event_key: "ev-72-a", item_key: "github_pr:72", source: "github_pr", received_unix_secs: NOW - 30, disposition: "sent_to_lead", title: "PR #72 head1" }),
-      ],
+      events: supersededEvents,
     }), null);
 
     expect(
@@ -166,16 +168,5 @@ describe("Flow state-machine pairing isolation", () => {
     expect(rowByKey(supersededModel.decisionRows, "chat:B").linkedEvents.map((e) => e.event_key)).toContain("ev-72-a");
     expect(rowByKey(supersededModel.decisionRows, "chat:B").linkedEvents.map((e) => e.event_key)).toContain("ev-72-b");
     expect(rowByKey(supersededModel.decisionRows, "github_pr:72").matchedIntakeKeys).toEqual([]);
-
-    // 6. Blocked Lead chair marks map Hub and pending Lead node waiting rather than working.
-    const blockedLead = buildFlowMachine(makeFlowSnapshot({
-      sent_total: 1,
-      sent_events: [{ event_key: "ev-blk", item_key: "github_pr:73", source: "github_pr", title: "PR #73", status: "delivered", created_unix_secs: NOW - 20, delivered_unix_secs: NOW - 20 }],
-    }), makeSwarmSnapshot("lead-sess-1", [], "blocked"));
-
-    const blockedMap = buildMapCanvasGraph(blockedLead, null, "lead-sess-1", {});
-    expect(blockedMap.nodes.find((n) => n.id === "map:hub")).toMatchObject({ stageState: "waiting", tone: "waiting" });
-    const blockedItem = buildItemCanvasGraph({ kind: "item", rowId: "sent:ev-blk", itemKey: "github_pr:73", eventKey: "ev-blk" }, blockedLead, "lead-sess-1", {});
-    expect(blockedItem.nodes.find((n) => n.id === "lead:shared")).toMatchObject({ subtitle: "waiting", stageState: "waiting" });
   });
 });

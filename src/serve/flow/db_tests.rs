@@ -341,6 +341,7 @@ async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delay
     // Verify boundary backfill superseded both dropped A1 & A2 and preserved distinct same-second C1/C2 pairings.
     let conn = Connection::open(dir.join("state.sqlite")).unwrap();
     let sent_res = super::db_sent::read_sent_events(&conn, 1000).unwrap();
+
     assert_eq!(
         sent_res.matched_handoffs["lead_skip:github_pr:1@3"].intake_keys,
         vec!["ev-a1", "ev-a2"]

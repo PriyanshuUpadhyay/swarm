@@ -176,20 +176,38 @@ def _release_claimed_on_error(
         )
 
 
+def _now_ts(now_unix_secs: float | None) -> float:
+    return time.time() if now_unix_secs is None else now_unix_secs
+
+
+def _claim_batch(
+    bridge: Bridge, pending: list[dict[str, Any]], now_unix_secs: float | None
+) -> tuple[list[dict[str, Any]], list[int], str, int] | None:
+    if bridge.is_paused():
+        return None
+
+    selected, _ = _select_batch(bridge, pending)
+    claim_ts = int(_now_ts(now_unix_secs))
+    claimed = bridge.store.claim_pending_lead_events([int(e["id"]) for e in selected], claim_ts)
+    if not claimed:
+        return None
+
+    claimed_ids = [int(e["id"]) for e in claimed]
+    _, batch_text = _select_batch(bridge, claimed)
+    return claimed, claimed_ids, batch_text, claim_ts
+
+
 def _start_new_lead(
     bridge: Bridge, pending: list[dict[str, Any]], now_unix_secs: float | None
 ) -> int:
-    selected, _ = _select_batch(bridge, pending)
-    claim_ts = int(time.time() if now_unix_secs is None else now_unix_secs)
-    claimed = bridge.store.claim_pending_lead_events([int(e["id"]) for e in selected], claim_ts)
-    if not claimed:
+    batch = _claim_batch(bridge, pending, now_unix_secs)
+    if batch is None:
         return 0
 
-    claimed_ids = [int(e["id"]) for e in claimed]
+    claimed, claimed_ids, batch_text, claim_ts = batch
     role = bridge.swarm_role("slack_mention")
 
     try:
-        _, batch_text = _select_batch(bridge, claimed)
         prompt = _render_lead_bootstrap(bridge, batch_text)
         start_id = bridge.swarm.begin_chat(
             cwd=bridge.project_cwd(),
@@ -210,8 +228,7 @@ def _start_new_lead(
 
 
 def _pump_lead_queue_locked(bridge: Bridge, now_unix_secs: float | None) -> int:
-    resolve_now = time.time() if now_unix_secs is None else now_unix_secs
-    _resolve_starting_lead(bridge, resolve_now)
+    _resolve_starting_lead(bridge, _now_ts(now_unix_secs))
     if bridge.store.get_meta(LEAD_META_START) or bridge.is_paused():
         return 0
 
@@ -227,6 +244,9 @@ def _pump_lead_queue_locked(bridge: Bridge, now_unix_secs: float | None) -> int:
         snapshot = bridge.swarm.get_snapshot()
     except Exception:
         LOG.exception("swarm snapshot failed while pumping lead queue")
+        return 0
+
+    if bridge.is_paused():
         return 0
 
     exists, alive, state = _lead_chair_status(snapshot, lead_sid)
@@ -248,14 +268,11 @@ def _pump_lead_queue_locked(bridge: Bridge, now_unix_secs: float | None) -> int:
         return 0
 
     # Sample delivery timestamp after get_snapshot() returns so slow snapshots never backdate a new handoff.
-    selected, _ = _select_batch(bridge, pending)
-    claim_ts = int(time.time() if now_unix_secs is None else now_unix_secs)
-    claimed = bridge.store.claim_pending_lead_events([int(e["id"]) for e in selected], claim_ts)
-    if not claimed:
+    batch = _claim_batch(bridge, pending, now_unix_secs)
+    if batch is None:
         return 0
 
-    claimed_ids = [int(e["id"]) for e in claimed]
-    _, batch_text = _select_batch(bridge, claimed)
+    claimed, claimed_ids, batch_text, claim_ts = batch
 
     try:
         bridge.swarm.send_message(lead_sid, batch_text)

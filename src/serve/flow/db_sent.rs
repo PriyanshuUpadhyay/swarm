@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-const SENT_SCAN_LIMIT: usize = 500;
+pub(super) const SENT_SCAN_LIMIT: usize = 500;
 const BOUNDARY_BACKFILL_LIMIT: i64 = 50;
 const LEAD_IDLE_GRACE_SECS: i64 = 30;
 
@@ -21,21 +21,35 @@ pub(super) struct MatchedHandoff {
 
 pub(super) type MatchedHandoffs = HashMap<String, MatchedHandoff>;
 
-struct SentCandidate {
-    id: i64,
+struct HandoffMeta {
     event_key: String,
-    item_key: String,
-    source: String,
     title: String,
-    status: String,
     created_unix_secs: i64,
     delivered_unix_secs: Option<i64>,
+    intake_rowid: Option<i64>,
 }
 
-impl SentCandidate {
+impl HandoffMeta {
     fn handoff_ts(&self) -> i64 {
         self.delivered_unix_secs.unwrap_or(self.created_unix_secs)
     }
+
+    fn is_stale(&self, now_unix_secs: i64) -> bool {
+        now_unix_secs.saturating_sub(self.handoff_ts()) >= LEAD_IDLE_GRACE_SECS
+    }
+
+    fn eligible_for(&self, dec: &ResolutionEntry) -> bool {
+        let ts = self.handoff_ts();
+        ts < dec.0 || (ts == dec.0 && self.intake_rowid.is_none_or(|r| r <= dec.1))
+    }
+}
+
+struct SentCandidate {
+    id: i64,
+    item_key: String,
+    source: String,
+    status: String,
+    meta: HandoffMeta,
 }
 
 #[derive(Default)]
@@ -44,9 +58,21 @@ pub(super) struct SentReadResult {
     pub(super) sent_total: i64,
     pub(super) sent_stale_total: i64,
     pub(super) sent_capped: bool,
-    pub(super) scanned_keys: HashSet<String>,
     pub(super) unresolved_keys: HashSet<String>,
     pub(super) matched_handoffs: MatchedHandoffs,
+}
+
+pub(super) struct SentResolutionKeys {
+    pub(super) scanned_keys: HashSet<String>,
+    pub(super) unresolved_keys: HashSet<String>,
+}
+
+#[derive(Default)]
+struct ResolvedSent {
+    unresolved: Vec<SentCandidate>,
+    sent_capped: bool,
+    scanned_keys: HashSet<String>,
+    matched_handoffs: MatchedHandoffs,
 }
 
 fn upsert_matched_handoff(
@@ -70,6 +96,87 @@ fn upsert_matched_handoff(
         });
 }
 
+fn record_matched_handoffs<T>(
+    dec: &ResolutionEntry,
+    slice: &[T],
+    meta_of: impl Fn(&T) -> &HandoffMeta,
+    matched_handoffs: &mut MatchedHandoffs,
+) {
+    let Some(dec_key) = &dec.2 else {
+        return;
+    };
+    let Some(latest) = slice.last().map(&meta_of) else {
+        return;
+    };
+
+    let keys = slice.iter().map(|h| meta_of(h).event_key.clone()).collect();
+    upsert_matched_handoff(
+        matched_handoffs,
+        dec_key,
+        latest.event_key.clone(),
+        latest.title.clone(),
+        keys,
+    );
+}
+
+/// Pair chronologically ordered handoffs with decisions for one item.
+/// A decision at (T, rowid) supersedes all earlier eligible handoffs while keeping later
+/// deliveries (including same-second intakes inserted after the decision) unresolved.
+fn pair_handoffs<T>(
+    handoffs: &[T],
+    meta_of: impl Fn(&T) -> &HandoffMeta,
+    decisions: &[ResolutionEntry],
+    skip_decision: impl Fn(usize) -> bool,
+    mut on_match: impl FnMut(usize, &[T]),
+) -> usize {
+    let mut cur = 0usize;
+    let mut j = 0usize;
+
+    while j < decisions.len() && cur < handoffs.len() {
+        let d_ts = decisions[j].0;
+        let mut same_ts_end = j + 1;
+        while same_ts_end < decisions.len() && decisions[same_ts_end].0 == d_ts {
+            same_ts_end += 1;
+        }
+
+        let active: Vec<usize> = (j..same_ts_end).filter(|&i| !skip_decision(i)).collect();
+        let fallback = [same_ts_end - 1];
+        let targets: &[usize] = if active.is_empty() {
+            &fallback
+        } else {
+            &active
+        };
+
+        let count = targets.len();
+        for (offset, &dec_idx) in targets.iter().enumerate() {
+            let mut avail_end = cur;
+            while avail_end < handoffs.len()
+                && meta_of(&handoffs[avail_end]).eligible_for(&decisions[dec_idx])
+            {
+                avail_end += 1;
+            }
+
+            let remaining_avail = avail_end - cur;
+            if remaining_avail == 0 {
+                continue;
+            }
+
+            let take = if count - offset == 1 {
+                remaining_avail
+            } else {
+                1
+            };
+
+            on_match(dec_idx, &handoffs[cur..cur + take]);
+            cur += take;
+        }
+
+        j = same_ts_end;
+    }
+
+    cur
+}
+
 fn consume_boundary_handoffs(
     conn: &Connection,
     max_dropped_id: i64,
@@ -85,8 +192,8 @@ fn consume_boundary_handoffs(
         if let Some((key, _)) = resolved.get_key_value(&c.item_key) {
             earliest_by_key
                 .entry(key.as_str())
-                .and_modify(|ts| *ts = (*ts).min(c.created_unix_secs))
-                .or_insert(c.created_unix_secs);
+                .and_modify(|ts| *ts = (*ts).min(c.meta.created_unix_secs))
+                .or_insert(c.meta.created_unix_secs);
         }
     }
     if earliest_by_key.is_empty() {
@@ -107,15 +214,20 @@ fn consume_boundary_handoffs(
          WHERE {NON_SEEDED_THREADS} AND item_key = ?1 AND created_unix_secs < ?2"
     ))?;
     let mut dropped_stmt = conn.prepare(
-        "SELECT event_key, title, created_unix_secs, delivered_unix_secs FROM lead_queue \
-         WHERE status = 'delivered' AND item_key = ?1 AND id <= ?2 AND created_unix_secs > ?3 \
-         ORDER BY COALESCE(delivered_unix_secs, created_unix_secs) ASC, created_unix_secs ASC, id ASC LIMIT ?4",
+        "SELECT q.event_key, q.title, q.created_unix_secs, q.delivered_unix_secs, e.rowid \
+         FROM lead_queue q \
+         LEFT JOIN events e ON e.event_key = q.event_key \
+         WHERE q.status = 'delivered' AND q.item_key = ?1 AND q.id <= ?2 \
+           AND COALESCE(q.delivered_unix_secs, q.created_unix_secs) > ?3 \
+         ORDER BY COALESCE(q.delivered_unix_secs, q.created_unix_secs) ASC, \
+                  COALESCE(e.rowid, 0) ASC, q.created_unix_secs ASC, q.id ASC LIMIT ?4",
     )?;
 
     for (key, earliest_ts) in earliest_by_key {
         let Some(list) = resolved.get(key) else {
             continue;
         };
+
         let skip_exact = format!("{LEAD_SKIP_PREFIX}{key}");
         let skip_at = format!("{LEAD_SKIP_PREFIX}{key}@");
         let notify_at = format!("{LEAD_NOTIFY_PREFIX}{key}@");
@@ -145,191 +257,56 @@ fn consume_boundary_handoffs(
             .query_map(
                 rusqlite::params![key, max_dropped_id, after_ts, BOUNDARY_BACKFILL_LIMIT],
                 |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, Option<i64>>(3)?,
-                    ))
+                    Ok(HandoffMeta {
+                        event_key: r.get(0)?,
+                        title: r.get(1)?,
+                        created_unix_secs: r.get(2)?,
+                        delivered_unix_secs: r.get(3)?,
+                        intake_rowid: r.get(4)?,
+                    })
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let mut d_idx = 0usize;
-        let mut j = 0usize;
-
-        while j < list.len() && d_idx < dropped.len() {
-            let d_ts = list[j].0;
-            let mut same_ts_end = j + 1;
-            while same_ts_end < list.len() && list[same_ts_end].0 == d_ts {
-                same_ts_end += 1;
-            }
-
-            let mut avail_end = d_idx;
-            while avail_end < dropped.len() {
-                let handoff_ts = dropped[avail_end].3.unwrap_or(dropped[avail_end].2);
-                if handoff_ts > d_ts {
-                    break;
-                }
-                avail_end += 1;
-            }
-
-            if avail_end > d_idx {
-                let mut cur = d_idx;
-                let count = same_ts_end - j;
-
-                for offset in 0..count {
-                    let remaining_avail = avail_end - cur;
-                    if remaining_avail == 0 {
-                        break;
-                    }
-                    let take = if count - offset == 1 {
-                        remaining_avail
-                    } else {
-                        1
-                    };
-
-                    let dec_idx = j + offset;
-                    dropped_matched.insert((key.to_owned(), dec_idx));
-                    if let Some(dec_key) = &list[dec_idx].2 {
-                        let slice = &dropped[cur..cur + take];
-                        let latest = &slice[slice.len() - 1];
-                        let keys = slice.iter().map(|r| r.0.clone()).collect();
-                        upsert_matched_handoff(
-                            matched_handoffs,
-                            dec_key,
-                            latest.0.clone(),
-                            latest.1.clone(),
-                            keys,
-                        );
-                    }
-                    cur += take;
-                }
-
-                d_idx = cur;
-            }
-
-            j = same_ts_end;
-        }
+        pair_handoffs(
+            &dropped,
+            |h| h,
+            list,
+            |_| false,
+            |dec_idx, slice| {
+                dropped_matched.insert((key.to_owned(), dec_idx));
+                record_matched_handoffs(&list[dec_idx], slice, |h| h, matched_handoffs);
+            },
+        );
     }
 
     Ok(dropped_matched)
 }
 
-fn record_matched_handoffs(
-    dec: &ResolutionEntry,
-    slice: &[SentCandidate],
-    matched_handoffs: &mut MatchedHandoffs,
-) {
-    let Some(dec_key) = &dec.2 else {
-        return;
-    };
-    let Some(latest) = slice.last() else {
-        return;
-    };
-
-    let keys = slice.iter().map(|c| c.event_key.clone()).collect();
-    upsert_matched_handoff(
-        matched_handoffs,
-        dec_key,
-        latest.event_key.clone(),
-        latest.title.clone(),
-        keys,
-    );
-}
-
-/// Resolve one item's delivered handoffs chronologically.
-/// A decision at timestamp T supersedes every handoff delivered at or before T (while keeping
-/// deliveries after T unresolved). Same-second decisions pair 1-to-1 when enough handoffs exist.
-fn resolve_item_candidates(
-    key: &str,
-    candidates: &[SentCandidate],
-    decisions: &[ResolutionEntry],
-    dropped_matched: &HashSet<(String, usize)>,
-    matched_handoffs: &mut MatchedHandoffs,
-) -> usize {
-    let mut c_idx = 0usize;
-    let mut j = 0usize;
-
-    while j < decisions.len() && c_idx < candidates.len() {
-        let d_ts = decisions[j].0;
-        let mut same_ts_end = j + 1;
-        while same_ts_end < decisions.len() && decisions[same_ts_end].0 == d_ts {
-            same_ts_end += 1;
-        }
-
-        let mut avail_end = c_idx;
-        while avail_end < candidates.len() && candidates[avail_end].handoff_ts() <= d_ts {
-            avail_end += 1;
-        }
-
-        if avail_end > c_idx {
-            // Prefer decisions not already paired to a dropped pre-window handoff at the same second.
-            let unclaimed: Vec<usize> = (j..same_ts_end)
-                .filter(|idx| !dropped_matched.contains(&(key.to_owned(), *idx)))
-                .collect();
-
-            if unclaimed.is_empty() {
-                record_matched_handoffs(
-                    &decisions[same_ts_end - 1],
-                    &candidates[c_idx..avail_end],
-                    matched_handoffs,
-                );
-                c_idx = avail_end;
-            } else {
-                let mut cur = c_idx;
-                let count = unclaimed.len();
-
-                for (offset, &dec_idx) in unclaimed.iter().enumerate() {
-                    let remaining_avail = avail_end - cur;
-                    if remaining_avail == 0 {
-                        break;
-                    }
-                    let take = if count - offset == 1 {
-                        remaining_avail
-                    } else {
-                        1
-                    };
-
-                    record_matched_handoffs(
-                        &decisions[dec_idx],
-                        &candidates[cur..cur + take],
-                        matched_handoffs,
-                    );
-                    cur += take;
-                }
-
-                c_idx = cur;
-            }
-        }
-
-        j = same_ts_end;
-    }
-
-    c_idx
-}
-
-pub(super) fn read_sent_events(
-    conn: &Connection,
-    now_unix_secs: i64,
-) -> rusqlite::Result<SentReadResult> {
-    // Fetch SENT_SCAN_LIMIT + 1 delivered rows via idx_lead_queue_status_id(status, id) so >500 sets sent_capped.
+fn resolve_sent_candidates(conn: &Connection) -> rusqlite::Result<ResolvedSent> {
+    // Fetch SENT_SCAN_LIMIT + 1 delivered rows via idx_lead_queue_status_id(status, id) so overflow sets sent_capped.
     let mut stmt = conn.prepare(
-        "SELECT id, event_key, item_key, source, title, status, created_unix_secs, delivered_unix_secs \
-         FROM lead_queue WHERE status = 'delivered' ORDER BY id DESC LIMIT ?1",
+        "SELECT q.id, q.event_key, q.item_key, q.source, q.title, q.status, \
+                q.created_unix_secs, q.delivered_unix_secs, e.rowid \
+         FROM lead_queue q \
+         LEFT JOIN events e ON e.event_key = q.event_key \
+         WHERE q.status = 'delivered' ORDER BY q.id DESC LIMIT ?1",
     )?;
 
     let mut candidates = stmt
         .query_map([(SENT_SCAN_LIMIT + 1) as i64], |row| {
             Ok(SentCandidate {
                 id: row.get(0)?,
-                event_key: row.get(1)?,
                 item_key: row.get(2)?,
                 source: row.get(3)?,
-                title: row.get(4)?,
                 status: row.get(5)?,
-                created_unix_secs: row.get(6)?,
-                delivered_unix_secs: row.get(7)?,
+                meta: HandoffMeta {
+                    event_key: row.get(1)?,
+                    title: row.get(4)?,
+                    created_unix_secs: row.get(6)?,
+                    delivered_unix_secs: row.get(7)?,
+                    intake_rowid: row.get(8)?,
+                },
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -341,19 +318,22 @@ pub(super) fn read_sent_events(
         sent_capped = true;
     }
 
-    let Some(min_created) = candidates.iter().map(|c| c.created_unix_secs).min() else {
-        return Ok(SentReadResult::default());
+    let Some(min_created) = candidates.iter().map(|c| c.meta.created_unix_secs).min() else {
+        return Ok(ResolvedSent::default());
     };
     let (resolved, cutoff_ts) = read_resolution_events(conn, min_created)?;
 
     // Drop candidates at or below a resolution-scan cutoff so truncated history never reports false unresolved handoffs.
     if let Some(cutoff) = cutoff_ts {
         let before = candidates.len();
-        candidates.retain(|c| c.created_unix_secs > cutoff);
+        candidates.retain(|c| c.meta.created_unix_secs > cutoff);
         sent_capped = sent_capped || candidates.len() < before;
     }
 
-    let scanned_keys: HashSet<String> = candidates.iter().map(|c| c.event_key.clone()).collect();
+    let scanned_keys: HashSet<String> = candidates
+        .iter()
+        .map(|c| c.meta.event_key.clone())
+        .collect();
 
     let mut matched_handoffs: MatchedHandoffs = HashMap::new();
     let dropped_matched = if let Some(max_dropped_id) = dropped_id {
@@ -384,42 +364,96 @@ pub(super) fn read_sent_events(
     }
 
     for (key, (decisions, mut item_candidates)) in by_item {
-        item_candidates.sort_by_key(|c| (c.handoff_ts(), c.created_unix_secs, c.id));
-        let resolved_count = resolve_item_candidates(
-            key,
+        item_candidates.sort_by_key(|c| {
+            (
+                c.meta.handoff_ts(),
+                c.meta.intake_rowid.unwrap_or(i64::MIN),
+                c.meta.created_unix_secs,
+                c.id,
+            )
+        });
+
+        let resolved_count = pair_handoffs(
             &item_candidates,
+            |c| &c.meta,
             decisions,
-            &dropped_matched,
-            &mut matched_handoffs,
+            |idx| dropped_matched.contains(&(key.to_owned(), idx)),
+            |dec_idx, slice| {
+                record_matched_handoffs(
+                    &decisions[dec_idx],
+                    slice,
+                    |c| &c.meta,
+                    &mut matched_handoffs,
+                );
+            },
         );
         unresolved.extend(item_candidates.into_iter().skip(resolved_count));
     }
 
-    unresolved.sort_by(|a, b| {
-        b.handoff_ts()
-            .cmp(&a.handoff_ts())
+    Ok(ResolvedSent {
+        unresolved,
+        sent_capped,
+        scanned_keys,
+        matched_handoffs,
+    })
+}
+
+pub(super) fn read_sent_resolution_keys(conn: &Connection) -> rusqlite::Result<SentResolutionKeys> {
+    let resolved = resolve_sent_candidates(conn)?;
+    let unresolved_keys = resolved
+        .unresolved
+        .into_iter()
+        .map(|c| c.meta.event_key)
+        .collect();
+
+    Ok(SentResolutionKeys {
+        scanned_keys: resolved.scanned_keys,
+        unresolved_keys,
+    })
+}
+
+pub(super) fn read_sent_events(
+    conn: &Connection,
+    now_unix_secs: i64,
+) -> rusqlite::Result<SentReadResult> {
+    let mut resolved = resolve_sent_candidates(conn)?;
+
+    resolved.unresolved.sort_by(|a, b| {
+        b.meta
+            .handoff_ts()
+            .cmp(&a.meta.handoff_ts())
             .then_with(|| b.id.cmp(&a.id))
     });
 
-    let sent_total = unresolved.len() as i64;
-    let sent_stale_total = unresolved
+    let sent_total = resolved.unresolved.len() as i64;
+    let sent_stale_total = resolved
+        .unresolved
         .iter()
-        .filter(|c| now_unix_secs.saturating_sub(c.handoff_ts()) >= LEAD_IDLE_GRACE_SECS)
+        .filter(|c| c.meta.is_stale(now_unix_secs))
         .count() as i64;
-    let unresolved_keys: HashSet<String> = unresolved.iter().map(|c| c.event_key.clone()).collect();
+    let unresolved_keys: HashSet<String> = resolved
+        .unresolved
+        .iter()
+        .map(|c| c.meta.event_key.clone())
+        .collect();
 
-    let sent_events = unresolved
+    let sent_events = resolved
+        .unresolved
         .into_iter()
         .take(PAGE_LIMIT)
         .map(|c| {
+            let stale = c.meta.is_stale(now_unix_secs);
             queue_row_json(
-                &c.event_key,
+                &c.meta.event_key,
                 &c.item_key,
                 &c.source,
-                &c.title,
+                &c.meta.title,
                 &c.status,
-                c.created_unix_secs,
-                QueueTime::Delivered(c.delivered_unix_secs),
+                c.meta.created_unix_secs,
+                QueueTime::Delivered {
+                    ts: c.meta.delivered_unix_secs,
+                    stale,
+                },
             )
         })
         .collect();
@@ -428,9 +462,8 @@ pub(super) fn read_sent_events(
         sent_events,
         sent_total,
         sent_stale_total,
-        sent_capped,
-        scanned_keys,
+        sent_capped: resolved.sent_capped,
         unresolved_keys,
-        matched_handoffs,
+        matched_handoffs: resolved.matched_handoffs,
     })
 }

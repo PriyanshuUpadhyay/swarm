@@ -3,20 +3,25 @@
 #[cfg(test)]
 mod contract_tests;
 mod db;
+mod db_actions;
 mod db_decisions;
 mod db_sent;
 #[cfg(test)]
 mod db_tests;
+#[cfg(test)]
+mod db_tests_sent;
 mod setup;
 #[cfg(test)]
 mod tests;
 
 use super::background::live_agents;
 use super::*;
-use db::{FlowDbState, QueueActionError, dismiss_lead_event, read_sqlite, resend_lead_event};
+use db::{FlowDbState, read_sqlite};
+use db_actions::{QueueActionError, dismiss_lead_event, resend_lead_event};
 use swarm::agent_state::AgentState;
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
+const PUMP_TOKEN_FILE: &str = "pump-token";
 const MAX_EVENT_KEY_BYTES: usize = 512;
 
 fn child_worker_holds_delivery(agent: &Value) -> bool {
@@ -160,7 +165,7 @@ fn snapshot_after_pause(app: &App, dir: &Path, paused: bool) -> Json<Value> {
 }
 
 fn read_pump_token(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join("pump-token"))
+    std::fs::read_to_string(dir.join(PUMP_TOKEN_FILE))
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -219,64 +224,66 @@ fn map_queue_action_error(err: QueueActionError) -> ApiError {
     }
 }
 
-pub(super) async fn resend_event(
-    State(app): State<App>,
+async fn run_queue_action(
+    app: App,
     body: Result<Json<EventKeyBody>, JsonRejection>,
+    join_err_msg: &'static str,
+    action: impl FnOnce(&Path, &str) -> Result<(), QueueActionError> + Send + 'static,
 ) -> Result<Json<Value>, ApiError> {
     let event_key = parse_event_key(body)?;
 
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
-        let now = swarm::now() as i64;
-        let changed = resend_lead_event(&dir.join("state.sqlite"), &event_key, now)
-            .map_err(map_queue_action_error)?;
-
-        let cfg = setup::load_config(&dir).ok().flatten();
-        let paused = pause_path(&dir, cfg.as_ref()).exists();
-        if changed
-            && !paused
-            && setup::probe_enabled()
-            && let Some(cfg) = cfg.as_ref()
-            && let Some(pump_token) = read_pump_token(&dir)
-        {
-            setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
-        }
+        action(&dir, &event_key).map_err(map_queue_action_error)?;
 
         read_snapshot_inner(&app, true)
             .map(Json)
             .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
     })
     .await
-    .map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not resend Flow event",
-        )
-    })?
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, join_err_msg))?
+}
+
+pub(super) async fn resend_event(
+    State(app): State<App>,
+    body: Result<Json<EventKeyBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    run_queue_action(
+        app,
+        body,
+        "Could not resend Flow event",
+        |dir, event_key| {
+            let now = swarm::now() as i64;
+            let changed = resend_lead_event(&dir.join("state.sqlite"), event_key, now)?;
+
+            let cfg = setup::load_config(dir).ok().flatten();
+            let paused = pause_path(dir, cfg.as_ref()).exists();
+            if changed
+                && !paused
+                && setup::probe_enabled()
+                && let Some(cfg) = cfg.as_ref()
+                && let Some(pump_token) = read_pump_token(dir)
+            {
+                setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
+            }
+
+            Ok(())
+        },
+    )
+    .await
 }
 
 pub(super) async fn dismiss_event(
     State(app): State<App>,
     body: Result<Json<EventKeyBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let event_key = parse_event_key(body)?;
-
-    tokio::task::spawn_blocking(move || {
-        let dir = bridge_dir(&app);
-        dismiss_lead_event(&dir.join("state.sqlite"), &event_key)
-            .map_err(map_queue_action_error)?;
-
-        read_snapshot_inner(&app, true)
-            .map(Json)
-            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
-    })
+    run_queue_action(
+        app,
+        body,
+        "Could not dismiss Flow event",
+        |dir, event_key| dismiss_lead_event(&dir.join("state.sqlite"), event_key),
+    )
     .await
-    .map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not dismiss Flow event",
-        )
-    })?
 }
 
 pub(super) async fn pause(

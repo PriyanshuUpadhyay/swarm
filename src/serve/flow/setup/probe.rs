@@ -36,8 +36,11 @@ pub(super) fn run_cmd(
     }
 }
 
-fn send_bridge_request(host: &str, port: u16, req: &str) -> Option<String> {
-    let addr = format!("{host}:{port}").parse::<SocketAddr>().ok()?;
+fn bridge_addr(host: &str, port: u16) -> Option<SocketAddr> {
+    format!("{host}:{port}").parse::<SocketAddr>().ok()
+}
+
+fn send_bridge_request(addr: SocketAddr, req: &str) -> Option<String> {
     let deadline = Instant::now() + HEALTH_TIMEOUT;
     let mut stream = TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT).ok()?;
 
@@ -66,13 +69,16 @@ fn send_bridge_request(host: &str, port: u16, req: &str) -> Option<String> {
 }
 
 pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool {
+    let Some(addr) = bridge_addr(host, port) else {
+        return false;
+    };
     let req = format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-    send_bridge_request(host, port, &req)
+    send_bridge_request(addr, &req)
         .is_some_and(|reply| reply.contains("200 OK") && reply.contains("\"mode\": \"swarm\""))
 }
 
 pub(in crate::serve::flow) fn nudge_bridge_pump(host: &str, port: u16, token: &str) {
-    let Ok(addr) = format!("{host}:{port}").parse::<SocketAddr>() else {
+    let Some(addr) = bridge_addr(host, port) else {
         return;
     };
     if !addr.ip().is_loopback() {
@@ -82,7 +88,7 @@ pub(in crate::serve::flow) fn nudge_bridge_pump(host: &str, port: u16, token: &s
     let req = format!(
         "POST /pump HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
-    let _ = send_bridge_request(host, port, &req);
+    let _ = send_bridge_request(addr, &req);
 }
 
 pub(in crate::serve::flow) fn probe_launchd_running(label: &str) -> bool {

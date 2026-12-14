@@ -262,13 +262,21 @@ async fn flow_pause_resume_and_sqlite_projection() {
     assert_eq!(resumed["paused"], false);
 }
 
-#[test]
-fn probe_bridge_health_reads_split_header_and_body_writes() {
+fn serve_once(
+    handler: impl FnOnce(&mut std::net::TcpStream) + Send + 'static,
+) -> (u16, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
+        handler(&mut stream);
+    });
+    (port, server)
+}
+
+#[test]
+fn probe_bridge_health_reads_split_header_and_body_writes() {
+    let (port, server) = serve_once(|stream| {
         let mut req = [0u8; 256];
         let _ = stream.read(&mut req);
         let body = r#"{"ok": true, "mode": "swarm"}"#;
@@ -288,12 +296,8 @@ fn probe_bridge_health_reads_split_header_and_body_writes() {
 
 #[test]
 fn nudge_bridge_pump_sends_bearer_token() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel();
-
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+    let (port, server) = serve_once(move |stream| {
         let mut req = [0u8; 512];
         let n = stream.read(&mut req).unwrap();
         let text = String::from_utf8_lossy(&req[..n]).into_owned();
@@ -488,67 +492,4 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
         .map(Result::unwrap)
         .collect();
     assert!(fk_violations.is_empty(), "FK violations: {fk_violations:?}");
-}
-
-#[tokio::test]
-async fn flow_later_lead_decision_supersedes_earlier_unanswered_deliveries_for_same_item() {
-    let fixture = Fixture::new();
-    let dir = super::bridge_dir(&fixture.app);
-    std::fs::create_dir_all(&dir).unwrap();
-
-    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
-    conn.execute_batch(FLOW_SCHEMA).unwrap();
-
-    // Exact PR #2519 timeline: head1 delivered with no decision, head2 spawned, head3 followed up.
-    // Plus PR #2520 busy-Lead race (with two decisions at 210 & 211 and a dismissed predecessor):
-    // head2 created@201 delivered@215 AFTER decisions must stay unresolved.
-
-    conn.execute_batch(
-        "INSERT INTO lead_queue VALUES
-            (1, 'github_pr:2519:head1', 'github_pr', 'github_pr:2519', 'PR #2519 h1', '{}', 'delivered', 100, 100),
-            (2, 'github_pr:2519:head2', 'github_pr', 'github_pr:2519', 'PR #2519 h2', '{}', 'delivered', 200, 200),
-            (3, 'github_pr:2519:head3', 'github_pr', 'github_pr:2519', 'PR #2519 h3', '{}', 'delivered', 300, 300),
-            (4, 'github_pr:2520:head0', 'github_pr', 'github_pr:2520', 'PR #2520 h0', '{}', 'dismissed', 190, 190),
-            (5, 'github_pr:2520:head1', 'github_pr', 'github_pr:2520', 'PR #2520 h1', '{}', 'delivered', 200, 200),
-            (6, 'github_pr:2520:head2', 'github_pr', 'github_pr:2520', 'PR #2520 h2', '{}', 'delivered', 201, 215);",
-    )
-    .unwrap();
-
-    conn.execute_batch(
-        "INSERT INTO threads (item_key, source, status, created_unix_secs, replied_unix_secs, swarm_start_id, swarm_session_id, chat_title) VALUES
-            ('github_pr:2519', 'github_pr', 'replied', 310, 350, 'start-2519', 'sess2519-full', 'PR #2519');
-         INSERT INTO events VALUES
-            ('github_pr:2519:head1', NULL, 'github_pr', 100, 'queued_for_lead'),
-            ('github_pr:2519:head2', NULL, 'github_pr', 200, 'queued_for_lead'),
-            ('lead_spawn:github_pr:2519:start-2519', 'github_pr:2519', 'github_pr', 210, 'lead_spawned'),
-            ('github_pr:2519:head3', NULL, 'github_pr', 300, 'queued_for_lead'),
-            ('lead_followup:github_pr:2519:sess2519@310', 'github_pr:2519', 'github_pr', 310, 'lead_followup'),
-            ('lead_skip:github_pr:2520@210', NULL, 'github_pr', 210, 'lead_skipped: dup'),
-            ('lead_skip:github_pr:2520@211', NULL, 'github_pr', 211, 'lead_skipped: dup2');",
-    )
-    .unwrap();
-
-    drop(conn);
-
-    let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
-    let sent_keys: Vec<&str> = snap["sent_events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|e| e["event_key"].as_str())
-        .collect();
-
-    assert_eq!(sent_keys, vec!["github_pr:2520:head2"]);
-
-    let spawn_ev = snap["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["event_key"] == "lead_spawn:github_pr:2519:start-2519")
-        .expect("spawn event present");
-    assert_eq!(spawn_ev["matched_intake_key"], "github_pr:2519:head2");
-    assert_eq!(
-        spawn_ev["matched_intake_keys"],
-        json!(["github_pr:2519:head1", "github_pr:2519:head2"])
-    );
 }
