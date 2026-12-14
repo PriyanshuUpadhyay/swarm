@@ -20,6 +20,13 @@ pub struct Meta {
     pub source_tool_use_id: Option<String>,
 }
 
+/// Native evidence that cannot be recovered from a display preview.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Handoff {
+    OwnerCommand(Box<str>),
+    Incomplete(&'static str),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedEvent {
     #[serde(flatten)]
@@ -27,6 +34,8 @@ pub struct NormalizedEvent {
     pub meta: Option<Meta>,
     #[serde(default, skip_serializing_if = "crate::view::is_false")]
     pub codex_mirror: bool,
+    #[serde(skip)]
+    pub(super) handoff: Option<Handoff>,
 }
 
 impl From<Event> for NormalizedEvent {
@@ -35,6 +44,7 @@ impl From<Event> for NormalizedEvent {
             event,
             meta: None,
             codex_mirror: false,
+            handoff: None,
         }
     }
 }

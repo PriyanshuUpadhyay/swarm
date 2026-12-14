@@ -2,7 +2,7 @@
 use super::*;
 use crate::view::ToolState;
 use view::RowKind;
-use view::event::{Answer, Question};
+use view::event::{Answer, Handoff, Question};
 
 impl ReaderRows {
     /// Joined rows before display folds and byte anchors.
@@ -30,8 +30,13 @@ impl ReaderRows {
             return Some("The transcript has queued input. Check it before resuming.");
         }
 
+        let mut undelivered = HashMap::new();
         for record in self.records.values() {
             let event = &record.event.event;
+            if let Some(Handoff::Incomplete(reason)) = &record.event.handoff {
+                return Some(reason);
+            }
+
             if matches!(event, Event::Unknown { .. }) {
                 return Some("The transcript has an unreadable record. Check it before resuming.");
             }
@@ -41,18 +46,54 @@ impl ReaderRows {
                 );
             }
 
-            if matches!(event.queue_op(), Some(("enqueue", None))) {
-                return Some(
-                    "A queued message has no readable content. Check the original transcript.",
-                );
+            // Dequeue and remove only record that input left Claude's queue. Require a
+            // matching user message or human attachment, unless the owner pulled it back.
+            let session = record.event.session_id();
+            let received = match event.queue_op() {
+                Some(("enqueue", Some(text))) if !text.trim().is_empty() => {
+                    if view::queue::is_owner(text) {
+                        *undelivered.entry((session, text)).or_insert(0usize) += 1;
+                    }
+                    continue;
+                }
+                Some(("enqueue", _)) => {
+                    return Some(
+                        "A queued message has no readable content. Check the original transcript.",
+                    );
+                }
+
+                Some(("popAll", Some(text))) => text,
+                _ if matches!(event, Event::UserMessageChunk { .. })
+                    || matches!(event.system_kind(), "queued_prompt" | "swarm_ring") =>
+                {
+                    event.text()
+                }
+                _ => continue,
+            };
+
+            let key = (session, received);
+            if let Some(count) = undelivered.get_mut(&key) {
+                *count -= 1;
+                if *count == 0 {
+                    undelivered.remove(&key);
+                }
             }
         }
-        None
+        (!undelivered.is_empty()).then_some(
+            "A queued owner message has no matching delivery. Check the original transcript.",
+        )
     }
 
     fn handoff_rows(&self, automatic: bool) -> (Vec<Row>, Option<&'static str>) {
         let records = self.records.values().cloned().collect::<Vec<_>>();
-        let mut rows = project::project(&records, self.start > 0, self.is_codex, None);
+        let mut rows = if automatic {
+            match project::recovery(&records, self.start > 0, self.is_codex) {
+                Ok(rows) => rows,
+                Err(reason) => return (Vec::new(), Some(reason)),
+            }
+        } else {
+            project::project(&records, self.start > 0, self.is_codex, None)
+        };
         let sources: HashMap<_, _> = records.iter().map(|r| (r.source_id.as_str(), r)).collect();
         let mut open = HashMap::new();
         let mut issue = None;
@@ -60,6 +101,14 @@ impl ReaderRows {
         for row in &mut rows {
             let source = sources[row.anchor_source_id.as_str()];
             let session = source.event.session_id();
+
+            if let Some(Handoff::OwnerCommand(command)) = &source.event.handoff
+                && automatic
+            {
+                row.body = RowKind::User.into();
+                row.text = command.to_string();
+                continue;
+            }
 
             if let Event::Elicitation {
                 tool_call_id,
@@ -80,6 +129,7 @@ impl ReaderRows {
                 tool_call_id,
                 answers,
             } = &source.event.event
+                && source.event.handoff.is_none()
             {
                 let questions = open.remove(&(session, tool_call_id)).unwrap_or_default();
                 let (text, complete) = answer_text(questions, answers);

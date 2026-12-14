@@ -10,6 +10,7 @@ use super::claude_meta::event;
 use super::native_json::{Fields, object, parse_elicitation_answers_or_text, parse_question_items};
 use super::pi_text;
 use super::{Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate, Usage};
+use crate::view::transcript::event::Handoff;
 use crate::view::transcript::source::SnapshotError;
 use crate::view::transcript::{ChildState, PI_CHILD_SLOTS, SUBAGENT_TOOL};
 use serde_json::Value;
@@ -67,9 +68,16 @@ pub(crate) struct Fact {
     meta: Option<Meta>,
     events: Vec<NormalizedEvent>,
     token_overflow: bool,
+    pub(super) handoff: Option<Handoff>,
 }
 
 impl Fact {
+    pub(super) fn incomplete_content(&mut self) {
+        self.handoff = Some(Handoff::Incomplete(
+            "A Pi message has unreadable content. Check the original transcript.",
+        ));
+    }
+
     pub(super) fn push(&mut self, event_kind: Event) {
         self.events.push(event(&self.meta, event_kind));
     }
@@ -101,6 +109,9 @@ impl Fact {
     ) -> Result<Vec<NormalizedEvent>, SnapshotError> {
         if self.token_overflow {
             return Err(SnapshotError::NativeTokenOverflow);
+        }
+        if let Some(first) = self.events.first_mut() {
+            first.handoff = self.handoff;
         }
         super::set_session(&mut self.events, session_id);
         Ok(self.events)
@@ -155,7 +166,7 @@ pub(crate) fn parse_fact(line: &[u8]) -> Fact {
                 .flatten();
             let text = match summary {
                 Some(summary) => summary,
-                None => pi_text::join_text(record.get("content")),
+                None => pi_text::join_text(&mut fact, record.get("content")),
             };
             fact.push(Event::SystemMessage {
                 kind: (if record.boolean("display") == Some(true) {
@@ -202,7 +213,7 @@ fn parse_message(fact: &mut Fact, message: &Value, line: &[u8]) {
     let content = message.get("content");
     match role.as_str() {
         "user" => {
-            let text = pi_text::join_text(content);
+            let text = pi_text::join_text(fact, content);
             if !text.is_empty() && !pi_text::append_skill(fact, &text) {
                 if super::claude_meta::ring(&text) {
                     fact.push(Event::SystemMessage {
@@ -219,11 +230,31 @@ fn parse_message(fact: &mut Fact, message: &Value, line: &[u8]) {
         "toolResult" if message.text("toolName") == crate::question::TOOL_NAME => {
             // Swarm's Pi question tool returns structured JSON (`answers: [...]`) or legacy
             // `details.answer` for older single-question sessions.
-            let joined = pi_text::join_text(content);
-            let detail = message
-                .object("details")
-                .and_then(|d| d.optional_text("answer"));
-            let answers = parse_elicitation_answers_or_text(joined, detail);
+            let joined = pi_text::join_text(fact, content);
+            let details = &message["details"];
+            let answers =
+                parse_elicitation_answers_or_text(joined, details.optional_text("answer"));
+
+            // Native Pi uses a null answer on cancellation. A Swarm batch can also have a
+            // null single-answer field, but its answers are keyed to their questions.
+            let no_answer = details.get("answer").is_some_and(Value::is_null)
+                && answers.iter().any(|answer| answer.question.is_empty());
+            let cancelled = details
+                .get("cancelled")
+                .is_some_and(|flag| flag.as_bool() != Some(false));
+
+            if message
+                .get("isError")
+                .is_some_and(|flag| flag.as_bool() != Some(false))
+            {
+                fact.handoff = Some(Handoff::Incomplete(
+                    "An owner question failed. Check it with the owner before resuming.",
+                ));
+            } else if no_answer || cancelled {
+                fact.handoff = Some(Handoff::Incomplete(
+                    "An owner question was cancelled. Check it with the owner before resuming.",
+                ));
+            }
 
             fact.push(Event::ElicitationResult {
                 tool_call_id: message.text("toolCallId"),
@@ -234,7 +265,7 @@ fn parse_message(fact: &mut Fact, message: &Value, line: &[u8]) {
             if message.text("toolName") == SUBAGENT_TOOL {
                 child_results(fact, message, Some(&message.text("toolCallId")));
             }
-            let text = pi_text::join_text(content);
+            let text = pi_text::join_text(fact, content);
             fact.push(Event::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: message.text("toolCallId"),
                 status: (if message.boolean("isError") == Some(true) {
@@ -323,7 +354,10 @@ fn parse_assistant(fact: &mut Fact, message: &Value, line: &[u8]) {
             };
             match block.text("type").as_str() {
                 "text" => {
-                    let text = block.text("text");
+                    let Some(text) = block.optional_text("text") else {
+                        fact.incomplete_content();
+                        continue;
+                    };
                     if !text.is_empty() {
                         let text = if wrote_text {
                             format!("\n\n{text}")
