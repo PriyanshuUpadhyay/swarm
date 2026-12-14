@@ -136,6 +136,13 @@ fn pane_list_result(
     }
 }
 
+pub(crate) fn current_warning(row: &swarm::store::AgentRow, now: i64) -> bool {
+    let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
+    let working = row.state == Some(AgentState::Working)
+        && swarm::screen::fresh_own_report(row.state_source, row.state_at, now);
+    !(sent || working)
+}
+
 pub(crate) fn list_agents_from(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
@@ -301,12 +308,7 @@ fn collect_agents(
         };
 
         // The old warning may still be visible while a newer send or hook starts a turn.
-        let usage_limit = usage_limit.filter(|_| {
-            let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
-            let working = row.state == Some(AgentState::Working)
-                && swarm::screen::fresh_own_report(row.state_source, row.state_at, now);
-            !(switch_state.is_some() || sent || working)
-        });
+        let usage_limit = usage_limit.filter(|_| switch_state.is_none() && current_warning(&row, now));
 
         let (state, write) = if switch_state.is_some() {
             (switch_state, None)

@@ -200,11 +200,13 @@ fn roles_get_skips_exhausted_agy_gemini_without_blocking_claude() {
           ]}
         ]}"#,
     );
+
     let bin = clis(&home, &["agy"]);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
+
     let meters: Vec<_> = [
         ("Gemini", "gemini-5h", 300, 25),
         ("Gemini", "gemini-weekly", 10080, 100),
@@ -220,6 +222,7 @@ fn roles_get_skips_exhausted_agy_gemini_without_blocking_claude() {
         })
     })
     .collect();
+
     std::fs::write(
         home.join(".swarm/agy-usage.json"),
         serde_json::to_vec(&serde_json::json!({

@@ -47,10 +47,15 @@ impl Probe {
             // AGY has a single CLI login, not a list of selectable accounts.
             let login = swarm::config::AccountState {
                 signed_in: true,
-                remaining_pct: Some(100 - window.used_pct?),
+                remaining_pct: Some((100 - window.used_pct?).max(0)),
             };
-            let (code, reason) =
-                swarm::config::account_skip(provider, Some(&[login]), self.min_usage_left_pct)?;
+
+            // A zero reserve allows low balances, not a fully depleted bucket.
+            let (code, reason) = swarm::config::account_skip(
+                provider,
+                Some(&[login]),
+                self.min_usage_left_pct.max(1),
+            )?;
             let period = match window.window_minutes {
                 Some(300) => " 5h",
                 Some(10080) => " weekly",

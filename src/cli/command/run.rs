@@ -148,9 +148,9 @@ impl Command {
             }
             Commands { provider: Some(provider), .. } => print_json(&swarm::commands::list(provider, &Default::default(), &env::current_dir()?, swarm::profiles::native::deadline(15))),
             Commands { agent_id, provider: None, .. } => pane_commands(&open_store()?, &agent_id.ok_or("swarm: commands needs an agent id")?),
-            Type { agent_id, flow_followup } => {
+            Type { agent_id, handoff_pane, flow_followup } => {
                 let (root, mut connection) = open_bus()?;
-                type_into(&root, &mut connection, &agent_id, flow_followup)
+                type_into(&root, &mut connection, &agent_id, handoff_pane.as_deref(), flow_followup)
             }
             Answer { agent_id, prompt_id, choice, text, answers } => {
                 let (root, mut connection) = open_bus()?;
@@ -243,28 +243,26 @@ impl Command {
                 if row.pane.is_none() && row.profile.is_some() {
                     return Ok(());
                 }
-                let recorded = row.pane;
+
                 let pane = own_pane()?;
-                if recorded.as_ref().is_some_and(|id| *id != pane) {
+                if row.pane.as_ref().is_some_and(|id| *id != pane) {
                     return Ok(());
                 }
-                let text =
-                    swarm::adapter::load(&root, &adapter_name())?.run("capture", &[("pane", &pane)])?;
-                let run_dir = root.join(format!("runs/{session_id}"));
-                std::fs::create_dir_all(&run_dir)?;
-                let log = run_dir.join(format!("{agent_id}.log"));
-                swarm::store::write_atomic(&log, &text)?;
-                let note = format!(
-                    "agent {agent_id} exited without a summary; screen log: {}",
-                    log.display()
-                );
                 let adapter = adapter_name();
+                let text = swarm::adapter::load(&root, &adapter)?.run("capture", &[("pane", &pane)])?;
+
                 let mut bus = Bus::named(&mut connection, &root, &adapter, &session_id);
-                if let Some(pane) = recorded {
-                    bus.report_dead_at(&agent_id, Some(&pane), &note)
-                } else {
-                    bus.report_dead(&agent_id, &note)
-                }
+                bus.report_dead_at(&agent_id, &pane, row.pane.is_none(), || {
+                    let run_dir = root.join(format!("runs/{session_id}"));
+                    std::fs::create_dir_all(&run_dir)?;
+                    let log = run_dir.join(format!("{agent_id}.log"));
+                    swarm::store::write_atomic(&log, &text)?;
+                    Ok(format!(
+                        "agent {agent_id} exited without a summary; screen log: {}",
+                        log.display()
+                    ))
+                })?;
+                Ok(())
             }
             Sweep { every } => {
                 let (root, mut connection) = open_bus()?;

@@ -190,10 +190,7 @@ fn pane_open(
     let gone = swarm::adapter::load(root, &adapter)
         .and_then(|adapter| adapter.has_pane(&pane))
         .is_ok_and(|open| !open);
-    if gone {
-        swarm::store::clear_pane(connection, session, agent)?;
-    }
-    Ok(!gone)
+    Ok(!gone || !swarm::store::clear_pane_at(connection, session, agent, &pane, false)?)
 }
 
 /// The notice health: `state` is ok, allow, blocked, missing, or unknown, and more may come.

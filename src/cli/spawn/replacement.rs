@@ -2,6 +2,8 @@
 
 use super::*;
 use std::path::Path;
+use swarm::adapter::Adapter;
+use swarm::config::{Profile, Runner};
 
 pub(crate) fn pi_worker_id(root: &Path, session: &str, agent: &str) -> String {
     if valid_session_id(session).is_ok()
@@ -14,176 +16,300 @@ pub(crate) fn pi_worker_id(root: &Path, session: &str, agent: &str) -> String {
     format!("{session}-{agent}")
 }
 
+/// The app can only request a provider/model/effort tuple, not choose between permission sets.
+pub(crate) fn replacement_runner(
+    profile: &Profile,
+    provider: Provider,
+    model: &str,
+    effort: &str,
+) -> CliResult<Runner> {
+    let mut matching = profile.runners.iter().filter(|runner| {
+        runner.provider == provider && runner.model == model && runner.effort == effort
+    });
+
+    let next = matching.next().ok_or("swarm: replacement not in profile")?;
+    if matching.next().is_some() {
+        return Err("swarm: ambiguous replacement runner permissions".into());
+    }
+    Ok(next.clone())
+}
+
+pub(crate) struct FailedTurn {
+    pub(crate) pane: String,
+    pub(crate) at: i64,
+    pub(crate) detail_sha256: Option<String>,
+}
+
 pub(crate) struct FailedPane<'a> {
     root: &'a Path,
     session: &'a str,
-    agent: &'a str,
-    role: &'a str,
-    cwd: &'a Path,
-    pub(super) pane: String,
-    pub(crate) pi_id: String,
-    failed_at: i64,
-    detail: Option<String>,
-    runner: String,
+    route: ProfileRoute,
+    row: swarm::store::AgentRow,
+    provider: Provider,
+    live_limit: bool,
+    // Only one replacement may prepare this seat's script and ACP files at a time.
+    _lease: std::fs::File,
+    pub(super) deadline: std::time::Instant,
+    pub(crate) host: Option<String>,
+    pub(crate) launch_id: String,
 }
 
 impl<'a> FailedPane<'a> {
     pub(crate) fn check(
         root: &'a Path,
-        connection: &rusqlite::Connection,
+        db: &rusqlite::Connection,
         session: &'a str,
-        agent: &'a str,
-        role: &'a str,
-        cwd: &'a Path,
-        pane: String,
+        agent: &str,
+        role: &str,
+        cwd: &Path,
+        turn: FailedTurn,
     ) -> CliResult<Self> {
         if in_agent_pane()
             || identity()?.1 != "orchestrator"
-            || !swarm::store::is_lead(connection, session, "orchestrator")
+            || !swarm::store::is_lead(db, session, "orchestrator")
             || agent == "orchestrator"
             || role == "orchestrator"
-            || pane.trim().is_empty()
-            || (pane.starts_with("pty:") && !pane.starts_with(&format!("pty:{session}:")))
+            || turn.pane.trim().is_empty()
+            || (turn.pane.starts_with("pty:") && !turn.pane.starts_with(&format!("pty:{session}:")))
         {
             return Err("swarm: only the app may replace a failed worker in this session".into());
         }
-        let row = swarm::store::agents(connection, session)?
-            .into_iter()
-            .find(|row| row.id == agent)
-            .ok_or("swarm: no worker to replace")?;
-        let failed = Self {
-            root,
-            session,
-            agent,
-            role,
-            cwd,
-            pane,
-            pi_id: uuid::Uuid::now_v7().to_string(),
-            failed_at: row.state_at.ok_or("swarm: no recorded worker failure")?,
-            detail: row
-                .state
-                .as_ref()
-                .and_then(AgentState::detail)
-                .map(str::to_owned),
-            runner: row.runner.ok_or("swarm: no recorded worker runner")?,
-        };
-        let mut adapter = swarm::adapter::load(root, &adapter_name())?;
-        adapter.deadline = Some(account_pick_deadline());
-        failed.verify(connection, &adapter)?;
-        Ok(failed)
-    }
 
-    pub(crate) fn runner(
-        &self,
-        profile: &swarm::config::Profile,
-        provider: Provider,
-        model: &str,
-        effort: Option<&str>,
-    ) -> CliResult<swarm::config::Runner> {
-        let mut matching = profile.runners.iter().filter(|runner| {
-            runner.provider == provider
-                && runner.model == model
-                && Some(runner.effort.as_str()) == effort
-        });
-        let next = matching.next().ok_or("swarm: replacement not in profile")?;
-        if matching.next().is_some() || next.label() == self.runner {
-            return Err("swarm: expected a different, unambiguous profile runner".into());
-        }
-        Ok(next.clone())
-    }
-
-    fn verify(&self, db: &rusqlite::Connection, adapter: &swarm::adapter::Adapter) -> CliResult {
-        let (session, agent) = (self.session, self.agent);
-        let path = self
-            .root
-            .join(format!("runs/{session}/{agent}.profile.json"));
-        let marker: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
-        if marker["pane"] != self.pane
-            || marker["runner"] != self.runner
-            || marker["cwd"].as_str().map(Path::new) != Some(self.cwd)
-        {
+        let path = root.join(format!("runs/{session}/{agent}.profile.json"));
+        let lease = std::fs::File::open(path)?;
+        lease
+            .try_lock()
+            .map_err(|error| format!("swarm: cannot reserve worker: {error}"))?;
+        let route: ProfileRoute = serde_json::from_reader(&lease)?;
+        if route.pane != turn.pane || route.cwd != cwd {
             return Err("swarm: worker no longer matches its profile launch".into());
         }
-        let current: bool = db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM agent a JOIN session s ON s.id = a.session_id
-             WHERE s.id = ?1 AND a.id = ?2 AND a.pane_id = ?3 AND a.role = ?4 AND a.profile = ?4
-               AND a.runner = ?5 AND a.state = 'error' AND a.state_at = ?6
-               AND a.state_source IN ('hook', 'host') AND a.state_detail IS ?8
-               AND (a.sent_at IS NULL OR a.sent_at <= a.state_at)
-               AND s.adapter = ?7 AND s.archived_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM message WHERE session_id = ?1 AND recipient_id = ?2
-                               AND created_at > ?6)
-               AND NOT EXISTS (SELECT 1 FROM agent WHERE pane_id = ?3
-                               AND (session_id != ?1 OR id != ?2)))",
-            (
-                session,
-                agent,
-                &self.pane,
-                self.role,
-                &self.runner,
-                self.failed_at,
-                &adapter.name,
-                &self.detail,
-            ),
-            |row| row.get(0),
-        )?;
-        if !current
-            || !adapter.has_pane(&self.pane)?
-            || swarm::question::active_by_agent(self.root, session)?.contains_key(agent)
-        {
-            return Err("swarm: worker changed or has a pending question".into());
-        }
+
         let row = swarm::store::agents(db, session)?
             .into_iter()
             .find(|row| row.id == agent)
-            .ok_or("swarm: missing worker")?;
-        let provider = row.provider.and_then(|name| name.known());
-        let (screen, prompt, queue) = read_screen(
-            adapter,
-            &self.pane,
+            .ok_or("swarm: no worker to replace")?;
+        if row.role != role || row.state_at != Some(turn.at) {
+            return Err("swarm: the failed worker turn changed".into());
+        }
+        let provider = row
+            .provider
+            .as_ref()
+            .and_then(|name| name.known())
+            .ok_or("swarm: missing worker provider")?;
+
+        let live_limit = match (&turn.detail_sha256, &row.state, row.state_source) {
+            (
+                Some(hash),
+                Some(AgentState::Failed(Some(detail))),
+                Some(Source::Host | Source::Hook),
+            ) if *hash == failure_digest(detail) => false,
+            (
+                None,
+                Some(AgentState::Done { .. } | AgentState::Failed(_) | AgentState::Working),
+                _,
+            ) if matches!(provider, Provider::Claude | Provider::Codex)
+                && current_warning(&row, unix_now()?) =>
+            {
+                true
+            }
+            _ => return Err("swarm: the recorded worker failure changed".into()),
+        };
+
+        let mut adapter = swarm::adapter::load(root, &adapter_name())?;
+        let deadline =
+            std::time::Instant::now() + pty_host::SPAWN_ACP_TIMEOUT + pty_host::REQUEST_TIMEOUT;
+        adapter.deadline = Some(deadline);
+
+        let mut failed = Self {
+            root,
+            session,
+            route,
+            row,
             provider,
-            row.log.as_deref(),
-            row.state.as_ref(),
+            live_limit,
+            _lease: lease,
+            deadline,
+            host: None,
+            launch_id: uuid::Uuid::now_v7().to_string(),
+        };
+
+        failed.verify_store(db, &adapter)?;
+        failed.verify_pane(&adapter, None)?;
+        if adapter.name == "tmux-swarm" && failed.route.pane.starts_with("pty:") {
+            failed.host = Some(ensure_pty_host(session)?.to_string_lossy().into_owned());
+        }
+        Ok(failed)
+    }
+
+    pub(crate) fn check_next(&self, runner: &Runner) -> CliResult {
+        let label = runner.label();
+        if label == self.route.runner || self.route.tried.contains(&label) {
+            return Err("swarm: expected an untried profile runner".into());
+        }
+        Ok(())
+    }
+
+    fn verify_store(&self, db: &rusqlite::Connection, adapter: &Adapter) -> CliResult {
+        let sql = "SELECT EXISTS (SELECT 1 FROM agent a JOIN session s ON s.id = a.session_id
+             WHERE s.id = ?1 AND a.id = ?2 AND a.pane_id = ?3 AND a.role = ?4 AND a.profile = ?4
+               AND a.runner = ?5 AND a.state_at = ?6 AND s.adapter = ?7 AND s.archived_at IS NULL
+               AND a.state = ?8 AND a.state_source IS ?9 AND a.state_detail IS ?10
+               AND a.provider = ?11 AND a.log IS ?12 AND a.sent_at IS ?13
+               AND (a.sent_at IS NULL OR a.sent_at <= a.state_at)
+               AND NOT EXISTS (SELECT 1 FROM message WHERE session_id = ?1 AND recipient_id = ?2
+                               AND created_at > ?6)
+               AND NOT EXISTS (SELECT 1 FROM agent WHERE pane_id = ?3
+                               AND (session_id != ?1 OR id != ?2)))";
+        let row = &self.row;
+
+        let expected = (
+            self.session,
+            &row.id,
+            &self.route.pane,
+            &row.role,
+            &self.route.runner,
+            row.state_at,
+            &adapter.name,
+            row.state.as_ref().map(AgentState::as_sql),
+            row.state_source.map(Source::as_str),
+            row.state.as_ref().and_then(AgentState::detail),
+            self.provider.id(),
+            &row.log,
+            row.sent_at,
+        );
+
+        let current: bool = db.query_row(sql, expected, |row| row.get(0))?;
+        if !current {
+            return Err("swarm: worker or its messages changed before replacement".into());
+        }
+        Ok(())
+    }
+
+    fn verify_pane(&self, adapter: &Adapter, staged: Option<&str>) -> CliResult {
+        let (session, agent) = (self.session, &self.row.id);
+        let path = self
+            .root
+            .join(format!("runs/{session}/{agent}.profile.json"));
+        if serde_json::from_slice::<ProfileRoute>(&std::fs::read(path)?)? != self.route {
+            return Err("swarm: worker profile launch changed".into());
+        }
+
+        let listing = adapter.run("list", &[])?;
+        if !swarm::adapter::listing_has_pane(&listing, &self.route.pane)
+            || staged.is_some_and(|pane| !swarm::adapter::listing_has_pane(&listing, pane))
+        {
+            return Err("swarm: a worker pane disappeared before replacement".into());
+        }
+        if swarm::question::active_by_agent(self.root, session)?.contains_key(agent) {
+            return Err("swarm: worker has a pending question".into());
+        }
+
+        let ((screen, prompt, queue), limit) = read_listing_screen(
+            adapter,
+            &self.route.pane,
+            Some(self.provider),
+            self.row.log.as_deref(),
+            self.row.state.as_ref(),
         )
         .ok_or("swarm: cannot verify the failed pane")?;
+        if self.live_limit && limit.is_none() {
+            return Err("swarm: worker no longer shows a usage limit".into());
+        }
+
+        if !self.live_limit
+            && matches!(screen, AgentState::Failed(_))
+            && self.row.state.as_ref() != Some(&screen)
+        {
+            return Err("swarm: the pane now reports a different failure".into());
+        }
+        // Claude's warning has no end row, so writing() can report Working.
+        // The live warning parser rejects a spinner, interrupt hint or later turn.
+        let terminal_warning = self.live_limit
+            && self.provider == Provider::Claude
+            && screen == AgentState::Working
+            && limit.is_some();
         if prompt.is_some()
             || queue.is_some_and(|queue| !queue.is_empty())
-            || !matches!(screen, AgentState::Failed(_) | AgentState::Idle)
+            || !(terminal_warning || matches!(screen, AgentState::Failed(_) | AgentState::Idle))
         {
             return Err("swarm: the failed worker is no longer idle".into());
         }
         Ok(())
     }
 
-    pub(super) fn retire(
+    fn install(
         &self,
         db: &rusqlite::Connection,
-        adapter: &swarm::adapter::Adapter,
-        provider: Provider,
-        line: impl FnOnce() -> CliResult<Option<String>>,
-    ) -> CliResult<Option<String>> {
-        // Repeat the check after account and trust preparation, with other sends excluded.
-        // Bound adapter work while we hold the write lock.
-        let mut adapter = adapter.clone();
-        adapter.deadline = Some(account_pick_deadline());
+        adapter: &Adapter,
+        pane: &str,
+        launch: swarm::store::LaunchMetadata<'_>,
+    ) -> CliResult {
+        // Compare and swap the whole generation under one writer. No adapter or file work here.
         let tx =
             rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
-        self.verify(&tx, &adapter)?;
-        let text = line()?;
-        adapter.run("close", &[("pane", &self.pane)])?;
-        let (session, agent) = (self.session, self.agent);
-        swarm::store::clear_pane(&tx, session, agent)?;
+        self.verify_store(&tx, adapter)?;
+
         tx.execute(
-            "UPDATE agent SET sent_at = NULL, turn_at = NULL, log = NULL, provider = ?3
+            "UPDATE agent SET pane_id = ?3, provider = ?4, log = NULL, sent_at = NULL, turn_at = NULL,
+             state = NULL, state_source = NULL, state_detail = NULL, state_at = NULL, state_kind = NULL
              WHERE session_id = ?1 AND id = ?2",
-            (session, agent, provider.id()),
+            (self.session, &self.row.id, pane, launch.runner.provider.id()),
         )?;
+
+        swarm::store::set_launch_metadata(&tx, self.session, &self.row.id, &self.row.role, launch)?;
         tx.commit()?;
+        swarm::hud::signal_changed();
+        Ok(())
+    }
+
+    pub(super) fn replace(
+        &self,
+        db: &rusqlite::Connection,
+        adapter: &Adapter,
+        vars: &[(&str, &str)],
+        launch: swarm::store::LaunchMetadata<'_>,
+        line: impl FnOnce() -> CliResult<Option<String>>,
+    ) -> CliResult<(String, Option<String>)> {
+        // Spawn an empty shell or complete the ACP handshake without retiring the old worker.
+        self.verify_store(db, adapter)?;
+        let pane = adapter.run("spawn", vars)?;
+
+        let occupied: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent WHERE pane_id = ?1)",
+            [&pane],
+            |row| row.get(0),
+        )?;
+        if pane.is_empty() || pane == self.route.pane || occupied {
+            return Err("swarm: adapter did not create a new worker pane".into());
+        }
+
+        let provider = launch.runner.provider;
+        let prepared = (|| -> CliResult<_> {
+            self.verify_pane(adapter, Some(&pane))?;
+            self.verify_store(db, adapter)?;
+            let text = line()?;
+            self.install(db, adapter, &pane, launch)?;
+            Ok(text)
+        })();
+
+        // The committed row determines which pane may still report or receive work.
+        let retired = if prepared.is_ok() {
+            &self.route.pane
+        } else {
+            &pane
+        };
+        if let Err(error) = adapter.run("close", &[("pane", retired)]) {
+            eprintln!("swarm: could not close unused pane {retired}: {error}");
+        }
+        let text = prepared?;
+
+        let (session, agent) = (self.session, &self.row.id);
         clear_live_files(self.root, session, agent);
         if provider == Provider::Pi {
             let path = self.root.join(format!("runs/{session}/{agent}.pi-id"));
-            swarm::paths::write_atomic(&path, &self.pi_id)?;
+            swarm::paths::write_atomic(&path, &self.launch_id)?;
         }
-        Ok(text)
+        Ok((pane, text))
     }
 }

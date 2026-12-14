@@ -9,7 +9,7 @@
 
 use super::acp::{
     AcpSpawnConfig, AcpState, PromptRetryCtx, append_debug, error_text, prompt_request, send_rpc,
-    store_host_state, write_atomic,
+    store_host_state,
 };
 use super::acp_permission::parse_permission;
 use super::acp_prompt::parse_elicitation;
@@ -33,9 +33,10 @@ pub(super) fn run_handshake(
     stdin: &SyncSender<String>,
     lines: &Receiver<String>,
     config: &AcpSpawnConfig,
+    pane: &str,
 ) -> Result<String, String> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let mcp_servers = acp_mcp_servers(config);
+    let mcp_servers = acp_mcp_servers(config, pane);
     // Omit ACP `elicitation` whenever Swarm's `ask_user_question` MCP server is attached; keep it
     // as a fallback when no MCP server is wired (e.g. an older `acp.json` without `swarm_bin`).
     let client_capabilities = if mcp_servers.is_empty() {
@@ -192,6 +193,7 @@ fn handle_server_request(method: &str, rpc_id: Value, params: &Value, ctx: &Prom
             return;
         }
     };
+
     let Some(dialog) = parsed else {
         let reply = if method == "elicitation/create" {
             json!({ "jsonrpc": "2.0", "id": rpc_id, "result": { "action": "decline" } })
@@ -201,6 +203,7 @@ fn handle_server_request(method: &str, rpc_id: Value, params: &Value, ctx: &Prom
         let _ = send_rpc(&ctx.stdin, &reply);
         return;
     };
+
     let kind = dialog.wait_kind();
     let preview = dialog.to_prompt().question;
     {
@@ -211,7 +214,8 @@ fn handle_server_request(method: &str, rpc_id: Value, params: &Value, ctx: &Prom
         guard.live_text.clear();
         guard.last_chunk_was_not_found_404 = false;
     }
-    let _ = write_atomic(&ctx.live_file, "");
+
+    ctx.live_file.write("");
     append_debug(
         &ctx.state,
         &ctx.viewers,
@@ -228,6 +232,7 @@ fn handle_update(update: &Value, ctx: &PromptRetryCtx) {
     let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
         return;
     };
+
     match kind {
         "agent_thought_chunk" => {
             if let Some(chunk) = update["content"]["text"].as_str()
@@ -242,10 +247,12 @@ fn handle_update(update: &Value, ctx: &PromptRetryCtx) {
                     guard.live_thinking.push_str(chunk);
                     live_payload(&guard)
                 };
-                let _ = write_atomic(&ctx.live_file, &payload);
+
+                ctx.live_file.write(&payload);
                 append_debug(&ctx.state, &ctx.viewers, &chunk.replace('\n', "\r\n"));
             }
         }
+
         "agent_message_chunk" => {
             if let Some(chunk) = update["content"]["text"].as_str()
                 && !chunk.is_empty()
@@ -261,10 +268,12 @@ fn handle_update(update: &Value, ctx: &PromptRetryCtx) {
                     guard.live_text.push_str(chunk);
                     live_payload(&guard)
                 };
-                let _ = write_atomic(&ctx.live_file, &payload);
+
+                ctx.live_file.write(&payload);
                 append_debug(&ctx.state, &ctx.viewers, &chunk.replace('\n', "\r\n"));
             }
         }
+
         "tool_call" => {
             let name = update["name"].as_str().unwrap_or("tool");
             let title = update["title"].as_str().unwrap_or("");
@@ -274,13 +283,15 @@ fn handle_update(update: &Value, ctx: &PromptRetryCtx) {
                 guard.live_text.clear();
                 guard.last_chunk_was_not_found_404 = false;
             }
-            let _ = write_atomic(&ctx.live_file, "");
+
+            ctx.live_file.write("");
             append_debug(
                 &ctx.state,
                 &ctx.viewers,
                 &format!("\r\n[tool {name}] {title}\r\n"),
             );
         }
+
         "tool_call_update" => {
             let name = update["name"].as_str().unwrap_or("tool");
             let status = update["status"].as_str().unwrap_or("");
@@ -288,6 +299,7 @@ fn handle_update(update: &Value, ctx: &PromptRetryCtx) {
                 let mut guard = lock(&ctx.state);
                 guard.last_chunk_was_not_found_404 = false;
             }
+
             if matches!(status, "completed" | "failed") {
                 append_debug(
                     &ctx.state,
@@ -318,7 +330,8 @@ fn handle_prompt_response(id: u64, msg: &Value, ctx: &PromptRetryCtx) {
         guard.live_text.clear();
         classify_prompt_outcome(&mut guard, msg, saw_not_found_chunk)
     };
-    let _ = write_atomic(&ctx.live_file, "");
+
+    ctx.live_file.write("");
     match outcome {
         PromptOutcome::Report(report) => {
             append_debug(
@@ -382,6 +395,7 @@ fn schedule_not_found_retry(ctx: PromptRetryCtx, retry_gen: u64) {
             delay.as_millis()
         ),
     );
+
     std::thread::spawn(move || {
         std::thread::sleep(delay);
         {
@@ -390,10 +404,11 @@ fn schedule_not_found_retry(ctx: PromptRetryCtx, retry_gen: u64) {
                 return;
             }
         }
-        let _ = write_atomic(&ctx.live_file, "");
+        ctx.live_file.write("");
         // Write `Working` before `send_rpc` so a fast second 404 cannot store `Failed` first
         // and get overwritten by a late `Working` update.
         store_host_state(&ctx.store_ctx, &AgentState::Working);
+
         let failure = {
             let mut guard = lock(&ctx.state);
             if guard.retry_generation != retry_gen || guard.active_prompt_id.is_some() {
@@ -401,6 +416,7 @@ fn schedule_not_found_retry(ctx: PromptRetryCtx, retry_gen: u64) {
             }
             let id = ctx.next_id.fetch_add(1, Ordering::Relaxed);
             let req = prompt_request(id, &ctx.session_id, "continue");
+
             match send_rpc(&ctx.stdin, &req) {
                 Ok(()) => {
                     guard.active_prompt_id = Some(id);
@@ -410,6 +426,7 @@ fn schedule_not_found_retry(ctx: PromptRetryCtx, retry_gen: u64) {
                     guard.last_chunk_was_not_found_404 = false;
                     None
                 }
+
                 Err(error) => {
                     let detail = format!("agy 404 retry failed: {error}");
                     guard.agent_state = AgentState::Failed(Some(detail.clone()));
@@ -417,6 +434,7 @@ fn schedule_not_found_retry(ctx: PromptRetryCtx, retry_gen: u64) {
                 }
             }
         };
+
         if let Some(report) = failure {
             append_debug(
                 &ctx.state,
@@ -426,6 +444,7 @@ fn schedule_not_found_retry(ctx: PromptRetryCtx, retry_gen: u64) {
             store_host_state(&ctx.store_ctx, &report);
             return;
         }
+
         if let Ok(now) = crate::cli::unix_now() {
             ctx.activity.store(now as u64, Ordering::Relaxed);
         }
@@ -441,7 +460,7 @@ fn is_not_found_404_error(text: &str) -> bool {
     text.contains(AGY_NOT_FOUND_404)
 }
 
-fn acp_mcp_servers(config: &AcpSpawnConfig) -> Vec<Value> {
+fn acp_mcp_servers(config: &AcpSpawnConfig, pane: &str) -> Vec<Value> {
     let Some(swarm_bin) = config.swarm_bin.as_deref() else {
         return Vec::new();
     };
@@ -449,7 +468,7 @@ fn acp_mcp_servers(config: &AcpSpawnConfig) -> Vec<Value> {
         return Vec::new();
     }
 
-    let mut env_vars = Vec::with_capacity(swarm::question::MCP_ENV_VARS.len());
+    let mut env_vars = vec![json!({ "name": "SWARM_PTY_PANE", "value": pane })];
     for name in swarm::question::MCP_ENV_VARS {
         let value = match name {
             "SWARM_SESSION_ID" => Some(config.session.as_str()),

@@ -3,7 +3,13 @@
 use super::*;
 
 mod replacement;
-pub(crate) use replacement::{FailedPane, pi_worker_id};
+pub(crate) use replacement::{FailedPane, FailedTurn, pi_worker_id, replacement_runner};
+
+/// State timestamps have one-second precision. Bind the exact error without exposing it in argv.
+pub(crate) fn failure_digest(detail: &str) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(detail))
+}
 
 /// What `launch` resolved for one agent's pane.
 pub(crate) struct SpawnOptions<'a> {
@@ -244,25 +250,27 @@ pub(crate) fn spawn_agent(
             .into());
         }
     }
-    let adapter = swarm::adapter::load(root, &adapter_name())?;
+
+    let mut adapter = swarm::adapter::load(root, &adapter_name())?;
+    if let Some(failed) = options.replacement {
+        adapter.deadline = Some(failed.deadline);
+    }
     let session = session_id.to_string();
     let home = swarm::paths::home()?;
     let current_adapter = adapter_name();
+
     // ADR 0131: a chair of the app's adapter runs on a headless host of its own, so its chat
     // needs no tmux, unless the owner chose tmux.
-    let replace_hosted = options
-        .replacement
-        .is_some_and(|failed| failed.pane.starts_with("pty:"));
-    let pty_host = if current_adapter == "tmux-swarm"
-        && (replace_hosted || (agent_id == "orchestrator" && chat_on_pty(root)))
-    {
-        Some(ensure_pty_host(&session)?.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    let pty_host =
+        if current_adapter == "tmux-swarm" && agent_id == "orchestrator" && chat_on_pty(root) {
+            Some(ensure_pty_host(&session)?.to_string_lossy().into_owned())
+        } else {
+            options.replacement.and_then(|failed| failed.host.clone())
+        };
     let active_pty_host = pty_host
         .clone()
         .or_else(|| env::var("SWARM_PTY_HOST").ok().filter(|v| !v.is_empty()));
+
     let use_acp = acp::should_use_acp(
         provider,
         &adapter,
@@ -278,6 +286,15 @@ pub(crate) fn spawn_agent(
     if let Some(socket) = &pty_host {
         vars.push(("pty_host", socket));
     }
+
+    // A detached tmux session needs a distinct name while its predecessor is still open.
+    let suffix = options
+        .replacement
+        .map(|failed| format!("-{}", failed.launch_id));
+    if let Some(suffix) = &suffix {
+        vars.push(("replacement_suffix", suffix));
+    }
+
     let acp_files = if use_acp {
         Some(acp::prepare_acp_launch(
             options.command,
@@ -294,15 +311,17 @@ pub(crate) fn spawn_agent(
     if let Some(files) = &acp_files {
         vars.push(("acp_config", files.config_arg.as_str()));
     }
+
     let line = || {
         // A duplicate launch must not erase a live Pi pane's text or activity (ADR 0131).
-        // Replacements clear these files only after closing the exact failed pane.
+        // Replacements clear these files only after committing the new pane.
         if provider == Provider::Pi && options.replacement.is_none() {
             clear_live_files(root, &session_id, agent_id);
         }
         if use_acp || options.command.is_empty() {
             return Ok(None);
         }
+
         // When run through the pane's `runs/<session>/bin/swarm` link, current_exe is that link,
         // and linking to it would make the link point at itself.
         let exe = std::fs::canonicalize(env::current_exe()?)?;
@@ -315,6 +334,7 @@ pub(crate) fn spawn_agent(
             "export PATH={}:\"$PATH\"; ",
             swarm::adapter::shell_line(&[bin.to_string_lossy().into_owned()])
         );
+
         let exe = exe.to_string_lossy().into_owned();
         let hook = swarm::adapter::shell_line(&[exe.clone(), "exited".into()]);
         // The launch command has the hook flags already.
@@ -372,14 +392,9 @@ pub(crate) fn spawn_agent(
         account: options.account.map(|account| account.name.as_str()),
         cli_default_model: options.cli_default_model,
     };
+
     let spawned = if let Some(failed) = options.replacement {
-        (|| -> CliResult<_> {
-            let text = failed.retire(connection, &adapter, provider, line)?;
-            let pane = adapter.run("spawn", &vars)?;
-            swarm::store::set_pane(connection, &session_id, agent_id, &pane)?;
-            swarm::store::set_launch_metadata(connection, &session_id, agent_id, role, launch)?;
-            Ok((pane, text))
-        })()
+        failed.replace(connection, &adapter, &vars, launch, line)
     } else {
         register_spawned_pane(
             connection,
@@ -393,6 +408,7 @@ pub(crate) fn spawn_agent(
             line,
         )
     };
+
     let (pane, ring) = match spawned {
         Ok(result) => result,
         Err(error) => {
@@ -404,7 +420,7 @@ pub(crate) fn spawn_agent(
     };
 
     if let Some(files) = acp_files {
-        files.finish(connection, &session_id, agent_id);
+        files.finish(connection, &session_id, agent_id, &pane);
     }
 
     if let Some(text) = ring {

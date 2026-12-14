@@ -26,6 +26,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use swarm::agent_state::{AgentState, WaitKind};
+use swarm::paths::write_atomic;
 use swarm::screen::Prompt;
 
 /// Outbound JSON-RPC messages queued to `agy acp`'s stdin.
@@ -104,7 +105,7 @@ pub(super) struct AcpChild {
     viewers: Viewers,
     session_id: String,
     next_id: Arc<AtomicU64>,
-    live_file: PathBuf,
+    live_file: Arc<LiveFile>,
     store_ctx: StoreCtx,
 }
 
@@ -116,7 +117,7 @@ pub(super) struct PromptRetryCtx {
     pub(super) viewers: Viewers,
     pub(super) session_id: String,
     pub(super) next_id: Arc<AtomicU64>,
-    pub(super) live_file: PathBuf,
+    pub(super) live_file: Arc<LiveFile>,
     pub(super) store_ctx: StoreCtx,
     pub(super) retry_delay: fn() -> Duration,
 }
@@ -126,6 +127,31 @@ pub(super) struct StoreCtx {
     root: PathBuf,
     session: String,
     agent: String,
+    pane: String,
+}
+
+/// A replacement handshake alone does not own the live file. Claim it on the first prompt,
+/// then serialize close with any last write from the reader or a delayed retry.
+pub(super) struct LiveFile {
+    path: PathBuf,
+    active: Mutex<bool>,
+}
+
+impl LiveFile {
+    pub(super) fn write(&self, content: &str) {
+        let active = lock(&self.active);
+        if *active {
+            let _ = write_atomic(&self.path, content);
+        }
+    }
+
+    fn close(&self) {
+        let mut active = lock(&self.active);
+        if *active {
+            *active = false;
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 pub(super) struct AcpState {
@@ -236,7 +262,7 @@ pub(super) fn spawn_with_retry_delay(
         }
     });
 
-    let handshake = run_handshake(&stdin_tx, &line_rx, &config);
+    let handshake = run_handshake(&stdin_tx, &line_rx, &config, pane);
     let session_id = match handshake {
         Ok(id) => id,
         Err(error) => {
@@ -254,7 +280,10 @@ pub(super) fn spawn_with_retry_delay(
     if let Some(parent) = live_file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = write_atomic(&live_file, "");
+    let live_file = Arc::new(LiveFile {
+        path: live_file,
+        active: Mutex::new(false),
+    });
 
     let activity = Arc::new(AtomicU64::new(
         crate::cli::unix_now().map_or(0, |now| now as u64),
@@ -265,6 +294,7 @@ pub(super) fn spawn_with_retry_delay(
         root: PathBuf::from(&config.root),
         session: config.session.clone(),
         agent: config.agent.clone(),
+        pane: pane.to_owned(),
     };
 
     let header = format!(
@@ -313,12 +343,18 @@ pub(super) fn spawn_with_retry_delay(
             guard.retry_generation = guard.retry_generation.wrapping_add(1);
         }
         lock(&viewers).take();
+
         // Explicit close already removed the child and its live file. A replacement may
         // now own the same worker id and file, so only a spontaneous exit clears them.
-        let removed = lock(&children).remove(&n).is_some();
-        if removed {
-            let _ = std::fs::remove_file(&live_file);
-        }
+        let removed = {
+            let mut children = lock(&children);
+            let removed = children.remove(&n).is_some();
+            if removed {
+                live_file.close();
+            }
+            removed
+        };
+
         let _ = child.wait();
         if removed {
             clear_exited_pane(&store_ctx);
@@ -343,7 +379,8 @@ impl AcpChild {
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let req = prompt_request(id, &self.session_id, text);
             send_rpc(&self.stdin, &req)?;
-            let _ = write_atomic(&self.live_file, "");
+            *lock(&self.live_file.active) = true;
+            self.live_file.write("");
             store_host_state(&self.store_ctx, &AgentState::Working);
 
             guard.retried_not_found = false;
@@ -354,6 +391,7 @@ impl AcpChild {
             guard.live_thinking.clear();
             guard.live_text.clear();
         }
+
         if let Ok(now) = crate::cli::unix_now() {
             self.activity.store(now as u64, Ordering::Relaxed);
         }
@@ -484,7 +522,12 @@ impl AcpChild {
     }
 
     pub(super) fn close(&self) {
-        let _ = self.interrupt();
+        // A discarded handshake must not cancel another pane's owner question.
+        let active = *lock(&self.live_file.active);
+        if active {
+            let _ = self.interrupt();
+        }
+
         let _ = send_rpc(
             &self.stdin,
             &json!({
@@ -494,7 +537,7 @@ impl AcpChild {
                 "params": { "sessionId": self.session_id },
             }),
         );
-        let _ = std::fs::remove_file(&self.live_file);
+        self.live_file.close();
         terminate_pid(self.pid);
     }
 
@@ -584,29 +627,9 @@ pub(super) fn append_debug(state: &Mutex<AcpState>, viewers: &Viewers, text: &st
     show(viewers, bytes);
 }
 
-pub(super) fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
-    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    std::fs::write(&tmp, content)?;
-    std::fs::rename(&tmp, path)
-}
-
-pub(super) fn store_host_state(ctx: &StoreCtx, report: &AgentState) {
-    crate::cli::hooks::store_host_state(&ctx.root, &ctx.session, &ctx.agent, report);
-}
-
-fn clear_exited_pane(ctx: &StoreCtx) {
-    if ctx.session.is_empty() || ctx.agent.is_empty() {
-        return;
-    }
-    let db = ctx.root.join("swarm.db");
-    if !db.is_file() {
-        return;
-    }
-    if let Ok(connection) = swarm::store::open(&db) {
-        let _ = connection.busy_timeout(Duration::from_secs(1));
-        let _ = swarm::store::clear_pane(&connection, &ctx.session, &ctx.agent);
-    }
-}
+mod store;
+use store::clear_exited_pane;
+pub(super) use store::store_host_state;
 
 fn terminate_pid(pid: libc::pid_t) {
     if pid > 1 {

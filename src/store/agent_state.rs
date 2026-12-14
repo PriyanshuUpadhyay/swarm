@@ -29,10 +29,22 @@ pub fn set_state(
     source: Source,
     now: i64,
 ) -> Result<Option<Option<AgentState>>, Box<dyn std::error::Error>> {
-    use rusqlite::OptionalExtension;
     let transaction =
         rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    commit_state(transaction, session_id, agent_id, state, source, now)
+}
 
+/// A hook checks the pane and updates its log in this same write transaction. Commit before
+/// notifying the HUD so readers can see the new state.
+pub fn commit_state(
+    transaction: rusqlite::Transaction<'_>,
+    session_id: &str,
+    agent_id: &str,
+    state: &AgentState,
+    source: Source,
+    now: i64,
+) -> Result<Option<Option<AgentState>>, Box<dyn std::error::Error>> {
+    use rusqlite::OptionalExtension;
     let Some(old): Option<Option<String>> = transaction
         .query_row(
             "SELECT state FROM agent WHERE session_id = ?1 AND id = ?2",
@@ -41,6 +53,8 @@ pub fn set_state(
         )
         .optional()?
     else {
+        // The chair's session log can arrive before its agent row.
+        transaction.commit()?;
         return Ok(None);
     };
 
@@ -77,6 +91,42 @@ pub fn set_state(
         crate::hud::signal_changed();
     }
     Ok(Some(old))
+}
+
+/// A launch may speak before spawn returns its pane. Once the launch metadata is set,
+/// an empty pane means it was retired. Check within the transaction that writes the report.
+pub fn pane_matches(
+    connection: &Connection,
+    session: &str,
+    agent: &str,
+    pane: Option<&str>,
+    before_registration: bool,
+) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT CASE WHEN pane_id IS NULL THEN ?4 AND profile IS NULL ELSE pane_id IS ?3 END
+         FROM agent WHERE session_id = ?1 AND id = ?2",
+        (session, agent, pane, before_registration),
+        |row| row.get(0),
+    )
+}
+
+/// Clear only the pane observed by the sweeper or the exiting process. A pane that exits
+/// before registration can still match its own id if registration won the race.
+pub fn clear_pane_at(
+    connection: &Connection,
+    session: &str,
+    agent: &str,
+    pane: &str,
+    before_registration: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let tx = rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    if !pane_matches(&tx, session, agent, Some(pane), before_registration)? {
+        return Ok(false);
+    }
+
+    clear_pane(&tx, session, agent)?;
+    tx.commit()?;
+    Ok(true)
 }
 
 /// The new `turn_at` of an update that sets state `?3` at time `now`. Working or blocked

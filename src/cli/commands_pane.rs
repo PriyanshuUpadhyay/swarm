@@ -113,6 +113,7 @@ pub(crate) fn type_into(
     root: &std::path::Path,
     connection: &mut rusqlite::Connection,
     agent_id: &str,
+    handoff_pane: Option<&str>,
     flow_followup: bool,
 ) -> CliResult {
     let ready_by = Instant::now() + RING_READY_TIMEOUT;
@@ -137,11 +138,27 @@ pub(crate) fn type_into(
         return Err("swarm: this chat's pane has closed; start a new chat or switch model".into());
     }
 
+    if let Some(expected) = handoff_pane {
+        if pane != expected
+            || swarm::question::active_by_agent(root, &session_id)?.contains_key(agent_id)
+        {
+            return Err("swarm: handoff pane changed or has an owner question".into());
+        }
+        let provider = swarm::store::provider_of(connection, &session_id, agent_id)?
+            .ok_or("swarm: unknown handoff provider")?;
+        require_empty_composer(&adapter, &pane, provider)?;
+    }
+
     // Marked before typing, which takes a second or more, so the row turns at once.
     let now = unix_now()?;
     swarm::store::mark_sent(connection, &session_id, agent_id, Some(now))?;
 
-    let typed = if flow_followup {
+    let typed = if handoff_pane.is_some() {
+        // No retries: Enter could accept a prompt that arrived after the handoff.
+        adapter
+            .run("ring", &[("pane", &pane), ("text", &text)])
+            .map(|_| ())
+    } else if flow_followup {
         // Never start a late write. Once it starts, allow time for both text and Enter.
         adapter.check_deadline().and_then(|()| {
             adapter.deadline = Some(ready_by + FLOW_WRITE_TIMEOUT);
@@ -168,4 +185,32 @@ pub(crate) fn type_into(
         swarm::store::mark_sent(connection, &session_id, agent_id, None)?;
     }
     typed
+}
+
+fn require_empty_composer(
+    adapter: &swarm::adapter::Adapter,
+    pane: &str,
+    provider: Provider,
+) -> CliResult {
+    let Some(((AgentState::Idle | AgentState::Done { .. }, None, queue), None)) =
+        read_listing_screen(adapter, pane, Some(provider), None, None)
+    else {
+        return Err("swarm: handoff requires an idle pane without a question".into());
+    };
+    if queue.is_some_and(|items| !items.is_empty()) {
+        return Err("swarm: queued messages are waiting; handoff not sent".into());
+    }
+    if pty_host::acp_status(pane).is_some() {
+        return Ok(());
+    }
+
+    let rows = adapter
+        .capture_within(&[("pane", pane)], std::time::Duration::from_secs(2))
+        .ok_or("swarm: cannot check the handoff composer")?;
+    if swarm::screen::prompt(&rows).is_some()
+        || swarm::screen::composer(provider, &rows).is_none_or(|text| !text.is_empty())
+    {
+        return Err("swarm: handoff requires an empty input box".into());
+    }
+    Ok(())
 }

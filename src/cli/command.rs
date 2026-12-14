@@ -138,6 +138,8 @@ pub(crate) enum Command {
     Type {
         agent_id: String,
         #[arg(long, hide = true)]
+        handoff_pane: Option<String>,
+        #[arg(long, hide = true, conflicts_with = "handoff_pane")]
         flow_followup: bool,
     },
     Answer {

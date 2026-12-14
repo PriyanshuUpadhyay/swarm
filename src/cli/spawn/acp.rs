@@ -23,8 +23,10 @@ impl AcpLaunchFiles {
         connection: &rusqlite::Connection,
         session_id: &str,
         agent_id: &str,
+        pane: &str,
     ) {
         let _ = std::fs::remove_file(&self.config_path);
+
         if let Ok(agy_id) = std::fs::read_to_string(&self.session_path) {
             let agy_id = agy_id.trim();
             if !agy_id.is_empty() {
@@ -32,10 +34,11 @@ impl AcpLaunchFiles {
                     let _ = swarm::store::set_chair(connection, session_id, Some(("agy", agy_id)));
                 }
                 if let Some(log) = agy_chair_log(agy_id) {
-                    let _ = store_log(connection, session_id, agent_id, &log);
+                    let _ = store_log(connection, session_id, agent_id, pane, &log);
                 }
             }
         }
+
         let _ = std::fs::remove_file(&self.session_path);
     }
 }

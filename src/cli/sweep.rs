@@ -3,35 +3,27 @@
 use super::*;
 
 impl Bus<'_> {
-    /// A child ended without `swarm finish`: forget its pane, and send a fallback summary in its
-    /// name if it did not answer its last message (R19).
-    pub(crate) fn report_dead(&mut self, child: &str, note: &str) -> CliResult {
-        let pane = swarm::store::pane_of(self.conn, self.session, child)?;
-        self.report_dead_at(child, pane.as_deref(), note)
-    }
-
+    /// A child ended without `swarm finish`. Publish its screen log and fallback summary only
+    /// after clearing the observed pane, never while the bus write lock is held.
     pub(crate) fn report_dead_at(
         &mut self,
         child: &str,
-        pane: Option<&str>,
-        note: &str,
-    ) -> CliResult {
+        pane: &str,
+        before_registration: bool,
+        note: impl FnOnce() -> CliResult<String>,
+    ) -> CliResult<bool> {
         let session_id = self.session;
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // A late exit hook or sweep must never retire a replacement with the same worker id.
-        if swarm::store::pane_of(&tx, session_id, child)?.as_deref() != pane {
-            return Ok(());
-        }
-        swarm::store::clear_pane(&tx, session_id, child)?;
-        tx.commit()?;
         let connection = &*self.conn;
+        if !swarm::store::clear_pane_at(connection, session_id, child, pane, before_registration)? {
+            return Ok(false);
+        }
+
+        let note = note()?;
         if !swarm::store::answered(connection, session_id, child)? {
             let orchestrator = swarm::store::orchestrator_of(connection, session_id)?;
-            self.deliver(child, &orchestrator, &Kind::Summary, note, Proof::Wait)?;
+            self.deliver(child, &orchestrator, &Kind::Summary, &note, Proof::Wait)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Ring `agent` again when its unseen messages are due for another ring. When their last ring
@@ -130,18 +122,20 @@ impl Bus<'_> {
         if let Some(pane) = swarm::store::pane_of(self.conn, session_id, agent_id)? {
             lines.extend(self.rering_if_due(agent_id, &pane, Proof::Wait)?);
         }
+
         for (child, pane) in swarm::store::live_children(self.conn, session_id, agent_id)? {
             if self.adapter()?.has_pane(&pane)? {
                 lines.extend(self.rering_if_due(&child, &pane, Proof::Wait)?);
-            } else {
-                Bus::named(self.conn, self.root, &adapter_name, session_id).report_dead_at(
-                    &child,
-                    Some(&pane),
-                    &format!("agent {child} died without a summary"),
-                )?;
+            } else if Bus::named(self.conn, self.root, &adapter_name, session_id).report_dead_at(
+                &child,
+                &pane,
+                false,
+                || Ok(format!("agent {child} died without a summary")),
+            )? {
                 lines.push(format!("dead {child}"));
             }
         }
+
         self.settle_rings(Proof::Wait, lines)?;
         // A report rings the chair, so like the listing's it waits for a pass that reads the chair idle.
         if chair_idle(self.conn, self.adapter()?, session_id)? {
@@ -379,7 +373,7 @@ mod tests {
 
         assert!(
             Bus::named(&mut connection, &root, "fake", &session)
-                .report_dead(CODER, "dead")
+                .report_dead_at(CODER, "%2", false, || Ok("dead".into()))
                 .is_err()
         );
         assert_eq!(

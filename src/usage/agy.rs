@@ -13,12 +13,16 @@ pub struct AgyQuota {
 }
 
 impl AgyQuota {
+    pub fn group(model: &str) -> Option<&'static str> {
+        match model.split('-').next()? {
+            "gemini" => Some(GEMINI),
+            "claude" | "gpt" => Some(CLAUDE_GPT),
+            _ => None,
+        }
+    }
+
     pub fn limiting_window(&mut self, model: &str, deadline: Instant) -> Option<&UsageMeter> {
-        let group = match model.split('-').next()? {
-            "gemini" => GEMINI,
-            "claude" | "gpt" => CLAUDE_GPT,
-            _ => return None,
-        };
+        let group = Self::group(model)?;
         let meters = self.meters.get_or_insert_with(|| read_agy(now_seconds()));
         let current = |meter: &UsageMeter| {
             meter.state == "fresh"
@@ -26,6 +30,7 @@ impl AgyQuota {
                     .reset_time_seconds
                     .is_none_or(|reset| reset > now_seconds())
         };
+
         let mut windows = meters
             .iter()
             .filter(|meter| meter.label == group)
@@ -41,6 +46,7 @@ impl AgyQuota {
                 *meters = usage.meters;
             }
         }
+
         meters
             .iter()
             .filter(|meter| meter.label == group && current(meter))

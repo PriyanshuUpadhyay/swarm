@@ -34,24 +34,33 @@ pub(crate) fn close_agents(
             panes.push((id, swarm::store::require_pane(connection, session_id, id)?));
         }
     }
+
     let adapter = swarm::adapter::load(root, adapter_name)?;
     // A failure for one child is reported at the end, so it does not leave the others open.
     let mut failed = match wait {
         Some(wait) => wrap_up(connection, root, &adapter, session_id, &panes, wait)?,
         None => Vec::new(),
     };
+
     for (id, pane) in panes {
         // The `exited` hook clears the pane id but can leave the pane, so close it anyway; a pane
         // that is already gone is not a failure.
-        match adapter.run("close", &[("pane", &pane)]) {
-            Ok(_) => swarm::store::clear_pane(connection, session_id, id)?,
-            Err(_) if swarm::store::pane_of(connection, session_id, id)?.is_none() => {}
-            Err(error) => {
+        let result = adapter.run("close", &[("pane", &pane)]);
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(current) = swarm::store::pane_of(&tx, session_id, id)? {
+            if current != pane {
+                failed.push(format!("{id}: pane changed during close"));
+                continue;
+            }
+            if let Err(error) = result {
                 failed.push(format!("{id}: not closed: {error}"));
                 continue;
             }
+            swarm::store::clear_pane(&tx, session_id, id)?;
         }
-        swarm::store::release_claims_of(connection, session_id, id, unix_now()?)?;
+
+        swarm::store::release_claims_of(&tx, session_id, id, unix_now()?)?;
+        tx.commit()?;
     }
     if failed.is_empty() {
         return Ok(());

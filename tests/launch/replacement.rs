@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection) {
+fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection, i64) {
     let home = scratch(name);
     let env = trust_session(&home);
     let session = env[1].1.clone();
@@ -17,6 +17,7 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection) {
                 {"provider":"agy","model":"gemini-3-pro","effort":"high"}]}]}"#,
     )
     .unwrap();
+
     std::fs::write(
         home.join("screen"),
         include_str!("../fixtures/screens/pi-idle.txt"),
@@ -33,6 +34,7 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection) {
          screen = cat \"$HOME/screen\"\n",
     )
     .unwrap();
+
     let cwd = std::fs::canonicalize(&home).unwrap();
     for args in [
         vec!["agent", "add", "orchestrator", "orchestrator"],
@@ -47,6 +49,7 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection) {
         let output = swarm(&home, &chair(&session), &args);
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
     }
+
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -61,41 +64,47 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection) {
         now,
     )
     .unwrap();
-    (home, session, connection)
+    (home, session, connection, now)
 }
 
-fn replace_failed_worker(home: &Path, session: &str) -> Output {
+fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
     let cwd = std::fs::canonicalize(home).unwrap();
-    swarm(
-        home,
-        &chair(session),
-        &[
-            "launch",
-            "seat",
-            "review.deep",
-            "--replace-failed-pane",
-            "pane-old",
-            "--provider",
-            "agy",
-            "--model",
-            "gemini-3-pro",
-            "--effort",
-            "high",
-            "--cwd",
-            cwd.to_str().unwrap(),
-        ],
-    )
+    let timestamp = at.to_string();
+    let mut args = vec![
+        "launch",
+        "seat",
+        "review.deep",
+        "--replace-failed-pane",
+        "pane-old",
+        "--failed-at",
+        &timestamp,
+        "--failed-detail-sha256",
+        "ee503d1efdb86b9a9f62dee8b533ae792eefa6c3667438c37ad5d2352d2f4304",
+    ];
+
+    args.extend([
+        "--provider",
+        "agy",
+        "--model",
+        "gemini-3-pro",
+        "--effort",
+        "high",
+        "--cwd",
+        cwd.to_str().unwrap(),
+    ]);
+    swarm(home, &chair(session), &args)
 }
 
 #[test]
 fn a_failed_profile_worker_reuses_its_id_on_the_next_runner() {
-    let (home, session, connection) = failed_profile_worker("replace-failed-profile");
-    let output = replace_failed_worker(&home, &session);
+    let (home, session, connection, at) = failed_profile_worker("replace-failed-profile");
+    let output = replace_failed_worker(&home, &session, at);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "pane-next");
     let agents = swarm::store::agents(&connection, &session).unwrap();
     let seats: Vec<_> = agents.iter().filter(|agent| agent.id == "seat").collect();
     assert_eq!(seats.len(), 1);
+
     let seat = seats[0];
     assert_eq!(seat.role, "review.deep");
     assert_eq!(seat.pane.as_deref(), Some("pane-next"));
@@ -105,8 +114,9 @@ fn a_failed_profile_worker_reuses_its_id_on_the_next_runner() {
     assert_eq!(seat.effort.as_deref(), Some("high"));
     assert_eq!(
         std::fs::read_to_string(home.join("adapter-events")).unwrap(),
-        "spawn\nclose:pane-old\nspawn\n"
+        "spawn\nspawn\nclose:pane-old\n"
     );
+
     let script =
         std::fs::read_to_string(home.join(format!(".swarm/runs/{session}/seat.sh"))).unwrap();
     assert!(
@@ -117,13 +127,13 @@ fn a_failed_profile_worker_reuses_its_id_on_the_next_runner() {
 
 #[test]
 fn replacing_a_stale_failed_pane_leaves_the_current_worker_untouched() {
-    let (home, session, connection) = failed_profile_worker("replace-stale-profile");
+    let (home, session, connection, at) = failed_profile_worker("replace-stale-profile");
     let script = home.join(format!(".swarm/runs/{session}/seat.sh"));
     let before = std::fs::read(&script).unwrap();
     // A newer launch has already taken the worker's row since the app read pane-old.
     swarm::store::set_pane(&connection, &session, "seat", "pane-next").unwrap();
 
-    let output = replace_failed_worker(&home, &session);
+    let output = replace_failed_worker(&home, &session, at);
     assert!(!output.status.success(), "{}", stderr(&output));
     let agents = swarm::store::agents(&connection, &session).unwrap();
     let seat = agents.iter().find(|agent| agent.id == "seat").unwrap();
