@@ -231,7 +231,7 @@ pub(super) fn apply_monitor(
     channel_ids: Vec<String>,
     include_patterns: Option<Vec<String>>,
     exclude_patterns: Option<Vec<String>>,
-    reply_in_thread: bool,
+    reply_in_thread: Option<bool>,
 ) -> Result<Value, StepError> {
     cfg.monitor.enabled = enabled;
     if enabled {
@@ -259,7 +259,9 @@ pub(super) fn apply_monitor(
         if let Some(excludes) = exclude_patterns {
             cfg.monitor.exclude_patterns = clean_unique_strings(excludes);
         }
-        cfg.monitor.reply_in_thread = reply_in_thread;
+        if let Some(reply) = reply_in_thread {
+            cfg.monitor.reply_in_thread = reply;
+        }
     }
 
     save_config(&env.bridge_dir, cfg)?;

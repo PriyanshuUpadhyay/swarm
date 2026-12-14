@@ -135,9 +135,10 @@ describe("Swarm-native Flow helpers", () => {
       detail: "acme/demo",
       action: { step: "workspace", label: "Edit" },
     };
+    const bridgeTitle = "9. Bridge & listener";
     const badRow: SetupRow = {
       id: "bridge",
-      title: "8. Bridge & listener",
+      title: bridgeTitle,
       state: "needs_action",
       detail: "bridge stopped",
       action: { step: "bridge_install", label: "Install & start" },
@@ -157,7 +158,7 @@ describe("Swarm-native Flow helpers", () => {
       state: "needs_action",
       openCount: 1,
       total: 2,
-      failingTitles: ["8. Bridge & listener"],
+      failingTitles: [bridgeTitle],
     });
     expect(setupBoxProps(needsAction, true).tone).toBe("waiting");
 

@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from flow_slack import slack_message_page
+
 SIGNATURE_TOLERANCE_SECS = 300
 HTTP_TIMEOUT_SECS = 20
 # Give the CLI budgets in src/serve/cli_process.rs five seconds of HTTP overhead.
@@ -238,12 +240,6 @@ def _composio_data(res: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _slack_messages(res: Any) -> list[dict[str, Any]]:
-    data = _composio_data(res)
-    msgs = data.get("messages")
-    return msgs if isinstance(msgs, list) else []
-
-
 class SwarmClient:
     def __init__(self, base_url: str, token_path: str) -> None:
         self.base_url = base_url.rstrip("/")
@@ -411,12 +407,15 @@ class ComposioClient:
             LOG.exception("slack channel name lookup failed for %s", channel)
             return channel
 
-    def fetch_slack_thread(self, channel: str, root_ts: str, limit: int = 25) -> list[dict[str, Any]]:
-        res = self.execute(
-            "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION",
-            {"channel": channel, "ts": root_ts, "limit": limit},
-        )
-        return _slack_messages(res)
+    def fetch_slack_thread_page(
+        self, channel: str, root_ts: str, limit: int = 25, *, cursor: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        payload: dict[str, Any] = {"channel": channel, "ts": root_ts, "limit": limit}
+        if cursor:
+            payload["cursor"] = cursor
+
+        res = self.execute("SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION", payload)
+        return slack_message_page(_composio_data(res), "thread")
 
     def fetch_slack_history_page(
         self,
@@ -424,31 +423,20 @@ class ComposioClient:
         limit: int = 20,
         *,
         oldest: str | None = None,
+        latest: str | None = None,
         cursor: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         payload: dict[str, Any] = {"channel": channel, "limit": limit}
         if oldest:
             payload["oldest"] = oldest
+        if latest:
+            payload["latest"] = latest
+
         if cursor:
             payload["cursor"] = cursor
 
         res = self.execute("SLACK_FETCH_CONVERSATION_HISTORY", payload)
-        data = _composio_data(res)
-        msgs = data.get("messages")
-        if data.get("ok", True) is not True or data.get("error") or not isinstance(msgs, list):
-            raise RuntimeError("Slack history returned an error or missing messages")
-
-        meta = data.get("response_metadata")
-        if meta is not None and not isinstance(meta, dict):
-            raise RuntimeError("Slack history returned invalid response_metadata")
-        next_cursor = (meta or {}).get("next_cursor")
-        if next_cursor is not None and not isinstance(next_cursor, str):
-            raise RuntimeError("Slack history returned an invalid next_cursor")
-        next_cursor = (next_cursor or "").strip() or None
-        has_more = data.get("has_more", False)
-        if not isinstance(has_more, bool) or (has_more and not next_cursor):
-            raise RuntimeError("Slack history returned incomplete pagination information")
-        return msgs, next_cursor
+        return slack_message_page(_composio_data(res), "history")
 
     def fetch_slack_history(self, channel: str, limit: int = 8) -> list[dict[str, Any]]:
         msgs, _ = self.fetch_slack_history_page(channel, limit=limit)

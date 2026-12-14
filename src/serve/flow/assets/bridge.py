@@ -120,9 +120,6 @@ class Bridge:
         self._failures[key] = self._failures.get(key, 0) + 1
         return self._failures[key]
 
-    def failure_count(self, key: str) -> int:
-        return self._failures.get(key, 0)
-
     def clear_failure(self, key: str) -> None:
         self._failures.pop(key, None)
 

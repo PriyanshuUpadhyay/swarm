@@ -131,8 +131,8 @@ pub(in crate::serve) enum SetupRequest {
         include_patterns: Option<Vec<String>>,
         #[serde(default)]
         exclude_patterns: Option<Vec<String>>,
-        #[serde(default = "default_true")]
-        reply_in_thread: bool,
+        #[serde(default)]
+        reply_in_thread: Option<bool>,
     },
     Prompts {
         #[serde(default)]

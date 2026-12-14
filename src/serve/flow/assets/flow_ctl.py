@@ -18,6 +18,7 @@ from flow_chats import (
 from flow_clients import SOURCE_GITHUB_PR, SOURCE_SLACK_MONITOR, ComposioClient, SwarmClient, project_cwd_of, reply_hash
 from flow_github import pr_header, pr_url
 from flow_lead import is_lead_title, lead_session_ids
+from flow_monitor import monitor_private_meta_key
 from flow_store import Store
 
 CMD_LIST = "list-chats"
@@ -268,20 +269,22 @@ def followup_chat(
 
     # Native log discovery can be unavailable until the chat is active.
     prior_hash = reply_hash(swarm.last_assistant_text(session_id, prior=True)) or None
-    swarm.send_message(session_id, message_text, flow_followup=True)
-
-    # Match by item_key first, then by session_id so one live chat never gets duplicate thread rows.
     existing = store.get_thread(item_key)
     if not existing or existing.get("swarm_session_id") != session_id:
         existing = store.get_thread_by_session(session_id)
 
-    if existing and existing.get("swarm_session_id") == session_id:
-        tracked_key = str(existing["item_key"])
-        if existing.get("source") == SOURCE_SLACK_MONITOR and (
-            source != SOURCE_SLACK_MONITOR or item_key != tracked_key
-        ):
-            store.set_meta(f"monitor_private:{tracked_key}", "1")
+    # A session can be visible before its starting row has a session ID. Latch privacy
+    # before the POST: Swarm can accept the follow-up even if the response times out.
+    if not existing:
+        store.set_meta(monitor_private_meta_key(session_id), "1")
+    elif existing["source"] == SOURCE_SLACK_MONITOR and (
+        source != SOURCE_SLACK_MONITOR or item_key != existing["item_key"]
+    ):
+        store.set_meta(monitor_private_meta_key(existing["item_key"]), "1")
 
+    swarm.send_message(session_id, message_text, flow_followup=True)
+    if existing:
+        tracked_key = existing["item_key"]
         store.reopen_for_followup(
             tracked_key,
             github_head_oid=head_oid or None,

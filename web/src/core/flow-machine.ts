@@ -60,7 +60,7 @@ function buildQueueRow(spec: QueueRowSpec, linked: FlowEvent[]): PendingMachineR
     stageNode(2, spec.leadState, spec.leadHeadline, spec.leadDetail, { connectorLabel: spec.leadConnector }),
     stageNode(3, "todo", spec.decisionHeadline, BRANCH_COUNT_LABEL, { branches: LEAD_BRANCHES }),
     stageNode(4, "todo", "Not started", spec.chatDetail),
-    stageNode(5, "todo", "Not started", "Self-DM / Draft PR"),
+    stageNode(5, "todo", "Not started", "Slack reply / Draft PR"),
   ];
 
   return {

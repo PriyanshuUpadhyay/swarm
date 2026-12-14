@@ -359,15 +359,13 @@ fn monitor_row(cfg: &FlowConfig) -> Value {
         );
     }
 
-    if !cfg.monitor.reply_in_thread
-        && (!cfg.slack.deliver_to_draft_dm || !cfg.slack.draft_dm_channel_id.starts_with('D'))
-    {
+    if !cfg.slack.deliver_to_draft_dm || !cfg.slack.draft_dm_channel_id.trim().starts_with('D') {
         return row_json(
             "monitor",
             TITLE,
             "needs_action",
-            "Thread replies are off and no private self-DM channel is configured",
-            ("monitor", "Configure"),
+            "Set up a Slack self-DM for private replies, errors, and requests for input",
+            ("slack", "Configure Slack"),
         );
     }
 

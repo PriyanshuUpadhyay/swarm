@@ -44,7 +44,7 @@ function ComposioProjectDialog({ prefill, busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="2. Link Composio developer project & Slack trigger"
-    description="Composio separates consumer connections (reading threads and sending your self-DM) from developer projects (streaming live triggers). Run all four commands in Terminal, then save the project name below."
+    description="Composio separates consumer connections (reading threads and sending Slack replies) from developer projects (streaming live triggers). Run all four commands in Terminal, then save the project name below."
     busy={busy} onClose={onClose} failure={failure} footer={<SaveFooter busy={busy} onClose={onClose} onSave={save} />}>
     <div className="grid gap-2.5">
       <StepBox n={1} title="Link or create your Composio developer project">
@@ -52,7 +52,7 @@ function ComposioProjectDialog({ prefill, busy, submit, onClose }: StepProps) {
         <CopyLine text="composio dev init" what="composio dev init" />
       </StepBox>
       <StepBox n={2} title="Connect Slack for BOTH scopes (important)">
-        <p className="text-xs text-muted-foreground">First connects thread reads + self-DM delivery; second connects live trigger streaming for your developer project.</p>
+        <p className="text-xs text-muted-foreground">The first connection lets Flow read threads and send Slack replies. The second streams live triggers for your developer project.</p>
         <CopyLine text="composio link slack" what="consumer Slack link" />
         <CopyLine text="composio dev connected-accounts link slack" what="developer Slack link" />
       </StepBox>
@@ -161,7 +161,7 @@ function SlackDialog({ prefill, busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="4. Slack channel mentions & private self-DM"
-    description="Flow listens only to channel messages mentioning your Slack user ID or name (never DMs), and delivers drafts privately to your own self-DM."
+    description="This trigger listens for your Slack user ID or name in channels, never in DMs. Flow sends mention drafts to your private self-DM. Set up alert monitoring separately."
     busy={busy} onClose={onClose} failure={failure} info={info} footer={<SaveFooter busy={busy} onClose={onClose} onSave={save} />}>
     <div className="grid gap-2.5">
       <SwitchRow checked={enabled} onChange={setEnabled} disabled={busy} testid="flow-slack-enabled"
@@ -297,7 +297,7 @@ function MonitorDialog({ prefill, busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="7. Slack monitoring channels (optional)"
-    description={`Polls configured Slack alert channels every ${prefill.monitor_poll_interval_secs} s via Composio (including bot alerts and Slack blocks), triggers root-cause analysis runs, posts findings back in the alert thread, and opens a Draft PR when a scoped code fix passes checks and review.`}
+    description={`Flow uses Composio to check Slack channels for alerts, including bot messages and Slack blocks. Configured poll interval: ${prefill.monitor_poll_interval_secs} s. Flow investigates the root cause and can open a Draft PR after checks and review pass. With automatic replies on, Flow posts findings in the alert thread. Otherwise, it sends them to your self-DM.`}
     busy={busy} onClose={onClose} failure={failure} footer={<SaveFooter busy={busy} onClose={onClose} onSave={save} />}>
     <div className="grid gap-2.5">
       <SwitchRow checked={enabled} onChange={setEnabled} disabled={busy} testid="flow-monitor-enabled"

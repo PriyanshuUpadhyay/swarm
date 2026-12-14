@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import (
@@ -27,33 +28,54 @@ MAX_INTAKE_ATTEMPTS = 3
 LOG = logging.getLogger("flow-composio-bridge")
 
 
+def format_slack_messages(
+    messages: list[dict[str, Any]],
+    label: str,
+    *,
+    limit: int,
+    text_of: Callable[[dict[str, Any]], str],
+    newer_omitted: bool,
+) -> tuple[str, str]:
+    """Keep the full text for reference lookup even when the prompt clips messages."""
+
+    lines: list[str] = []
+    raw_texts: list[str] = []
+    for msg in messages:
+        text = text_of(msg)
+        if text:
+            user = msg.get("user") or msg.get("bot_id") or "unknown"
+            lines.append(f"- [{msg.get('ts') or ''}] {user}: {truncate_text(text, 500)}")
+            raw_texts.append(text)
+
+    if not lines and not newer_omitted:
+        return "", ""
+
+    section = [f"### {label}"]
+    if newer_omitted:
+        section.append("...[newer replies omitted]")
+    if len(lines) > limit:
+        section.append("...[older messages omitted]")
+    section.extend(lines[-limit:])
+    return "\n".join(section), "\n".join(raw_texts)
+
+
 def _collect_slack_messages(
     bridge: Bridge, channel: str, ts: str, thread_ts: str
 ) -> tuple[str, str]:
     try:
         if thread_ts and thread_ts != ts:
-            msgs = bridge.composio.fetch_slack_thread(channel, thread_ts, limit=25)
+            msgs, cursor = bridge.composio.fetch_slack_thread_page(channel, thread_ts)
             label = "Slack thread messages"
         else:
             msgs = list(reversed(bridge.composio.fetch_slack_history(channel, limit=8)))
+            cursor = None
             label = "Recent channel messages"
 
-        lines: list[str] = []
-        raw_texts: list[str] = []
-        for m in msgs:
-            m_user = m.get("user") or m.get("bot_id") or "unknown"
-            m_ts = m.get("ts") or ""
-            m_text = str(m.get("text") or "").strip()
-            if m_text:
-                lines.append(f"- [{m_ts}] {m_user}: {truncate_text(m_text, 500)}")
-                raw_texts.append(m_text)
-
-        if not lines:
-            return "", ""
-
-        clipped = lines[-20:]
-        prefix = "...[older messages omitted]\n" if len(lines) > 20 else ""
-        return f"### {label}\n{prefix}" + "\n".join(clipped), "\n".join(raw_texts)
+        return format_slack_messages(
+            msgs, label, limit=20,
+            text_of=lambda msg: str(msg.get("text") or "").strip(),
+            newer_omitted=bool(cursor),
+        )
     except Exception as exc:
         LOG.exception("slack context fetch failed")
         return f"### Slack context\nCould not read Slack history ({exc}).", ""

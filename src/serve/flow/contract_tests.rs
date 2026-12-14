@@ -231,6 +231,16 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         assert!(flow_ts.contains(field), "flow.ts missing {field}");
     }
 
+    let machine_rows_ts =
+        std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-rows.ts")).unwrap();
+    let monitor_source = "\"slack_monitor\"";
+    assert!(
+        clients_py.contains(&format!("SOURCE_SLACK_MONITOR = {monitor_source}"))
+            && flow_ts.contains(monitor_source)
+            && machine_rows_ts.contains(monitor_source),
+        "SOURCE_SLACK_MONITOR must match the source label in flow.ts and flow-machine-rows.ts"
+    );
+
     let machine_types_ts =
         std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-types.ts")).unwrap();
 

@@ -96,9 +96,19 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
             "enabled": true,
             "channel_ids": ["C0123456789"],
             "include_patterns": ["new spike"],
-            "exclude_patterns": [],
-            "reply_in_thread": true
+            "exclude_patterns": ["resolved"],
+            "reply_in_thread": false
         }),
+    )
+    .await
+    .unwrap();
+
+    // Editing only the channels must not turn public replies back on.
+    let longest_id = format!("C{}", "A".repeat(31));
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/setup",
+        json!({ "step": "monitor", "enabled": true, "channel_ids": ["C1", longest_id] }),
     )
     .await
     .unwrap();
@@ -137,6 +147,13 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
         "acme_dev_project"
     );
 
+    let prefill = &setup_json["prefill"];
+    assert_eq!(prefill["monitor_enabled"], true);
+    assert_eq!(prefill["monitor_channel_ids"], format!("C1, {longest_id}"));
+    assert_eq!(prefill["monitor_include_patterns"], "new spike");
+    assert_eq!(prefill["monitor_exclude_patterns"], "resolved");
+    assert_eq!(prefill["monitor_reply_in_thread"], false);
+
     let rows = setup_json["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 9);
 
@@ -169,7 +186,16 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
     .unwrap_err();
     assert_eq!(bad_proj.status, StatusCode::BAD_REQUEST);
 
-    for ch in ["D04GJUU8820", "G0123456789", "bad-chan", ""] {
+    let too_long = format!("C{}", "A".repeat(32));
+    for ch in [
+        "D04GJUU8820",
+        "G0123456789",
+        "bad-chan",
+        "",
+        "C",
+        "Ca",
+        &too_long,
+    ] {
         let bad_mon = post_route(
             &fixture.app,
             "/api/flow/setup",
@@ -179,6 +205,31 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
         .unwrap_err();
         assert_eq!(bad_mon.status, StatusCode::BAD_REQUEST, "channel={ch}");
     }
+
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/setup",
+        json!({ "step": "slack", "enabled": false }),
+    )
+    .await
+    .unwrap();
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/setup",
+        json!({ "step": "monitor", "enabled": true, "channel_ids": ["C0123456789"] }),
+    )
+    .await
+    .unwrap();
+
+    let setup = super::setup_read(State(fixture.app.clone()))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(setup["prefill"]["monitor_reply_in_thread"], true);
+    let rows = setup["rows"].as_array().unwrap();
+    let monitor = rows.iter().find(|r| r["id"] == "monitor").unwrap();
+    assert_eq!(monitor["state"], "needs_action");
+    assert_eq!(monitor["action"]["step"], "slack");
 
     for repo in ["not-a-repo", "acme/..", "acme/bad repo"] {
         let bad_repo = post_route(

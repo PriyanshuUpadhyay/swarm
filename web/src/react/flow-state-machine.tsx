@@ -466,11 +466,11 @@ export const DecisionMachineRowItem = memo(function DecisionMachineRowItem({
 });
 
 const EMPTY_STAGES: readonly StageNodeInfo[] = [
-  stageNode(1, "todo", "Slack · PR · Linear", "Mention, review, or label", { connectorLabel: "queue" }),
+  stageNode(1, "todo", "Slack · PR · Linear", "Mention, alert, PR or label", { connectorLabel: "queue" }),
   stageNode(2, "todo", "Persistent Flow Lead", "Inspects open chats", { connectorLabel: "decide" }),
   stageNode(3, "todo", "Spawn · Follow up", "or Notify DM · Skip", { connectorLabel: "run" }),
   stageNode(4, "todo", "Worktree chat", "Runs & asks if blocked", { connectorLabel: "send" }),
-  stageNode(5, "todo", "Private self-DM", "Summary & Draft PR link"),
+  stageNode(5, "todo", "Self-DM or alert thread", "Summary & Draft PR link"),
 ];
 
 export function EmptyStateMachine({ hasAnyEvents }: { hasAnyEvents: boolean }) {
@@ -481,7 +481,7 @@ export function EmptyStateMachine({ hasAnyEvents }: { hasAnyEvents: boolean }) {
           {hasAnyEvents ? "No decisions recorded yet." : "No events recorded yet."}
         </p>
         <p className="mx-auto max-w-xl text-xs text-muted-foreground">
-          Mention yourself in a Slack channel, request a PR review, or label a Linear issue. Pending events queue above; decided chats and skipped items appear here on this 5-stage track.
+          Mention yourself in Slack, monitor a Slack alert channel, request a PR review, or label a Linear issue. Pending events queue above; decided chats and skipped items appear here on this 5-stage track.
         </p>
       </div>
       <StageNodesRow stages={EMPTY_STAGES} surfaceClass="border-border bg-surface" />

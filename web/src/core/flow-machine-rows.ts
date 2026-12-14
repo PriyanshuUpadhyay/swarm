@@ -64,18 +64,18 @@ function describeOpenChat(
   };
 }
 
-function describeFailedChat(status: string, glyphLabel: string, wt: string | null): ChatStatusView {
+function describeFailedChat(status: string, isMonitor: boolean, glyphLabel: string, wt: string | null): ChatStatusView {
   if (status === "delivery_failed") {
     return {
       track: ["done", "done", "done", "done", "failed"],
-      badge: glyphLabel,
+      badge: isMonitor ? "Delivery unconfirmed" : glyphLabel,
       badgeTone: "failed",
       glyphStatus: "error",
-      detail: "Reply delivery failed · chat output intact",
+      detail: isMonitor ? "Check the alert thread or your self-DM · no automatic resend" : "Reply delivery failed · chat output intact",
       chatHeadline: wt ?? "Worktree chat",
       chatDetail: "Finished · output intact",
-      deliverHeadline: "Delivery failed",
-      deliverDetail: "Could not read or send self-DM",
+      deliverHeadline: isMonitor ? "Check alert thread" : "Delivery failed",
+      deliverDetail: isMonitor ? "No auto-resend" : "Could not read or send self-DM",
       deliverConn: "fail",
       isActive: false,
       isWaiting: false,
@@ -116,7 +116,7 @@ function isFinishedChatStatus(status: string): status is FinishedChatStatus {
 
 function describeFinishedChat(
   status: FinishedChatStatus,
-  source: string,
+  isMonitor: boolean,
   glyph: ReturnType<typeof itemGlyph>,
   draftPrUrl: string | null,
   wt: string | null,
@@ -124,7 +124,6 @@ function describeFinishedChat(
 ): ChatStatusView {
   switch (status) {
     case "replied": {
-      const isMonitor = source === "slack_monitor";
       const deliveredTarget = isMonitor ? "Reply" : "Self-DM";
 
       return {
@@ -166,7 +165,7 @@ function describeFinishedChat(
         chatHeadline: "Chair returned skip",
         chatDetail: "ACTION: SKIP · openable",
         deliverHeadline: "Bypassed",
-        deliverDetail: "No self-DM sent",
+        deliverDetail: "No reply sent",
         deliverConn: "skip",
         isSkipped: true,
       };
@@ -181,6 +180,7 @@ function describeChatStatus(
   holdingWorkers: FlowWorkerSummary[],
 ): ChatStatusView {
   const glyph = itemGlyph(item.status);
+  const isMonitor = item.source === "slack_monitor";
   const base: ChatStatusBase = {
     badgeTone: "neutral",
     chatHeadline: wt ?? "Worktree chat",
@@ -195,9 +195,9 @@ function describeChatStatus(
   };
 
   if (isFinishedChatStatus(item.status)) {
-    return describeFinishedChat(item.status, item.source, glyph, item.draft_pr_url, wt, base);
+    return describeFinishedChat(item.status, isMonitor, glyph, item.draft_pr_url, wt, base);
   }
-  if (glyph.status === "error") return describeFailedChat(item.status, glyph.label, wt);
+  if (glyph.status === "error") return describeFailedChat(item.status, isMonitor, glyph.label, wt);
   if (item.status === "open") return describeOpenChat(wt, hasFollowup, workers, holdingWorkers);
 
   if (item.status === "starting") {
@@ -400,7 +400,7 @@ export function buildLeadDecisionRow(
       stageNode(2, "done", "Flow Lead", "Triaged trigger", { connectorLabel: "skip" }),
       stageNode(3, "ended", "Skipped by Lead", reason, { connectorLabel: "skip" }),
       stageNode(4, "bypass", "Bypassed", "No chat opened", { connectorLabel: "skip" }),
-      stageNode(5, "bypass", "Bypassed", "No self-DM sent"),
+      stageNode(5, "bypass", "Bypassed", "No reply sent"),
     ];
 
     return makeStandaloneDecision(ev, itemKey, linked, matchedIntakeByDecision, {

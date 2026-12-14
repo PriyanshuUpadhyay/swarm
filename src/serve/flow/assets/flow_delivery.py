@@ -1,7 +1,8 @@
-"""Completion watcher and Slack self-DM delivery helpers for the Swarm Flow bridge."""
+"""Completion watcher and Slack delivery helpers for the Swarm Flow bridge."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -24,7 +25,12 @@ from flow_clients import (
     truncate_text,
 )
 from flow_lead import pump_lead_queue_once
-from flow_monitor import monitor_private_meta_key, parse_monitor_item_key
+from flow_monitor import (
+    monitor_channels,
+    monitor_private_meta_key,
+    monitor_reply_in_thread,
+    parse_monitor_item_key,
+)
 
 if TYPE_CHECKING:
     from bridge import Bridge
@@ -114,9 +120,26 @@ def _monitor_rca_action(reply: str) -> str | None:
     action = first.strip().upper()
     if action not in {RCA_ONLY_MARKER, RCA_AND_DRAFT_PR_MARKER}:
         return None
-    if re.search(r"\bACTION\s*:", rest, re.IGNORECASE):
+    # Reject another action line or an inline marker, not prose like "Next action: retry".
+    if re.search(r"(?im)^[^\w\n]*ACTION\s*:|\bACTION\s*:\s*(?:NEEDS_INPUT|SKIP|RCA_\w+)\b", rest):
         return None
     return action
+
+
+def _monitor_section(reply: str, heading: str, max_chars: int) -> str:
+    # Only an explicit section can start public content. Even indented headings end it.
+    start = re.compile(rf"##\s*{re.escape(heading)}\s*", re.IGNORECASE)
+    lines = iter(reply.splitlines())
+    for line in lines:
+        if start.fullmatch(line):
+            break
+
+    body = []
+    for line in lines:
+        if re.match(r"\s*#(?:#|\s|$)", line):
+            break
+        body.append(line)
+    return truncate_text("\n".join(body).strip(), max_chars)
 
 
 def _extract_reply_draft_pr_url(
@@ -125,12 +148,10 @@ def _extract_reply_draft_pr_url(
     if source == SOURCE_SLACK_MONITOR:
         if _monitor_rca_action(reply) != RCA_AND_DRAFT_PR_MARKER:
             return None
-        section = extract_section(reply, SECTION_DRAFT_PR, max_chars=800) or ""
-        candidate = extract_draft_pr_url(section, repo)
-        return candidate if candidate and candidate != source_url else None
+        search_text = _monitor_section(reply, SECTION_DRAFT_PR, max_chars=800)
+    else:
+        search_text = extract_section(reply, SECTION_DRAFT_PR, max_chars=800) or reply
 
-    draft_section = extract_section(reply, SECTION_DRAFT_PR, max_chars=800)
-    search_text = draft_section if draft_section is not None else reply
     candidate = extract_draft_pr_url(search_text, repo)
     return candidate if candidate and candidate != source_url else None
 
@@ -140,57 +161,82 @@ def _monitor_thread_target(bridge: Bridge, row: dict[str, Any]) -> tuple[str, st
     if row.get("source") != SOURCE_SLACK_MONITOR:
         return None
 
-    item_key = str(row.get("item_key") or "")
-    if bridge.store.get_meta(monitor_private_meta_key(item_key)) == "1":
-        return None
+    item_key = row["item_key"]
+    for key in (item_key, row["swarm_session_id"]):
+        if bridge.store.get_meta(monitor_private_meta_key(key)) == "1":
+            return None
 
     mon_cfg = bridge.config.get("monitor") or {}
-    if not mon_cfg.get("enabled") or not mon_cfg.get("reply_in_thread", True):
+    if not mon_cfg.get("enabled") or not monitor_reply_in_thread(mon_cfg):
         return None
 
     parsed = parse_monitor_item_key(item_key)
     if not parsed:
         return None
 
-    channel, thread_ts = parsed
-    allowed = {str(ch).strip() for ch in (mon_cfg.get("channel_ids") or []) if str(ch).strip()}
-    return (channel, thread_ts) if channel in allowed else None
+    channel, _ = parsed
+    return parsed if channel in monitor_channels(mon_cfg) else None
+
+
+def _digest_tag(digest: str) -> str:
+    return f"`{digest[:8]}`"
 
 
 def build_monitor_thread_message(
-    reply: str, draft_pr_url: str | None, digest: str = ""
+    reply: str, draft_pr_url: str | None, digest: str
 ) -> str | None:
     """Build a public RCA thread post only when explicit RCA action and Thread Reply exist."""
     if _monitor_rca_action(reply) is None:
         return None
 
-    body = extract_section(reply, SECTION_THREAD_REPLY, max_chars=2800)
+    body = _monitor_section(reply, SECTION_THREAD_REPLY, max_chars=2800)
     if not body:
         return None
 
-    tag = f" `{digest[:8]}`" if digest else ""
-    lines = [f"{REPLY_PREFIX} *RCA Findings*{tag}", "", body]
+    lines = [f"{REPLY_PREFIX} *RCA Findings* {_digest_tag(digest)}", "", body]
     if draft_pr_url and draft_pr_url not in body:
         lines.append(f"\n*Draft PR:* {draft_pr_url}")
     return "\n".join(lines)
 
 
-def _thread_already_has_digest(
-    bridge: Bridge, channel: str, thread_ts: str, digest: str
+def _post_or_confirm_monitor_reply(
+    bridge: Bridge, item_key: str, target: tuple[str, str], message: str, digest: str
 ) -> bool:
-    if not digest:
-        return False
-    marker = f"`{digest[:8]}`"
-    try:
-        msgs = bridge.composio.fetch_slack_thread(channel, thread_ts, limit=25)
-    except Exception:
-        return False
-    return any(
-        isinstance(m, dict)
-        and REPLY_PREFIX in str(m.get("text") or "")
-        and marker in str(m.get("text") or "")
-        for m in msgs
-    )
+    channel, thread_ts = target
+    key = f"monitor_post:{item_key}:{digest}"
+    pending = bridge.store.get_meta(key)
+    state = json.loads(pending) if pending is not None else {"attempts": 0}
+
+    # The completion watcher is the single writer. Reserve the send before calling
+    # Slack. Each subsequent attempt reads one page, never resends, even after restart.
+    if state["attempts"] < MAX_DELIVERY_ATTEMPTS:
+        state["attempts"] += 1
+        bridge.store.set_meta(key, json.dumps(state))
+        try:
+            if pending is None:
+                bridge.composio.send_slack_message(channel, message, thread_ts=thread_ts)
+                return True
+
+            page, cursor = bridge.composio.fetch_slack_thread_page(
+                channel, thread_ts, cursor=state.get("cursor")
+            )
+        except Exception:
+            LOG.exception("monitor post unconfirmed for %s (attempt %d)", item_key, state["attempts"])
+        else:
+            tag = _digest_tag(digest)
+            for msg in page:
+                text = msg.get("text")
+                if isinstance(text, str) and REPLY_PREFIX in text and tag in text:
+                    return True
+
+            if cursor != state.get("cursor"):
+                state["cursor"] = cursor
+                bridge.store.set_meta(key, json.dumps(state))
+
+    if state["attempts"] >= MAX_DELIVERY_ATTEMPTS:
+        LOG.error("monitor post for %s needs manual review; not sending again", item_key)
+        bridge.store.mark_thread_status(item_key, "delivery_failed")
+    return False
 
 
 def _send_dm(bridge: Bridge, text: str) -> bool:
@@ -293,6 +339,7 @@ def _deliver_finished_chair(
     age_secs: float,
 ) -> int:
     item_key = row["item_key"]
+    fail_key = f"deliver:{item_key}"
     try:
         reply = bridge.swarm.last_assistant_text(session_id)
         # A resumed chair can still show its previous stopped or error state.
@@ -328,15 +375,9 @@ def _deliver_finished_chair(
         )
 
         if thread_target is not None and thread_msg is not None:
-            channel, thread_ts = thread_target
-            already_sent = bridge.failure_count(f"deliver:{item_key}") > 0 and _thread_already_has_digest(
-                bridge, channel, thread_ts, digest
-            )
-            if not already_sent:
-                ts = bridge.composio.send_slack_message(channel, thread_msg, thread_ts=thread_ts)
-                if not ts:
-                    raise RuntimeError("monitor thread reply returned no message ts")
-            sent = True
+            sent = _post_or_confirm_monitor_reply(bridge, item_key, thread_target, thread_msg, digest)
+            if not sent:
+                return 0
         else:
             sent = _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
 
@@ -344,14 +385,14 @@ def _deliver_finished_chair(
         bridge.store.mark_thread_status(
             item_key, final_status, draft_pr_url=draft_pr_url, last_delivered_hash=digest
         )
-        bridge.clear_failure(f"deliver:{item_key}")
+        bridge.clear_failure(fail_key)
         return 1
     except Exception:
-        fails = bridge.record_failure(f"deliver:{item_key}")
+        fails = bridge.record_failure(fail_key)
         LOG.exception("completion delivery failed (%d/%d) for %s", fails, MAX_DELIVERY_ATTEMPTS, session_id)
         if fails >= MAX_DELIVERY_ATTEMPTS:
             bridge.store.mark_thread_status(item_key, "delivery_failed")
-            bridge.clear_failure(f"deliver:{item_key}")
+            bridge.clear_failure(fail_key)
         return 0
 
 

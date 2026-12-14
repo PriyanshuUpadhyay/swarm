@@ -106,8 +106,10 @@ class FakeComposio:
     def fetch_slack_channel_name(self, channel: str) -> str:
         return "#eng"
 
-    def fetch_slack_thread(self, channel: str, root_ts: str, limit: int = 25) -> list[dict[str, Any]]:
-        return [{"user": "UOTHER", "ts": root_ts, "text": "See ENG-99 and PR #2443"}]
+    def fetch_slack_thread_page(
+        self, channel: str, root_ts: str, limit: int = 25, *, cursor: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        return [{"user": "UOTHER", "ts": root_ts, "text": "See ENG-99 and PR #2443"}], None
 
     def fetch_slack_history(self, channel: str, limit: int = 8) -> list[dict[str, Any]]:
         return [{"user": "UOTHER", "ts": "100.1", "text": "See ENG-99 and PR #2443"}]
