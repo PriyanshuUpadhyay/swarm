@@ -158,6 +158,9 @@ fn type_in_box(
         InputBox::HookReview => {
             return Err("swarm: not sent. Answer the Codex hook review, then resend.".into());
         }
+        InputBox::Question => {
+            return Err("swarm: not sent. Answer the Codex question, then resend.".into());
+        }
         InputBox::TimedOut if provider == Some(Provider::Codex) => {
             return Err("swarm: not sent. Timed out waiting for Codex input. Resend.".into());
         }

@@ -108,7 +108,7 @@ impl Bus<'_> {
             && let Some(provider) = provider.filter(|p| swarm::screen::reads_composer(*p))
         {
             let (input, _) = wait_for_input_box(provider, &adapter, pane);
-            if input == InputBox::HookReview
+            if matches!(input, InputBox::HookReview | InputBox::Question)
                 || (provider == Provider::Codex && input == InputBox::TimedOut)
             {
                 return Ok(Some(RingResult::Held));
@@ -316,11 +316,9 @@ fn waits_on_question(
     let rows = read();
     let screen = screen_of(adapter, &[("pane", pane)], &rows).unwrap_or_else(|| rows.clone());
 
-    // Even a review too incomplete for an answer card can take the ring's Enter.
     if provider == Some(Provider::Codex)
         && ((proof == Proof::Later && rows.trim().is_empty() && screen.trim().is_empty())
-            || swarm::screen::codex_hook_review_open(&screen)
-            || (rows != screen && swarm::screen::codex_hook_review_open(&rows)))
+            || codex_question(&rows, &screen).is_some())
     {
         return true;
     }
@@ -338,12 +336,28 @@ fn waits_on_question(
     )
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum InputBox {
     Ready,
     Delayed,
     TimedOut,
     HookReview,
+    Question,
+}
+
+/// Either read can show a question too incomplete for an answer card but able to take Enter.
+fn codex_question(rows: &str, screen: &str) -> Option<InputBox> {
+    if swarm::screen::codex_hook_review_open(screen)
+        || (rows != screen && swarm::screen::codex_hook_review_open(rows))
+    {
+        return Some(InputBox::HookReview);
+    }
+    if swarm::screen::prompt(screen).is_some()
+        || (rows != screen && swarm::screen::prompt(rows).is_some())
+    {
+        return Some(InputBox::Question);
+    }
+    None
 }
 
 fn capture_rows(adapter: &swarm::adapter::Adapter, pane: &str) -> String {
@@ -352,15 +366,28 @@ fn capture_rows(adapter: &swarm::adapter::Adapter, pane: &str) -> String {
         .unwrap_or_default()
 }
 
-fn startup_rows(provider: Provider, adapter: &swarm::adapter::Adapter, pane: &str) -> String {
-    let rows = capture_rows(adapter, pane);
-    if provider == Provider::Codex && rows.trim().is_empty() {
-        adapter
+fn startup_input(
+    provider: Provider,
+    adapter: &swarm::adapter::Adapter,
+    pane: &str,
+    ready: InputBox,
+    rows: &mut String,
+) -> Option<InputBox> {
+    if provider == Provider::Codex {
+        let screen = adapter
             .screen(&[("pane", pane)], PANE_READ_TIMEOUT)
-            .unwrap_or_default()
-    } else {
-        rows
+            .unwrap_or_default();
+        if let Some(question) = codex_question(&rows, &screen) {
+            return Some(question);
+        }
+
+        if rows.trim().is_empty() {
+            *rows = screen;
+        }
+    } else if swarm::screen::prompt(&rows).is_some() {
+        return Some(ready);
     }
+    swarm::screen::composer(provider, &rows).map(|_| ready)
 }
 
 /// A question also ends the startup wait. Codex marks both its composer and its hook
@@ -371,19 +398,22 @@ fn wait_for_input_box(
     pane: &str,
 ) -> (InputBox, String) {
     let ready = std::time::Instant::now() + RING_READY_TIMEOUT;
+    let ready = adapter.deadline.map_or(ready, |end| end.min(ready));
+    let adapter = swarm::adapter::Adapter {
+        deadline: Some(ready),
+        ..adapter.clone()
+    };
+
     let mut state = InputBox::Ready;
     let mut rows = String::new();
     while std::time::Instant::now() < ready {
-        rows = startup_rows(provider, adapter, pane);
-        if provider == Provider::Codex && swarm::screen::codex_hook_review_open(&rows) {
-            return (InputBox::HookReview, rows);
-        }
-        let prompt = swarm::screen::prompt(&rows);
-        if prompt.is_some() || swarm::screen::composer(provider, &rows).is_some() {
-            return (state, rows);
+        rows = capture_rows(&adapter, pane);
+        if let Some(input) = startup_input(provider, &adapter, pane, state, &mut rows) {
+            return (input, rows);
         }
         state = InputBox::Delayed;
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let left = ready.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(left.min(std::time::Duration::from_millis(200)));
     }
     (InputBox::TimedOut, rows)
 }

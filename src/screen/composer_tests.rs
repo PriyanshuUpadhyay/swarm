@@ -28,6 +28,19 @@ mod tests {
     }
 
     #[test]
+    fn codex_input_box_holds_a_digit_but_not_a_clipped_hook_choice() {
+        let (_, tail) = fixture!("codex-hooks-review")
+            .split_once("› 1. Review hooks\n")
+            .unwrap();
+        let menu = tail.replacen("  2.", "› 2.", 1);
+        let input = format!("{menu}\n› 2");
+        assert!(holds(Provider::Codex, &input, "2"));
+        assert!(codex_input_ready(&input));
+        assert!(!holds(Provider::Codex, &menu, "2"));
+        assert!(!codex_input_ready(&menu));
+    }
+
+    #[test]
     fn pi_input_box_holds_only_an_unsent_ring() {
         let ring = "Reply with only the word ok.";
         assert!(reads_composer(Provider::Pi));

@@ -32,9 +32,13 @@ pub fn claude_composer(rows: &str) -> Option<String> {
 }
 
 /// The text in Codex's composer: the last `›` row and the rows under it, joined. Codex draws the
-/// composer under every turn, so the last `›` row is the composer, not a sent message. None until
-/// it is drawn. The pattern comes from Codex's source, not a real capture (todo.md).
+/// composer under every turn. The pattern comes from Codex's source, not a real capture (todo.md).
+/// None until it is drawn or while a hook review uses `›` as its choice cursor, even when the
+/// pane clips the first choice and `prompt` cannot read the menu.
 pub fn codex_composer(rows: &str) -> Option<String> {
+    if super::codex_hook_review_open(rows) {
+        return None;
+    }
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let top = lines
         .iter()

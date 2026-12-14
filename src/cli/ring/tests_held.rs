@@ -18,7 +18,7 @@ mod cases {
         (result, typed)
     }
 
-    fn codex_waiting_ring(idle: &str, hooks: &str) -> Option<RingResult> {
+    fn codex_failed_capture(screen: &str, hooks: &str, proof: Proof) -> (Option<RingResult>, bool) {
         // A third capture before the ring shows hooks to end a capture-only wait promptly.
         let verbs = "capture = echo x >> '{screen}.reads'; [ -f '{screen}.working' ] && \
                      [ \"$(wc -l < '{screen}.reads')\" -gt 2 ] && cat '{screen}'\n\
@@ -26,13 +26,13 @@ mod cases {
                      ring = mv '{screen}.working' '{screen}.visible'";
         let (root, mut conn, session) = ring_session("codex-wait", Some("codex"), verbs, hooks);
         let working = include_str!("../../../tests/fixtures/screens/codex-working.txt");
-        std::fs::write(root.join("screen.visible"), idle).unwrap();
+        std::fs::write(root.join("screen.visible"), screen).unwrap();
         std::fs::write(root.join("screen.working"), working).unwrap();
-        let result = Bus::named(&mut conn, &root, "fake", &session)
-            .ring_pane(CODER, "%2", Proof::Wait)
-            .unwrap();
+        let bus = Bus::named(&mut conn, &root, "fake", &session);
+        let result = bus.ring_pane(CODER, "%2", proof).unwrap();
+        let typed = !root.join("screen.working").exists();
         std::fs::remove_dir_all(root).unwrap();
-        result
+        (result, typed)
     }
 
     #[test]
@@ -45,11 +45,15 @@ mod cases {
         assert_eq!(codex_later_ring("", &dialog), held);
         assert_eq!(codex_later_ring("", ""), held);
 
+        let trust = include_str!("../../../tests/fixtures/screens/codex-trust.txt");
+        assert_eq!(codex_failed_capture(trust, hooks, Proof::Wait), held);
+        assert_eq!(codex_failed_capture(trust, hooks, Proof::Later), held);
+
         let idle = include_str!("../../../tests/fixtures/screens/codex-idle.txt");
         let history = format!("{dialog}\n{idle}");
         assert_eq!(codex_later_ring(idle, &history), (None, true));
-        let delivered = Some(RingResult::Delivered(Delivery::Screen));
-        assert_eq!(codex_waiting_ring(idle, hooks), delivered);
+        let delivered = (Some(RingResult::Delivered(Delivery::Screen)), true);
+        assert_eq!(codex_failed_capture(idle, hooks, Proof::Wait), delivered);
     }
 
     /// The owner's question took the ring's Enter as its answer (the chair's review question, 2026-11-24).
