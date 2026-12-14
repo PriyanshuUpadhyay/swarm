@@ -40,7 +40,7 @@ pub fn summary_turn(rows: &[Row], baseline: usize) -> Option<Option<String>> {
     Some((!answer.is_empty()).then(|| answer.chars().take(12_000).collect()))
 }
 
-/// User and agent text, oldest first, without synthetic handoff turns or non-message rows.
+/// Conversation and owner decisions, oldest first, without synthetic handoff turns.
 pub fn chat_text(rows: &[Row]) -> Option<String> {
     let mut text = Vec::new();
     let mut synthetic = false;
@@ -58,6 +58,14 @@ pub fn chat_text(rows: &[Row]) -> Option<String> {
                     text.push(format!("User: {body}"));
                 }
             }
+
+            RowKind::ProposedPlan => {
+                text.push(format!("Proposed plan (not approval): {body}"));
+                if let Some(decision) = &row.detail {
+                    text.push(format!("Plan decision: {decision}"));
+                }
+            }
+
             RowKind::Question if row.id.ends_with(":ask") => text.push(format!("Question: {body}")),
             RowKind::Result if row.id.ends_with(":answer") => {
                 text.push(format!("Owner answer: {body}"))

@@ -34,7 +34,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
         let mut last_listings = BTreeMap::new();
         let mut cache = crate::cli::ListingCache::default();
         let mut running = RunningTasks::default();
-        let mut failures = HashSet::new();
+        let mut failures = fallback::Attempts::default();
         loop {
             let Some(app) = weak.upgrade() else {
                 break;
@@ -54,7 +54,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
                     let mut value =
                         coordinator_snapshot(&app.root, &connection, &listings, &mut last_listings);
                     running.mark(&mut value);
-                    fallback::schedule(&app, &value, &mut failures);
+                    failures.schedule(&app, &value, &listings);
 
                     let mut hub = app.hub.lock().unwrap();
                     if hub.agents != value {

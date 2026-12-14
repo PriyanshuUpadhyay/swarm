@@ -55,6 +55,7 @@ impl Failure {
                 {
                     "Claude Bridge could not capture the system prompt"
                 }
+
                 "pi" if detail.starts_with("Claude rate limit (")
                     || detail.starts_with("You’ve hit your usage limit")
                     || detail.starts_with("You've hit your usage limit") =>
@@ -63,6 +64,12 @@ impl Failure {
                 }
                 _ => return None,
             }
+        };
+
+        let exhausted = if row["provider"] == "agy" {
+            AgyQuota::group(row["model"].as_str()?)
+        } else {
+            None
         };
 
         Some(Self {
@@ -78,11 +85,7 @@ impl Failure {
             } else {
                 Some(crate::cli::failure_digest(row["state_detail"].as_str()?))
             },
-            exhausted: if row["provider"] == "agy" {
-                AgyQuota::group(row["model"].as_str()?)
-            } else {
-                None
-            },
+            exhausted,
         })
     }
 
@@ -107,40 +110,74 @@ fn conflict(message: &str) -> ApiError {
     error(StatusCode::CONFLICT, message)
 }
 
-/// Submit once per observed failure. A full queue leaves it eligible on the next pass.
-pub(super) fn schedule(app: &App, agents: &Value, seen: &mut HashSet<Failure>) {
-    let mut current = HashSet::new();
-    for (session, rows) in agents.as_object().into_iter().flatten() {
-        for row in rows.as_array().into_iter().flatten() {
-            let Some(failure) = Failure::detect(session, row) else {
+#[derive(Default)]
+pub(super) struct Attempts {
+    seen: HashSet<Failure>,
+    cursor: usize,
+}
+
+impl Attempts {
+    pub(super) fn schedule(
+        &mut self,
+        app: &App,
+        agents: &Value,
+        listings: &BTreeMap<String, crate::cli::AgentListOutput>,
+    ) {
+        let mut pending = Vec::new();
+        let mut current = HashSet::new();
+        for (session, rows) in agents.as_object().into_iter().flatten() {
+            let observed = listings
+                .get(session)
+                .is_some_and(|listing| listing.agents.iter().any(|agent| agent.alive.is_some()));
+            if !observed {
+                // The stored snapshot has no screen warnings. It cannot clear an attempt.
+                current.extend(self.seen.iter().filter(|f| &f.session == session).cloned());
                 continue;
-            };
-            // A linked chat may fail before its launch action publishes the marker.
+            }
+
+            for row in rows.as_array().into_iter().flatten() {
+                if let Some(failure) = Failure::detect(session, row) {
+                    if self.seen.contains(&failure) {
+                        current.insert(failure);
+                    } else {
+                        pending.push(failure);
+                    }
+                }
+            }
+        }
+        self.seen = current;
+        self.submit(app, pending);
+    }
+
+    fn submit(&mut self, app: &App, mut pending: Vec<Failure>) {
+        if pending.is_empty() {
+            return;
+        }
+        // Bound filesystem work without letting one-off launches starve profile failures.
+        const MARKERS_PER_PASS: usize = 8;
+        let count = pending.len();
+        pending.rotate_left(self.cursor % count);
+        self.cursor = (self.cursor + MARKERS_PER_PASS) % count;
+
+        for failure in pending.into_iter().take(MARKERS_PER_PASS) {
             if failure
-                .marker(&app.root, session)
+                .marker(&app.root, &failure.session)
                 .is_ok_and(|p| matches!(p.try_exists(), Ok(false)))
             {
                 continue;
             }
 
-            if !seen.contains(&failure) {
-                let (reply, _) = oneshot::channel();
-                if app
-                    .actions
-                    .try_send(ActionJob {
-                        action: Action::Recover(failure.clone()),
-                        reply,
-                    })
-                    .is_err()
-                {
-                    continue;
-                }
+            let (reply, _) = oneshot::channel();
+            let job = ActionJob {
+                action: Action::Recover(failure.clone()),
+                reply,
+            };
+            if app.actions.try_send(job).is_err() {
+                break;
             }
-
-            current.insert(failure);
+            self.seen.insert(failure);
         }
     }
-    *seen = current;
 }
 
 fn label(runner: &Runner) -> String {
@@ -173,6 +210,7 @@ impl Route {
             if self.tried.contains(&label(runner)) {
                 continue;
             }
+
             if failure.agent != "orchestrator"
                 && crate::cli::replacement_runner(
                     profile,
@@ -224,6 +262,14 @@ impl Failure {
         Ok(root.join(format!("runs/{session}/{}.profile.json", self.agent)))
     }
 
+    pub(super) async fn retire(&self, app: &App) -> Result<(), ApiError> {
+        let path = self.marker(&app.root, &self.session)?;
+        // Do not let a restart or archiving the successor replay an already dispatched turn.
+        tokio::fs::remove_file(path)
+            .await
+            .map_err(|e| conflict(&format!("Could not retire failed turn: {e}")))
+    }
+
     pub(super) async fn recover(self, app: &App) -> Result<Value, ApiError> {
         // Explicit model picks also record the role and runner. Only a matching profile
         // launch marker permits an automatic switch, even if the model names coincide.
@@ -273,6 +319,7 @@ impl Failure {
             .map_err(|_| {
                 conflict("Worker fallback timed out; check the worker before retrying")
             })??;
+
             return Ok((self.session.clone(), label(&next)));
         };
 
@@ -316,138 +363,9 @@ impl Failure {
             None,
         ));
     }
-
-    async fn replace_worker(
-        &self,
-        app: &App,
-        call: &CliCall,
-        route: &Route,
-        next: &Runner,
-    ) -> Result<(), ApiError> {
-        let listing = run_cli(app, call.args(&["agents", "--json"]), None).await?;
-        let rows: Value =
-            serde_json::from_str(&listing).map_err(|_| conflict("Invalid worker listing"))?;
-        let row = rows["agents"]
-            .as_array()
-            .and_then(|agents| agents.iter().find(|a| a["id"] == self.agent))
-            .ok_or_else(|| conflict("Worker no longer present"))?;
-        self.check_current(row)?;
-
-        let log = stored_log(&app.root, &self.session, &self.agent, false)?;
-        let context = match log {
-            Some(log) => {
-                if tokio::fs::metadata(&log.path)
-                    .await
-                    .map_err(|_| conflict("Cannot read worker log"))?
-                    .len()
-                    > 16 * 1024 * 1024
-                {
-                    return Err(conflict(
-                        "Worker history exceeds 16 MiB; resume manually with the full log",
-                    ));
-                }
-                handoff::chat_text(&read_handoff_log(&log).await?)
-            }
-            None => None,
-        };
-
-        // A first-turn bridge failure can leave only a synthetic inbox wake in the log.
-        let ask = read_connection(&app.root)?.query_row(
-            "SELECT body_path FROM message WHERE session_id = ?1 AND recipient_id = ?2 AND sender_id = 'orchestrator' AND kind = 'ask' ORDER BY seq DESC LIMIT 1",
-            (&self.session, &self.agent), |row| row.get::<_, String>(0),
-        ).optional()?;
-        if context.is_none() && ask.is_none() {
-            return Err(conflict("No worker handoff or assignment is available"));
-        }
-
-        let mut text = context.unwrap_or_default();
-        if let Some(path) = ask {
-            text.push_str(&format!(
-                "\n\nRead the latest chair assignment at {} and check swarm inbox before resuming.",
-                app.root.join(path).display()
-            ));
-        }
-        let key = format!("{}-{}-{}", self.session, self.agent, route.tried.len());
-        let file = chat_file(app, &key, text).await?;
-        let cwd = route
-            .cwd
-            .to_str()
-            .ok_or_else(|| conflict("Invalid worker folder"))?;
-
-        let at = self
-            .at
-            .ok_or_else(|| conflict("No worker failure timestamp"))?;
-        let mut launch = call.args(&[
-            "launch",
-            &self.agent,
-            &self.profile,
-            "--replace-failed-pane",
-            &self.pane,
-            "--failed-at",
-            &at.to_string(),
-            "--cwd",
-            cwd,
-            "--provider",
-            next.provider.id(),
-            "--model",
-            &next.model,
-            "--effort",
-            &next.effort,
-        ]);
-
-        if let Some(digest) = &self.digest {
-            launch
-                .args
-                .extend(["--failed-detail-sha256".to_owned(), digest.clone()]);
-        }
-        run_cli(app, launch, None).await?;
-        let pane =
-            swarm::store::require_pane(&read_connection(&app.root)?, &self.session, &self.agent)?;
-        if pane == self.pane {
-            return Err(conflict("Worker pane was not replaced"));
-        }
-
-        reset_worker(app, &format!("{}:{}", self.session, self.agent));
-        let marker = Route {
-            runner: label(next),
-            pane: pane.clone(),
-            ..route.clone()
-        };
-        swarm::paths::write_atomic(
-            &self.marker(&app.root, &self.session)?,
-            &serde_json::to_string(&marker).map_err(|_| conflict("Invalid replacement route"))?,
-        )?;
-
-        wait_ready(app, call, &self.agent, &pane).await?;
-        run_cli(
-            app,
-            call.args(&["type", &self.agent, "--handoff-pane", &pane]),
-            Some(self.prompt(&file)),
-        )
-        .await?;
-        Ok(())
-    }
 }
 
-fn reset_worker(app: &App, key: &str) {
-    let mut hub = app.hub.lock().unwrap();
-    if let Some(old) = hub.followers.remove(key) {
-        let _ = old.stop.send(true);
-        hub.retiring.insert(key.to_owned(), old.done);
-    }
-    hub.row_cache.retain(|(cached, _)| cached != key);
-
-    for client in hub
-        .streams
-        .values_mut()
-        .filter(|c| c.keys.contains_key(key))
-    {
-        client
-            .queue
-            .retain(|frame| frame.key.as_deref() != Some(key));
-        client.push(Frame::new("reset", json!({"key":key}), Some(key)));
-    }
-}
+mod worker;
 
 pub(super) async fn wait_ready(
     app: &App,
@@ -476,6 +394,7 @@ pub(super) async fn wait_ready(
                     "Replacement changed or needs owner input; handoff not sent",
                 ));
             }
+
             if row["state"] == "done" {
                 return Ok(());
             }
@@ -488,6 +407,7 @@ pub(super) async fn wait_ready(
 impl Failure {
     pub(super) fn check_chair(&self, app: &App, row: &Value) -> Result<(), ApiError> {
         self.check_current(row)?;
+        current_source(app, &self.session)?;
         let db = read_connection(&app.root)?;
         let pending: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent WHERE session_id=?1 AND id<>?2 AND pane_id IS NOT NULL)

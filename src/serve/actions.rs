@@ -236,6 +236,7 @@ pub(super) fn start_action_queue(app: &App, mut queue: mpsc::Receiver<ActionJob>
         let mut pending: VecDeque<(Lanes, bool, ActionJob)> = VecDeque::new();
         let mut active = Lanes::new();
         let mut workers = tokio::task::JoinSet::new();
+
         let mut accepting = true;
 
         loop {

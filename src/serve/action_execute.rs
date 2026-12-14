@@ -123,11 +123,11 @@ async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
     if body.text.trim().is_empty() {
         return Err(empty());
     }
-    if matches!(body.agent.as_str(), "chair" | "orchestrator") {
+    let (call, agent) = action_target(app, &body.session, &body.agent)?;
+    if agent == "orchestrator" {
         current_source(app, &body.session)?;
     }
 
-    let (call, agent) = action_target(app, &body.session, &body.agent)?;
     let text = if action_provider(app, &body.session, &agent)?
         == Some(swarm::providers::Provider::Claude)
     {

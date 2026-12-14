@@ -33,10 +33,12 @@ pub(super) async fn prepare_carry(
 
             let mut text = Vec::new();
             for row in chain {
+                let required = body.recovery.is_some() && row.id == *old;
                 let log = match resolve_link_log(&row) {
                     Ok(log) => log,
                     Err(err)
                         if err.status == StatusCode::NOT_FOUND
+                            && !required
                             && stored_link_path(&row).is_none() =>
                     {
                         continue;
@@ -47,7 +49,18 @@ pub(super) async fn prepare_carry(
                     Err(err) => return Err(err),
                 };
 
-                if let Some(part) = handoff::chat_text(&read_handoff_log(&log).await?) {
+                let rows = read_handoff_log(&log).await?;
+                if required
+                    && !rows
+                        .iter()
+                        .any(|row| row.kind() == view::RowKind::User && !row.text.trim().is_empty())
+                {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "Cannot recover without the current chat request",
+                    ));
+                }
+                if let Some(part) = handoff::chat_text(&rows) {
                     text.push(part);
                 }
             }

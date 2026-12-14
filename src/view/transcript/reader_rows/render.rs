@@ -6,7 +6,35 @@ impl ReaderRows {
     /// Handoff text uses the joined rows before display folds and byte anchors.
     pub fn unfolded_rows(&self) -> Vec<Row> {
         let records = self.records.values().cloned().collect::<Vec<_>>();
-        project::project(&records, self.start > 0, self.is_codex, None)
+        let mut rows = project::project(&records, self.start > 0, self.is_codex, None);
+
+        // Projection joins the approval result into the plan, without a separate result row.
+        let decisions: HashMap<_, _> = records
+            .iter()
+            .filter_map(|record| {
+                let Event::ToolCallUpdate(update) = &record.event.event else {
+                    return None;
+                };
+                let decision = if record.text_preview.as_ref().is_some_and(|p| p.is_truncated) {
+                    "Incomplete decision. Check the original transcript with the owner before acting."
+                } else {
+                    update.content.as_str()
+                };
+                Some((record.source_id.as_str(), decision))
+            })
+            .collect();
+
+        for plan in rows
+            .iter_mut()
+            .filter(|row| row.kind() == view::RowKind::ProposedPlan)
+        {
+            plan.detail = plan
+                .source_ids
+                .iter()
+                .rev()
+                .find_map(|id| decisions.get(id.as_str()).map(|text| (*text).to_owned()));
+        }
+        rows
     }
 
     pub(super) fn display_rows(

@@ -360,6 +360,7 @@ pub(super) async fn execute_continue_timed(
                     fallback::wait_ready(app, &next, "orchestrator", &pane).await?;
                     failure.check_chair(app, &chair_agent(app, &call).await?)?;
                     delivery.args.extend(["--handoff-pane".into(), pane]);
+                    failure.retire(app).await?;
                 }
 
                 continue_phase(app, &body, "delivering")?;

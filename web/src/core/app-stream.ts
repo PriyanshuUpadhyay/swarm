@@ -275,6 +275,8 @@ export class AppStream {
     if (!chat) return;
     Object.assign(chat, this.app.reading.freshReaderState());
     await this.app.reading.loadTail(chat);
+    // A replacement may not have written its first log yet. Retry when a snapshot has it.
+    if (chat.agent !== "chair" && chat.state === "error") chat.loaded = false;
     this.app.sentKeys = "";
     this.syncSubscriptions();
     if (chat.sessionId === this.app.draft.openId) this.app.notify();
