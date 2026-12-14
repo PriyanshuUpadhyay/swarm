@@ -118,9 +118,10 @@ pub(crate) fn select_account(
     {
         Ok(account) => Ok(Some(account)),
         Err(error) if requested == "auto" && free_own_login.is_some() => Err(format!(
-            "swarm: {error}, and the {} CLI's own login is account {} on the free Codex plan; Swarm does not use free accounts",
+            "swarm: {error}, and the {} CLI's own login is account {} on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `codex --profile {}` once to refresh the plan",
             provider.id(),
-            free_own_login.unwrap_or_default()
+            free_own_login.as_deref().unwrap_or_default(),
+            free_own_login.as_deref().unwrap_or_default()
         )),
         Err(error) if requested == "auto" => {
             eprintln!("swarm: {error}; {} uses its own login", provider.id());
@@ -436,8 +437,7 @@ mod tests {
             select_account(Provider::Codex, "merlin-in", None, 10, Ok(list))
                 .map(|account| account.map(|account| account.name))
         };
-        let refusal =
-            "swarm: account merlin-in is on the free Codex plan; Swarm does not use free accounts";
+        let refusal = "swarm: account merlin-in is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `codex --profile merlin-in` once to refresh the plan";
         assert_eq!(named(&list), Err(refusal.into()));
         list.accounts[0].auth_state = AuthState::SignedOut;
         assert_eq!(named(&list), Err(refusal.into()));

@@ -241,7 +241,7 @@ pub fn resolve_account<'a>(
         .ok_or_else(|| format!("unknown {} account {name}", accounts.provider))?;
     if account.is_free_plan() {
         return Err(format!(
-            "account {name} is on the free Codex plan; Swarm does not use free accounts"
+            "account {name} is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `codex --profile {name}` once to refresh the plan"
         ));
     }
     match account.auth_state {
