@@ -188,6 +188,7 @@ fn type_in_box(
     let Some(provider) = provider.filter(|_| !started && adapter.key.is_some()) else {
         return Ok(());
     };
+
     for _ in 0..RING_ENTER_RETRIES {
         std::thread::sleep(RING_POLL);
         let rows = read();
@@ -197,6 +198,12 @@ fn type_in_box(
         check(&rows).map_err(|error| {
             format!("{error}. The input box still holds the text. Check it before sending again.")
         })?;
+        if provider == Provider::Codex {
+            let screen = screen_of(adapter, &[("pane", pane)], &rows);
+            if !codex_retry_safe(screen.as_deref()) {
+                return Err("swarm: send unconfirmed. Check Codex before resending.".into());
+            }
+        }
         adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
     }
     Ok(())

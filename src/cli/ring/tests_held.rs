@@ -35,6 +35,38 @@ mod cases {
         (result, typed)
     }
 
+    fn codex_retry_steps(menu: &str, proof: Proof) -> [RingStep; 3] {
+        let verbs = "screen = cat '{screen}.visible'\nring = true\nkey = true";
+        let (root, mut conn, session) = ring_session("codex-retry", Some("codex"), verbs, "");
+        let adapter = swarm::adapter::load(&root, "fake").unwrap();
+        let bus = Bus::new(&mut conn, &root, &adapter, &session);
+        let held = format!("› {}", ring_text(&root));
+        std::fs::write(root.join("screen"), &held).unwrap();
+
+        let retry = |screen: &str| {
+            std::fs::write(root.join("screen.visible"), screen).unwrap();
+            let provider = Some(Provider::Codex);
+            bus.settle_one(&adapter, CODER, Some("%2"), provider, 0, proof)
+                .unwrap()
+        };
+        let steps = [retry(&held), retry(menu), retry("  \n")];
+        std::fs::remove_dir_all(root).unwrap();
+        steps
+    }
+
+    #[test]
+    fn codex_retries_a_held_ring_unless_the_screen_now_shows_a_question() {
+        let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
+        let (_, tail) = hooks.split_once("› 1. Review hooks\n").unwrap();
+        let menu = tail.replacen("  2.", "› 2.", 1);
+        for proof in [Proof::Wait, Proof::Later] {
+            let [held, question, blank] = codex_retry_steps(&menu, proof);
+            assert!(matches!(held, RingStep::Held), "{proof:?}: held ring");
+            assert!(matches!(question, RingStep::Read(None)), "{proof:?}: menu");
+            assert!(matches!(blank, RingStep::Read(None)), "{proof:?}: blank");
+        }
+    }
+
     #[test]
     fn codex_rings_check_for_a_safe_input_before_listing() {
         let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");

@@ -156,6 +156,25 @@ fn check_hook_frames(home: &Path, rows: &str, send: &impl Fn() -> Output) {
 }
 
 #[test]
+fn a_first_message_cannot_answer_clipped_codex_folder_trust() {
+    let home = scratch("type-codex-trust");
+    let env = codex_chair_recording_keys(&home);
+    let app = env.each_ref().map(|(key, value)| (*key, value.as_str()));
+    let send = || swarm_input(&home, &app, &["type", "orchestrator"], Some("1"));
+    let keys = || std::fs::read_to_string(home.join("keys")).unwrap();
+    let tail = "› 2. Back to Agent Command Center\n\nenter continue · esc back";
+    std::fs::write(home.join("history"), "").unwrap();
+    std::fs::write(home.join("screen"), tail).unwrap();
+    assert_eq!((send().status.success(), keys()), (false, String::new()));
+
+    let composer = format!("{tail}\n› Ask");
+    std::fs::write(home.join("history"), &composer).unwrap();
+    std::fs::write(home.join("screen"), &composer).unwrap();
+    assert!(send().status.success());
+    assert_eq!(keys(), "1\nEnter\n");
+}
+
+#[test]
 fn a_first_message_cannot_answer_codex_hook_review() {
     let home = scratch("type-codex-hooks");
     let rows = include_str!("../fixtures/screens/codex-hooks-review.txt");

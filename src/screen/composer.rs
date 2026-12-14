@@ -33,10 +33,10 @@ pub fn claude_composer(rows: &str) -> Option<String> {
 
 /// The text in Codex's composer: the last `›` row and the rows under it, joined. Codex draws the
 /// composer under every turn. The pattern comes from Codex's source, not a real capture (todo.md).
-/// None until it is drawn or while a hook review uses `›` as its choice cursor, even when the
+/// None until it is drawn or while a question uses `›` as its choice cursor, even when the
 /// pane clips the first choice and `prompt` cannot read the menu.
 pub fn codex_composer(rows: &str) -> Option<String> {
-    if super::codex_hook_review_open(rows) {
+    if super::codex_question_open(rows) {
         return None;
     }
     let lines: Vec<&str> = rows.trim_end().lines().collect();
@@ -53,7 +53,7 @@ pub fn codex_composer(rows: &str) -> Option<String> {
 pub fn codex_input_ready(rows: &str) -> bool {
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let bottom = lines[lines.len().saturating_sub(super::ROWS)..].join("\n");
-    prompt(&bottom).is_none() && codex_composer(&bottom).is_some()
+    codex_composer(&bottom).is_some()
 }
 
 /// The text in AGY's input box: the `>` row and any wrapped rows between its `─` rules.

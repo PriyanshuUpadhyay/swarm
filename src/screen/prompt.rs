@@ -69,6 +69,8 @@ const HOOK_CHOICES: [&str; 3] = [
     "Continue without trusting (hooks won't run)",
 ];
 const HOOK_FOOTER: &str = "enter confirm · esc skip";
+const TRUST_FOOTER: &str = "enter continue · esc back";
+const TRUST_LAST_CHOICE: &str = "Back to Agent Command Center";
 
 /// A numbered choice's number, label, and label column, as in `❯ 1. Yes` or `  2. No`.
 pub(super) fn numbered_choice(line: &str) -> Option<(usize, &str, usize)> {
@@ -104,28 +106,39 @@ fn last_numbered_choice(lines: &[&str]) -> Option<usize> {
         .find(|&row| numbered_choice(lines[row]).is_some())
 }
 
-fn ends_in_hook_choice(lines: &[&str]) -> bool {
+fn ends_in_choice(lines: &[&str], number: usize, expected: &str) -> bool {
     let Some(row) = last_numbered_choice(lines) else {
         return false;
     };
-    let Some((3, label, _)) = numbered_choice(lines[row]) else {
+    let Some((found, label, _)) = numbered_choice(lines[row]) else {
         return false;
     };
-    let mut rest = HOOK_CHOICES[2].strip_prefix(label);
+    let mut rest = expected.strip_prefix(label);
     for part in lines[row + 1..].iter().map(|line| line.trim()) {
         if !part.starts_with('─') {
             rest = rest.and_then(|text| text.trim_start().strip_prefix(part));
         }
     }
-    rest == Some("")
+    found == number && rest == Some("")
+}
+
+fn codex_choice_open(rows: &str, footer: &str, number: usize, label: &str) -> bool {
+    let lines: Vec<&str> = rows.trim_end().lines().collect();
+    live_footer_rows(&lines).any(|index| {
+        lines[index].trim() == footer && ends_in_choice(&lines[..index], number, label)
+    })
+}
+
+pub fn codex_hook_review_open(rows: &str) -> bool {
+    codex_choice_open(rows, HOOK_FOOTER, 3, HOOK_CHOICES[2])
 }
 
 /// Block sends even when a short pane shows only the last choice and footer.
 /// This is not enough evidence to show an answer card or issue choice keys.
-pub fn codex_hook_review_open(rows: &str) -> bool {
-    let lines: Vec<&str> = rows.trim_end().lines().collect();
-    live_footer_rows(&lines)
-        .any(|index| lines[index].trim() == HOOK_FOOTER && ends_in_hook_choice(&lines[..index]))
+pub fn codex_question_open(rows: &str) -> bool {
+    prompt(rows).is_some()
+        || codex_hook_review_open(rows)
+        || codex_choice_open(rows, TRUST_FOOTER, 2, TRUST_LAST_CHOICE)
 }
 
 /// The prompt a pane's screen shows: at least two choices with only blank rows between the last
