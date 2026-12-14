@@ -5,6 +5,8 @@ pub(super) enum LifecycleAction {
     Options(ProjectPath),
     Impact(WorkspacePath),
     New(lifecycle::NewWorkspace),
+    /// Never select the project's setup script for an automated checkout of PR contents.
+    FlowPr(lifecycle::NewWorkspace, String),
     Archive(WorkspacePath),
     Restore(WorkspacePath),
     Delete(WorkspacePath),
@@ -129,13 +131,13 @@ pub(super) async fn execute_lifecycle(
     app: &App,
     action: LifecycleAction,
 ) -> Result<Value, ApiError> {
-    let (mut result, setup) = apply_lifecycle_action(app, action).await?;
-    if let Some(script) = setup {
+    let (mut result, setup) = apply_lifecycle_action(app, action, None).await?;
+    if let Some(setup) = setup {
         let path = result["workspace"]
             .as_str()
             .expect("created workspace")
             .to_owned();
-        result["setup"] = run_setup(app, &path, &script, SETUP_TIMEOUT).await;
+        result["setup"] = setup.run(app, &path).await;
     }
     Ok(result)
 }
@@ -143,12 +145,13 @@ pub(super) async fn execute_lifecycle(
 /// The most time a project's setup script gets.
 pub(super) const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Applies `action` and returns its result, with the project's setup script when the action
-/// made a new workspace, so a caller can report the workspace before the script runs.
+/// Chat starts already hold the project lock from the name pick. New workspace takes
+/// the same lock here. Register setup before releasing it, then run outside the lock.
 pub(super) async fn apply_lifecycle_action(
     app: &App,
     action: LifecycleAction,
-) -> Result<(Value, Option<String>), ApiError> {
+    held: Option<tokio::sync::MutexGuard<'_, ()>>,
+) -> Result<(Value, Option<WorkspaceSetup>), ApiError> {
     let cloned = app.clone();
     let (tree, saved) = blocking(move || fresh_lifecycle_tree(&cloned, true)).await??;
     let target = match &action {
@@ -187,7 +190,21 @@ pub(super) async fn apply_lifecycle_action(
             run_cli(app, call.args(&["close", "--now", &agent]), None).await?;
         }
     }
-    let setup = if let LifecycleAction::New(request) = &action {
+
+    let creation = match &action {
+        LifecycleAction::New(request) | LifecycleAction::FlowPr(request, _) => {
+            let project = lifecycle::project(&tree, &request.project).map_err(lifecycle_error)?;
+            let pr = matches!(request.mode, lifecycle::Mode::Pr);
+            Some((app.project_starts(&project.path), pr))
+        }
+        _ => None,
+    };
+    let held = match (&creation, held) {
+        (Some((starts, _)), None) => Some(starts.creating.lock().await),
+        (_, held) => held,
+    };
+
+    let script = if let LifecycleAction::New(request) = &action {
         lifecycle::setup_script(&saved.owner, &request.project).map(String::from)
     } else {
         None
@@ -195,6 +212,9 @@ pub(super) async fn apply_lifecycle_action(
     let cloned = app.clone();
     let result =
         blocking(move || apply_lifecycle(&cloned, action, &tree, &saved, targets.len())).await??;
-    let setup = setup.filter(|_| result["created"] == true);
+    let setup = creation
+        .as_ref()
+        .and_then(|(starts, pr)| starts.prepare(&result, script, *pr));
+    drop(held);
     Ok((result, setup))
 }

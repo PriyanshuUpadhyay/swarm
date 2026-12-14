@@ -102,7 +102,7 @@ pub fn pr(root: &str) -> Result<Value> {
     let open = github::lookup_open_until(root, deadline).ok_or_else(|| {
         Error::Failed("GitHub could not identify the open PRs for this branch".into())
     })?;
-    let Some(before) = open.first() else {
+    let Some(before) = open.requests.first() else {
         return Ok(json!({"pullRequest":null,"checks":[]}));
     };
 
@@ -143,23 +143,13 @@ pub fn pr(root: &str) -> Result<Value> {
     }
 
     let local_head = git(root, &["rev-parse", "HEAD"], deadline)?;
-    let branch = match git(
-        root,
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        deadline,
-    ) {
-        Ok(branch) => branch,
-        Err(_) => super::pr_meta::read_pr_meta(std::path::Path::new(root))
-            .map(|meta| meta.head_ref_name)
-            .ok_or_else(|| {
-                Error::Failed("The branch changed during the read. Refresh it".into())
-            })?,
-    };
-    if request["headRefName"] != branch {
+    let branch = git(root, &["branch", "--show-current"], deadline)?;
+    if discovery::checkout(root, &branch).as_ref() != Some(&open.checkout) {
         return Err(Error::Failed(
             "The branch changed during the read. Refresh it".into(),
         ));
     }
+
     Ok(
         json!({"checks":request["statusCheckRollup"],"localHead":local_head,
         "differsFromLocalHead": request["headRefOid"] != local_head,"pullRequest":request}),

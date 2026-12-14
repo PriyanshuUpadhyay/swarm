@@ -2,6 +2,98 @@
 
 use super::*;
 
+/// Register setup before releasing the name-pick lock. Only a start that reuses the
+/// same checkout needs to wait; scripts in different worktrees still run in parallel.
+#[derive(Default)]
+pub(super) struct ProjectStarts {
+    pub(super) creating: tokio::sync::Mutex<()>,
+    pending: Mutex<HashMap<String, watch::Receiver<bool>>>,
+}
+
+impl Server {
+    pub(super) fn project_starts(&self, project: &str) -> Arc<ProjectStarts> {
+        self.worktree_locks
+            .lock()
+            .unwrap()
+            .entry(project.to_owned())
+            .or_default()
+            .clone()
+    }
+}
+
+pub(super) enum WorkspaceSetup {
+    Run {
+        starts: Arc<ProjectStarts>,
+        script: String,
+        ready: watch::Sender<bool>,
+    },
+    Wait(watch::Receiver<bool>),
+}
+
+impl ProjectStarts {
+    pub(super) fn prepare(
+        self: &Arc<Self>,
+        made: &Value,
+        script: Option<String>,
+        pr: bool,
+    ) -> Option<WorkspaceSetup> {
+        let path = made["workspace"].as_str()?;
+        let mut pending = self.pending.lock().unwrap();
+        if made["created"] != true {
+            let receiver = pending.get(path)?;
+            return pr.then(|| WorkspaceSetup::Wait(receiver.clone()));
+        }
+
+        // A new checkout at the same path replaces a previous failure.
+        pending.remove(path);
+        let script = script?;
+        let (ready, receiver) = watch::channel(false);
+        pending.insert(path.to_owned(), receiver);
+        Some(WorkspaceSetup::Run {
+            starts: Arc::clone(self),
+            script,
+            ready,
+        })
+    }
+}
+
+impl WorkspaceSetup {
+    pub(super) async fn run(self, app: &App, path: &str) -> Value {
+        match self {
+            Self::Wait(mut ready) => {
+                if ready.wait_for(|done| *done).await.is_ok() {
+                    json!({"state":"completed"})
+                } else {
+                    json!({
+                        "state": "failed",
+                        "error": "The previous setup did not finish successfully. Check the worktree before opening it directly."
+                    })
+                }
+            }
+
+            Self::Run {
+                starts,
+                script,
+                ready,
+            } => {
+                let result = run_setup(app, path, &script, SETUP_TIMEOUT).await;
+
+                // Failure or cancellation closes the channel without marking this checkout ready.
+                if result["state"] == "completed" {
+                    let mut pending = starts.pending.lock().unwrap();
+                    let current = ready.subscribe();
+                    if !pending.get(path).is_some_and(|r| r.same_channel(&current)) {
+                        return json!({"state":"failed","error":"The worktree was replaced during setup."});
+                    }
+                    pending.remove(path);
+                    ready.send_replace(true);
+                }
+                result
+            }
+        }
+    }
+}
+
 pub(super) fn setup_frame(app: &App, workspace: &str, payload: Value) {
     let mut payload = payload;
     payload["workspace"] = workspace.into();

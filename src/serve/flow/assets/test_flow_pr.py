@@ -30,6 +30,7 @@ class FlowPrTests(unittest.TestCase):
                 }
             ],
         }
+
         self.swarm.snapshot = {
             "sessions": [{"id": "manual-2443", "workspace": "/tmp/work/demo/wt/rev"}],
             "agents": {"manual-2443": [{"id": "orchestrator", "alive": True, "state": "working"}]},
@@ -46,7 +47,7 @@ class FlowPrTests(unittest.TestCase):
         )
         self.assertEqual(self.swarm.started[-1]["place"], {"kind": "new"})
 
-        # GitHub PR reviewer chats use place={"kind": "pr", "number": N} so Swarm correlates with headRefName.
+        # The configured repository identifies the PR even if no source URL was supplied.
         pr_spawn = flow_ctl.spawn_chat(
             self.config, self.store, self.swarm, source="github_pr",
             item_key="github_pr:2505", title="Review PR #2505: Add rate limiter",
@@ -54,7 +55,9 @@ class FlowPrTests(unittest.TestCase):
             pr_number=2505, head_oid="cccc2222dddd",
         )
         self.assertEqual(pr_spawn["action"], "spawned")
-        self.assertEqual(self.swarm.started[-1]["place"], {"kind": "pr", "number": 2505})
+        self.assertEqual(
+            self.swarm.started[-1]["place"], {"kind": "flow-pr", "number": 2505, "repo": "acme/demo"}
+        )
 
         # Even if --pr is omitted, github_pr:<N> item_key still resolves the PR place.
         pr_spawn_inferred = flow_ctl.spawn_chat(
@@ -63,8 +66,21 @@ class FlowPrTests(unittest.TestCase):
             role="chat", prompt_text="Review PR #2506",
         )
         self.assertEqual(pr_spawn_inferred["action"], "spawned")
-        self.assertEqual(self.swarm.started[-1]["place"], {"kind": "pr", "number": 2506})
+        self.assertEqual(
+            self.swarm.started[-1]["place"], {"kind": "flow-pr", "number": 2506, "repo": "acme/demo"}
+        )
         self.assertEqual(self.store.get_thread("github_pr:2506")["github_pr_number"], 2506)
+
+    def test_incomplete_pr_never_falls_back_to_an_ordinary_start(self) -> None:
+        for item, repo in [("github_pr:bad", "acme/demo"), ("github_pr:7", " ")]:
+            with self.subTest(item=item, repo=repo):
+                self.config["github"]["repo"] = repo
+                with self.assertRaises(ValueError):
+                    flow_ctl.spawn_chat(
+                        self.config, self.store, self.swarm, source="github_pr", item_key=item,
+                        title="Review", role="chat", prompt_text="Review",
+                    )
+                self.assertEqual(self.swarm.started, [])
 
 
 if __name__ == "__main__":

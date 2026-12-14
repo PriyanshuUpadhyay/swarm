@@ -31,6 +31,9 @@ const PACKAGE_HOSTS: &[&str] = &[
 /// Internal launch option for a new linked chair with no model to carry forward.
 pub const CLI_DEFAULT_MODEL_FLAG: &str = "--cli-default-model";
 
+/// No owner folder pick (ADR 0043).
+pub const AUTOMATED_FLAG: &str = "--automated";
+
 pub fn argv(
     agent_id: &str,
     role: &str,

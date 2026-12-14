@@ -141,7 +141,7 @@ struct Server {
     chat_create: tokio::sync::Mutex<()>,
     /// One lock for each project, held while a chat start picks its worktree name and makes it,
     /// so two starts with one prompt get two names (ADR 0149).
-    worktree_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    worktree_locks: Mutex<HashMap<String, Arc<ProjectStarts>>>,
     // shortcut: the cooldown resets on server restart; seed from cache if restart bursts matter.
     usage_refresh:
         Mutex<HashMap<swarm::providers::Provider, (tokio::time::Instant, Option<ApiError>)>>,
@@ -189,7 +189,7 @@ struct CommandsSlot {
 #[derive(Default)]
 struct TreeCache {
     discovery: discovery::Discovery,
-    fields: BTreeMap<String, (Option<String>, fields::WorkspaceFields)>,
+    fields: BTreeMap<String, (Option<tree::Checkout>, fields::WorkspaceFields)>,
     snapshot: Value,
     revision: String,
     saved: Option<choices_store::Saved>,

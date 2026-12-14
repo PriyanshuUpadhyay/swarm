@@ -1,7 +1,9 @@
 //! PR identity checks from the Swift GitHubInspection boundary.
 use super::{
-    discovery::{DeadlineExpired, run_before},
+    discovery::{self, DeadlineExpired, run_before},
     fields::valid_pr_number,
+    pr_meta::PrWorktreeMeta,
+    tree::Checkout,
 };
 use serde_json::Value;
 use std::{
@@ -11,6 +13,7 @@ use std::{
 };
 
 const GH: &str = "gh";
+const PR_FIELDS: &str = "number,title,updatedAt,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,reviewDecision,statusCheckRollup,url";
 pub(super) const LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
@@ -45,28 +48,36 @@ pub fn lookup(path: &str) -> Option<Value> {
     lookup_until(path, Instant::now() + LOOKUP_TIMEOUT)
 }
 pub fn lookup_until(path: &str, deadline: Instant) -> Option<Value> {
-    let mut matches = lookup_open_until(path, deadline)?;
+    let mut matches = lookup_open_until(path, deadline)?.requests;
     (matches.len() <= 1).then(|| matches.pop().unwrap_or(Value::Null))
 }
 
-pub(super) fn lookup_open_until(path: &str, deadline: Instant) -> Option<Vec<Value>> {
+pub(super) struct Lookup {
+    pub checkout: Checkout,
+    pub requests: Vec<Value>,
+}
+
+pub(super) fn lookup_open_until(path: &str, deadline: Instant) -> Option<Lookup> {
     lookup_bounded(path, deadline, false, None).ok().flatten()
 }
 
 pub(super) fn lookup_for_chip(
     path: &str,
-    branch: Option<&str>,
+    checkout: Option<&Checkout>,
     deadline: Instant,
 ) -> Result<Option<Vec<Value>>, LookupError> {
-    lookup_bounded(path, deadline, true, branch)
+    let Some(checkout) = checkout else {
+        return Ok(None);
+    };
+    Ok(lookup_bounded(path, deadline, true, Some(checkout))?.map(|lookup| lookup.requests))
 }
 
 fn lookup_bounded(
     path: &str,
     deadline: Instant,
     include_merged: bool,
-    expected_branch: Option<&str>,
-) -> Result<Option<Vec<Value>>, LookupError> {
+    expected: Option<&Checkout>,
+) -> Result<Option<Lookup>, LookupError> {
     let failure = RefCell::new(None);
     let command = |program: &str, args: &[&str], gh_head: Option<&str>| {
         if failure.borrow().is_some() {
@@ -76,7 +87,7 @@ fn lookup_bounded(
         let output = run_before(program, args, deadline);
         match output {
             Err(cut) => *failure.borrow_mut() = Some(LookupError::Deadline(cut)),
-            // Git can have no result, as for a detached HEAD. A failed gh read is not a no-PR result.
+            // Git can have no result, as for an unset config key. A failed gh read is not a no-PR result.
             Ok(None) => {
                 *failure.borrow_mut() =
                     gh_head.map(|head| LookupError::CommandFailed { head: head.into() });
@@ -86,16 +97,16 @@ fn lookup_bounded(
         None
     };
 
-    let response = lookup_matching(path, include_merged, expected_branch, command);
+    let response = lookup_matching(path, include_merged, expected, command);
     failure.into_inner().map_or(Ok(response), Err)
 }
 
 fn lookup_matching(
     path: &str,
     include_merged: bool,
-    expected_branch: Option<&str>,
+    expected: Option<&Checkout>,
     command: impl Fn(&str, &[&str], Option<&str>) -> Option<Vec<u8>>,
-) -> Option<Vec<Value>> {
+) -> Option<Lookup> {
     let git = |args: &[&str]| {
         let mut flags = vec!["-C", path];
         flags.extend(args);
@@ -104,23 +115,44 @@ fn lookup_matching(
             .map(|s| s.trim().to_owned())
     };
 
-    let Some(branch) = git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) else {
-        let meta = super::pr_meta::read_pr_meta(std::path::Path::new(path))?;
-        return lookup_detached_pr(&meta, include_merged, expected_branch, &git, &command);
-    };
-    if expected_branch.is_some_and(|expected| expected != branch) {
+    let current = || discovery::checkout(path, &git(&["branch", "--show-current"])?);
+    let checkout = current()?;
+    if expected.is_some_and(|expected| *expected != checkout) {
         return None;
     }
     let head = git(&["rev-parse", "HEAD"])?;
+    let gh = |args: &[&str]| {
+        command(GH, args, Some(&head)).and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    };
+
+    let requests = match &checkout {
+        Checkout::Branch(branch) => lookup_branch(branch, &head, include_merged, &git, &gh)?,
+        Checkout::Detached(meta) => lookup_detached_pr(meta, &head, include_merged, &git, &gh)?,
+    };
+    if current()? != checkout || git(&["rev-parse", "HEAD"])? != head {
+        return None;
+    }
+    Some(Lookup { checkout, requests })
+}
+
+fn lookup_branch(
+    branch: &str,
+    head: &str,
+    include_merged: bool,
+    git: &impl Fn(&[&str]) -> Option<String>,
+    gh: &impl Fn(&[&str]) -> Option<Value>,
+) -> Option<Vec<Value>> {
     let remotes: Vec<_> = git(&["remote"])?.lines().map(str::to_owned).collect();
-    let push = [
+
+    let configured = [
         format!("branch.{branch}.pushRemote"),
         "remote.pushDefault".into(),
         format!("branch.{branch}.remote"),
     ]
     .iter()
-    .find_map(|key| git(&["config", "--get", key]).filter(|v| v != "." && !v.is_empty()))
-    .or_else(|| {
+    .find_map(|key| git(&["config", "--get", key]).filter(|v| v != "." && !v.is_empty()));
+
+    let push = configured.or_else(|| {
         if remotes.iter().any(|r| r == "origin") {
             Some("origin".into())
         } else if remotes.len() == 1 {
@@ -129,6 +161,7 @@ fn lookup_matching(
             None
         }
     })?;
+
     if !remotes.contains(&push) {
         return None;
     }
@@ -148,9 +181,7 @@ fn lookup_matching(
             targets.insert(repo);
         }
     }
-    let gh = |args: &[&str]| {
-        command(GH, args, Some(&head)).and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-    };
+
     let info = gh(&[
         "repo",
         "view",
@@ -161,6 +192,7 @@ fn lookup_matching(
     if info["nameWithOwner"].as_str().and_then(name).as_deref() != Some(&head_repository) {
         return None;
     }
+
     if !info["parent"].is_null() {
         targets.insert(name(&format!(
             "{}/{}",
@@ -172,6 +204,7 @@ fn lookup_matching(
     let matching = |state: &str| {
         let mut matches = Vec::new();
         let mut identities = BTreeSet::new();
+
         for target in &targets {
             let requests = gh(&[
                 "pr",
@@ -179,14 +212,15 @@ fn lookup_matching(
                 "--repo",
                 &format!("github.com/{target}"),
                 "--head",
-                &branch,
+                branch,
                 "--state",
                 state,
                 "--limit",
                 "100",
                 "--json",
-                "number,title,updatedAt,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,reviewDecision,statusCheckRollup,url",
+                PR_FIELDS,
             ])?;
+
             let requests = requests.as_array()?;
             if requests.len() >= 100 {
                 return None;
@@ -198,6 +232,7 @@ fn lookup_matching(
                 if repo != head_repository {
                     continue;
                 }
+
                 let number = request["number"].as_u64()?;
                 if !valid_pr_number(number)
                     || request["state"] != state.to_ascii_uppercase()
@@ -206,6 +241,7 @@ fn lookup_matching(
                 {
                     return None;
                 }
+
                 let url_repo = request["url"]
                     .as_str()?
                     .strip_prefix("https://github.com/")?
@@ -233,6 +269,7 @@ fn lookup_matching(
         }) {
             return None;
         }
+
         matches.sort_by(|(repo_a, n_a, a), (repo_b, n_b, b)| {
             updated_at(b)
                 .cmp(&updated_at(a))
@@ -241,46 +278,29 @@ fn lookup_matching(
         });
     }
 
-    if git(&["symbolic-ref", "--quiet", "--short", "HEAD"])? != branch
-        || git(&["rev-parse", "HEAD"])? != head
-    {
-        return None;
-    }
-
     Some(matches.into_iter().map(|(_, _, request)| request).collect())
 }
 
 fn lookup_detached_pr(
-    meta: &super::pr_meta::PrWorktreeMeta,
+    meta: &PrWorktreeMeta,
+    head: &str,
     include_merged: bool,
-    expected_branch: Option<&str>,
     git: &impl Fn(&[&str]) -> Option<String>,
-    command: &impl Fn(&str, &[&str], Option<&str>) -> Option<Vec<u8>>,
+    gh: &impl Fn(&[&str]) -> Option<Value>,
 ) -> Option<Vec<Value>> {
-    if expected_branch.is_some_and(|expected| expected != meta.head_ref_name) {
-        return None;
-    }
-    let head = git(&["rev-parse", "HEAD"])?;
     let origin_url = git(&["remote", "get-url", "--", "origin"])?;
     let origin_repo = repository(&origin_url)?;
     let number = meta.pr;
-    if !valid_pr_number(number) {
-        return None;
-    }
-    let request = command(
-        GH,
-        &[
-            "pr",
-            "view",
-            &number.to_string(),
-            "--repo",
-            &format!("github.com/{origin_repo}"),
-            "--json",
-            "number,title,updatedAt,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,reviewDecision,statusCheckRollup,url",
-        ],
-        Some(&head),
-    )
-    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())?;
+
+    let request = gh(&[
+        "pr",
+        "view",
+        &number.to_string(),
+        "--repo",
+        &format!("github.com/{origin_repo}"),
+        "--json",
+        PR_FIELDS,
+    ])?;
 
     if request["number"].as_u64() != Some(number)
         || request["headRefName"].as_str() != Some(meta.head_ref_name.as_str())
@@ -296,16 +316,12 @@ fn lookup_detached_pr(
     if name(url_repo).as_deref() != Some(origin_repo.as_str()) {
         return None;
     }
+
     let keep = match request["state"].as_str()? {
         "OPEN" => true,
         "MERGED" => include_merged && request["headRefOid"] == head,
         _ => false,
     };
-    if git(&["symbolic-ref", "--quiet", "--short", "HEAD"]).is_some()
-        || git(&["rev-parse", "HEAD"])? != head
-    {
-        return None;
-    }
     Some(if keep { vec![request] } else { Vec::new() })
 }
 

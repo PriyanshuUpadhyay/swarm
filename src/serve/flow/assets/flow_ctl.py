@@ -184,11 +184,13 @@ def spawn_chat(
 ) -> dict[str, Any]:
     cwd = project_cwd_of(cfg)
     effective_pr = _resolved_pr_number(source, item_key, pr_number)
-    place: dict[str, Any] = (
-        {"kind": "pr", "number": effective_pr}
-        if source == SOURCE_GITHUB_PR and effective_pr is not None
-        else {"kind": "new"}
-    )
+    place: dict[str, Any] = {"kind": "new"}
+    if source == SOURCE_GITHUB_PR:
+        repo = str((cfg.get("github") or {}).get("repo") or "").strip()
+        if not repo or effective_pr is None:
+            raise ValueError("A Flow PR review needs github.repo and a positive PR number")
+        place = {"kind": "flow-pr", "number": effective_pr, "repo": repo}
+
     start_id = swarm.begin_chat(cwd=cwd, role=role, prompt=prompt_text, place=place)
 
     store.save_thread(

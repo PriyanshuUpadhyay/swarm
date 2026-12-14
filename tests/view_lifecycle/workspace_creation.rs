@@ -171,6 +171,7 @@ isolated!(remote_starts_and_default_references, |f| {
     .unwrap();
     let head = lifecycle::check_git(&origin, &["rev-parse", "HEAD"]).unwrap();
     lifecycle::check_git(&origin, &["update-ref", "refs/pull/7/head", &head]).unwrap();
+    f.pr_response(7, "feat/review-seven", false, &head);
     f.git(&[
         "remote",
         "set-url",
@@ -214,7 +215,7 @@ isolated!(remote_starts_and_default_references, |f| {
     assert!(
         fs::read_to_string(f.root.join("gh-calls"))
             .unwrap()
-            .contains("pr view 7 --json number,headRefName,isCrossRepository")
+            .contains("pr view 7 --repo github.com/fixture/project --json number,headRefName,isCrossRepository,headRefOid")
     );
     f.git(&["branch", "-m", "main", "trunk"]);
     f.git(&["remote", "set-head", "origin", "fix/remote"]);
@@ -248,6 +249,7 @@ isolated!(pr_worktree_correlates_head_ref_without_local_branch_collision, |f| {
     }
 
     // 1. Same-repo PR whose headRefName is absent locally creates a worktree on headRefName.
+    f.pr_response(7, "feat/review-seven", false, &head);
     let (pr7, _, created) = lifecycle::create_workspace(
         &f.home,
         &f.project(),
@@ -271,14 +273,10 @@ isolated!(pr_worktree_correlates_head_ref_without_local_branch_collision, |f| {
     .unwrap();
     assert_eq!((reused.as_str(), created_again), (pr7.as_str(), false));
 
-    // 3. Same-repo PR whose headRefName exists locally as a free branch uses detached FETCH_HEAD
-    //    with stored swarm-pr.json metadata instead of colliding with or overwriting the branch.
+    // 3. A free local head branch keeps its commit while the PR gets a detached checkout.
     f.git(&["branch", "feat/local-conflict"]);
-    fs::write(
-        f.root.join("gh-pr-json"),
-        r#"{"number":8,"headRefName":"feat/local-conflict","isCrossRepository":false}"#,
-    )
-    .unwrap();
+    f.pr_response(8, "feat/local-conflict", false, &head);
+
     let (pr8, _, created_pr8) = lifecycle::create_workspace(
         &f.home,
         &f.project(),
@@ -291,6 +289,7 @@ isolated!(pr_worktree_correlates_head_ref_without_local_branch_collision, |f| {
         lifecycle::check_git(&pr8, &["branch", "--show-current"]).unwrap(),
         ""
     );
+
     let meta8 = swarm::view::pr_meta::read_pr_meta(std::path::Path::new(&pr8)).unwrap();
     assert_eq!(meta8.pr, 8);
     assert_eq!(meta8.head_ref_name, "feat/local-conflict");
@@ -316,12 +315,25 @@ isolated!(pr_worktree_correlates_head_ref_without_local_branch_collision, |f| {
     .unwrap();
     assert_eq!((reused8.as_str(), created8_again), (pr8.as_str(), false));
 
-    // 4. Fork PR with headRefName == main never reuses main and stays detached + not hub_main.
-    fs::write(
-        f.root.join("gh-pr-json"),
-        r#"{"number":9,"headRefName":"main","isCrossRepository":true}"#,
+    // Removing the collision must make a real branch, not reuse the detached fallback.
+    f.git(&["branch", "-D", "feat/local-conflict"]);
+    let (named8, _, created_named8) = lifecycle::create_workspace(
+        &f.home,
+        &f.project(),
+        &f.owner,
+        &f.request("", json!({"mode":"pr","pr":8})),
     )
     .unwrap();
+
+    assert!(created_named8);
+    assert_ne!(named8, pr8);
+    assert_eq!(
+        lifecycle::check_git(&named8, &["branch", "--show-current"]).unwrap(),
+        "feat/local-conflict"
+    );
+
+    // 4. Fork PR with headRefName == main never reuses main and stays detached + not hub_main.
+    f.pr_response(9, "main", true, &head);
     let (pr9, _, created_pr9) = lifecycle::create_workspace(
         &f.home,
         &f.project(),
@@ -331,8 +343,10 @@ isolated!(pr_worktree_correlates_head_ref_without_local_branch_collision, |f| {
     .unwrap();
     assert!(created_pr9);
     assert_ne!(pr9, f.repo);
+
     let meta9 = swarm::view::pr_meta::read_pr_meta(std::path::Path::new(&pr9)).unwrap();
     assert!(meta9.is_cross_repository);
+
     lifecycle::remember(&mut f.owner, &pr9, &f.repo);
     let mut snap9 = json!({"sessions":[],"agents":{}});
     Discovery::default().augment(&mut snap9, &f.owner, 100);
@@ -340,6 +354,79 @@ isolated!(pr_worktree_correlates_head_ref_without_local_branch_collision, |f| {
     let ws9 = built9.workspace(&pr9).unwrap().1;
     assert!(!ws9.hub_main);
     assert!(ws9.pr_cross_repo);
+
+    // A new PR commit gets a fresh snapshot without resetting the old review or its work.
+    fs::write(PathBuf::from(&pr9).join("review-notes"), "keep notes").unwrap();
+    lifecycle::check_git(
+        &origin,
+        &[
+            "-c", "user.name=F", "-c", "user.email=f@e",
+            "commit", "--allow-empty", "-qm", "updated PR",
+        ],
+    )
+    .unwrap();
+
+    let updated = lifecycle::check_git(&origin, &["rev-parse", "HEAD"]).unwrap();
+    lifecycle::check_git(&origin, &["update-ref", "refs/pull/9/head", &updated]).unwrap();
+    f.pr_response(9, "main", true, &updated);
+
+    let (fresh9, _, created_fresh9) = lifecycle::create_workspace(
+        &f.home,
+        &f.project(),
+        &f.owner,
+        &f.request("", json!({"mode":"pr","pr":9})),
+    )
+    .unwrap();
+
+    assert!(created_fresh9);
+    assert_ne!(fresh9, pr9);
+    assert_eq!(
+        lifecycle::check_git(&fresh9, &["rev-parse", "HEAD"]).unwrap(), updated
+    );
+    assert_eq!(lifecycle::check_git(&pr9, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert_eq!(
+        fs::read_to_string(PathBuf::from(&pr9).join("review-notes")).unwrap(), "keep notes"
+    );
+});
+isolated!(pr_ref_prefix_collisions_preserve_local_branches, |f| {
+    f.commit();
+    let origin = f.root.join("origin").to_string_lossy().into_owned();
+    f.git(&["clone", "-q", &f.repo, &origin]);
+    f.git(&["remote", "add", "origin", &origin]);
+    let head = f.git(&["rev-parse", "HEAD"]);
+    f.commit();
+    let local = f.git(&["rev-parse", "HEAD"]);
+
+    for (number, existing, requested) in [
+        (10, "parent-block", "parent-block/child"),
+        (11, "child-block/child", "child-block"),
+    ] {
+        f.git(&["branch", existing]);
+        lifecycle::check_git(
+            &origin, &["update-ref", &format!("refs/pull/{number}/head"), &head]
+        ).unwrap();
+        f.pr_response(number, requested, false, &head);
+
+        let (path, _, created) = lifecycle::create_workspace(
+            &f.home,
+            &f.project(),
+            &f.owner,
+            &f.request("", json!({"mode":"pr","pr":number})),
+        )
+        .unwrap();
+
+        assert!(created);
+        assert_eq!(
+            lifecycle::check_git(&path, &["branch", "--show-current"]).unwrap(), ""
+        );
+        assert_eq!(lifecycle::check_git(&path, &["rev-parse", "HEAD"]).unwrap(), head);
+        assert_eq!(f.git(&["rev-parse", existing]), local);
+
+        let meta = swarm::view::pr_meta::read_pr_meta(std::path::Path::new(&path)).unwrap();
+        assert_eq!(meta.pr, number);
+        assert_eq!(meta.head_ref_name, requested);
+        assert!(!meta.is_cross_repository);
+    }
 });
 isolated!(refuses_existing_folder, |f| {
     f.commit();

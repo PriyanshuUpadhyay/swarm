@@ -28,6 +28,21 @@ pub(super) fn apply_lifecycle(
             let project = lifecycle::project(tree, &request.project).map_err(lifecycle_error)?;
             return new_workspace(app, project, &saved.owner, request);
         }
+        LifecycleAction::FlowPr(request, repo) => {
+            let project = lifecycle::project(tree, &request.project).map_err(lifecycle_error)?;
+            let common = lifecycle::common(project)
+                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Flow reviews need a Git project"))?;
+            lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
+            let origin = lifecycle::github_origin(common).map_err(lifecycle_error)?;
+            if !origin.eq_ignore_ascii_case(&repo) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Flow github.repo does not match this project's GitHub origin.",
+                ));
+            }
+
+            return new_workspace(app, project, &saved.owner, request);
+        }
         LifecycleAction::Archive(p) | LifecycleAction::Restore(p) => {
             lifecycle::workspace(tree, &p.workspace).map_err(lifecycle_error)?;
             lifecycle::checked_path(&app.root, &p.workspace, false).map_err(lifecycle_error)?;

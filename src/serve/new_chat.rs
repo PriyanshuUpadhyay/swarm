@@ -2,6 +2,15 @@
 
 use super::*;
 
+impl NewChat {
+    fn flow_pr_repo(&self) -> Option<&str> {
+        match &self.place {
+            Some(Place::FlowPr { repo, .. }) => Some(repo),
+            _ => None,
+        }
+    }
+}
+
 /// `POST /api/chat/new`: checks the request, answers at once with a start id, and starts the
 /// chat in the background (ADR 0149). Each step goes out as a `chat-start` frame with that id;
 /// the last one, step `done`, carries the session and its folder, or the error.
@@ -122,7 +131,9 @@ async fn checked_start(app: &App, body: NewChat) -> Result<(Start, Launch), ApiE
             None => target.hub_main.then_some((target.project, Worktree::New)),
             Some(Place::New) => Some((target.project, Worktree::New)),
             Some(Place::Branch { branch }) => Some((target.project, Worktree::Branch { branch })),
-            Some(Place::Pr { number }) => Some((target.project, Worktree::Pr { number })),
+            Some(Place::Pr { number } | Place::FlowPr { number, .. }) => {
+                Some((target.project, Worktree::Pr { number }))
+            }
             Some(Place::Issue { number }) => Some((target.project, Worktree::Issue { number })),
         })
     })
@@ -344,6 +355,9 @@ async fn launch_chair(
 
     if let Some(provider) = &body.provider {
         call.args.extend(["--provider".into(), provider.clone()]);
+    }
+    if body.flow_pr_repo().is_some() {
+        call.args.push(swarm::bus::AUTOMATED_FLAG.into());
     }
     if cli_default_model {
         call.args.push(swarm::bus::CLI_DEFAULT_MODEL_FLAG.into());

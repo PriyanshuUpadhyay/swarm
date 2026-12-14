@@ -155,21 +155,7 @@ pub fn branch_name(name: &str, prefix: &str) -> Option<String> {
         return None;
     }
     let branch = format!("{}{}", prefix.trim(), slug(name));
-    if branch.starts_with('-')
-        || branch.ends_with('.')
-        || branch.contains("..")
-        || branch.contains("@{")
-        || branch
-            .chars()
-            .any(|c| c < ' ' || c == '\u{7f}' || " ~^:?*[\\".contains(c))
-        || branch
-            .split('/')
-            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
-    {
-        None
-    } else {
-        Some(branch)
-    }
+    super::pr_meta::valid_git_ref_name(&branch).then_some(branch)
 }
 pub fn git(path: &str, args: &[&str]) -> Result<Output> {
     let mut command = crate::process::git(path, args);
@@ -199,6 +185,13 @@ fn output(output: Output) -> Result<String> {
 }
 pub fn check_git(path: &str, args: &[&str]) -> Result<String> {
     output(git(path, args)?)
+}
+
+/// The GitHub repository that a fetch from origin actually reaches, as `owner/repo`.
+pub fn github_origin(path: &str) -> Result<String> {
+    let url = check_git(path, &["remote", "get-url", "--", "origin"])?;
+    super::github::repository(&url)
+        .ok_or_else(|| Error::Invalid("This project has no GitHub origin".into()))
 }
 
 #[derive(Debug, Serialize)]

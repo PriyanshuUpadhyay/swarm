@@ -74,9 +74,9 @@ pub(super) fn loaded_tree(
     let fields = cache
         .fields
         .iter()
-        .filter_map(|(path, (branch, facts))| {
+        .filter_map(|(path, (checkout, facts))| {
             let (_, workspace) = tree.workspace(path)?;
-            (!workspace.missing && !workspace.removed && workspace.branch == *branch)
+            (!workspace.missing && !workspace.removed && workspace.checkout() == *checkout)
                 .then(|| (path.clone(), facts.clone()))
         })
         .collect();

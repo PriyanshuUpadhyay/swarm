@@ -3,6 +3,25 @@
 use super::*;
 
 impl Projection<'_> {
+    pub(super) fn workspace_rows(
+        &self,
+        project: &Project,
+        primary: &Workspace,
+        group: &[Item<'_>],
+        shown: &[Item<'_>],
+        out: &mut Vec<SidebarRow>,
+    ) {
+        let row = self.workspace_row(project, primary, group);
+        let expanded = row.expanded;
+        out.push(row);
+
+        if expanded {
+            for &(workspace, chat) in shown {
+                self.chat_rows(workspace, chat, Some(&primary.path), out);
+            }
+        }
+    }
+
     pub(super) fn workspace_row(
         &self,
         p: &Project,
@@ -33,16 +52,14 @@ impl Projection<'_> {
         }
 
         let status = AgentStatus::aggregate(chats.iter().filter_map(|(_, c)| c.status));
-        let mut seen_ws = BTreeSet::new();
-        let mut grouped_ws = Vec::new();
-        if seen_ws.insert(w.path.as_str()) {
-            grouped_ws.push(w.clone());
-        }
+        let mut seen_ws = BTreeSet::from([w.path.as_str()]);
+        let mut grouped_ws = vec![w.clone()];
         for (ws, _) in chats {
             if seen_ws.insert(ws.path.as_str()) {
                 grouped_ws.push((*ws).clone());
             }
         }
+
         let mut context =
             fields::workspace_context(&grouped_ws, &title, self.state, self.now, self.cache);
         // The workspace's newest activity, which fields.rs already folds for the age field.
@@ -56,6 +73,8 @@ impl Projection<'_> {
                 .collect::<Vec<_>>()
                 .join(" · ");
             context.text.insert("branch".into(), branch);
+        } else if let Some(branch) = &w.branch {
+            context.text.insert("branch".into(), branch.clone());
         }
 
         SidebarRow {

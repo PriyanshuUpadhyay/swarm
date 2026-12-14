@@ -2,6 +2,7 @@
 //! (`headRefName`) without colliding with local branches.
 
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "swarm-pr.json";
@@ -18,6 +19,7 @@ pub struct PrWorktreeMeta {
 /// True when `branch` is a safe, plain Git branch name (`git check-ref-format` subset).
 pub fn valid_git_ref_name(branch: &str) -> bool {
     !branch.is_empty()
+        && branch != "HEAD"
         && !branch.starts_with('-')
         && !branch.ends_with('.')
         && !branch.contains("..")
@@ -30,6 +32,20 @@ pub fn valid_git_ref_name(branch: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
+fn read_metadata(path: &Path) -> Option<String> {
+    const MAX_BYTES: u64 = 16 * 1024;
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= MAX_BYTES).then_some(text)
+}
+
 /// The worktree's own gitdir (e.g. `<common>/worktrees/<name>`), read directly from `<workspace>/.git`
 /// without spawning git.
 pub fn worktree_git_dir(workspace: &Path) -> Option<PathBuf> {
@@ -37,7 +53,7 @@ pub fn worktree_git_dir(workspace: &Path) -> Option<PathBuf> {
     if dot_git.is_dir() {
         return Some(dot_git);
     }
-    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let text = read_metadata(&dot_git)?;
     let raw = text.lines().next()?.strip_prefix("gitdir:")?.trim();
     if raw.is_empty() {
         return None;
@@ -52,9 +68,10 @@ pub fn worktree_git_dir(workspace: &Path) -> Option<PathBuf> {
 
 pub fn read_pr_meta(workspace: &Path) -> Option<PrWorktreeMeta> {
     let path = worktree_git_dir(workspace)?.join(FILE);
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = read_metadata(&path)?;
     let meta: PrWorktreeMeta = serde_json::from_str(&text).ok()?;
-    (meta.pr > 0 && valid_git_ref_name(&meta.head_ref_name)).then_some(meta)
+    (super::fields::valid_pr_number(meta.pr) && valid_git_ref_name(&meta.head_ref_name))
+        .then_some(meta)
 }
 
 pub fn write_pr_meta(workspace: &Path, meta: &PrWorktreeMeta) -> Result<(), String> {

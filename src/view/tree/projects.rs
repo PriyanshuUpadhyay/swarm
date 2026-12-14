@@ -68,6 +68,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
         .collect();
     let mut facts: Vec<ProjectFact> =
         serde_json::from_value(snapshot["projects"].clone()).unwrap_or_default();
+
     // Fixtures and older snapshots can provide just the project/workspace facts on sessions.
     if facts.is_empty() {
         for session in &sessions {
@@ -77,16 +78,19 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
             let id = common
                 .as_ref()
                 .map_or_else(|| format!("folder:{path}"), |c| format!("repository:{c}"));
+
             let index = facts.iter().position(|p| p.id == id).unwrap_or_else(|| {
                 facts.push(ProjectFact {
                     id,
                     path: path.into(),
                     launch_directory: path.into(),
+                    default_branch: None,
                     common,
                     workspaces: Vec::new(),
                 });
                 facts.len() - 1
             });
+
             let path = session["workspace"].as_str().unwrap_or(cwd);
             if !facts[index].workspaces.iter().any(|w| w.path == path) {
                 facts[index].workspaces.push(WorkspaceFact {
@@ -96,6 +100,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 });
             }
         }
+
         for path in &owner.project_paths {
             if !facts
                 .iter()
@@ -105,15 +110,17 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                     id: format!("folder:{path}"),
                     path: path.clone(),
                     launch_directory: path.clone(),
-                    common: None,
+
                     workspaces: vec![WorkspaceFact {
                         path: path.clone(),
                         ..Default::default()
                     }],
+                    ..Default::default()
                 });
             }
         }
     }
+
     let mut projects = Vec::new();
     let mut importable = Vec::new();
     for fact in facts {
@@ -171,11 +178,18 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
             if matching.is_empty() && !ws.missing && !(opened && kept) {
                 continue;
             }
+
             let (listed, unlisted) = chats(matching, snapshot, owner);
+            let branch = ws
+                .pr_meta
+                .as_ref()
+                .map(|meta| &meta.head_ref_name)
+                .or(ws.branch.as_ref());
+
             workspaces.push(Workspace {
                 path: ws.path.clone(),
-                name: ws.branch.clone().unwrap_or_else(|| basename(&ws.path)),
-                branch: ws.branch.clone(),
+                name: branch.cloned().unwrap_or_else(|| basename(&ws.path)),
+                branch: branch.cloned(),
                 missing: ws.missing,
                 mark: if ws.locked {
                     Some("locked".into())
@@ -184,7 +198,9 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 } else {
                     None
                 },
+
                 detached: ws.detached,
+                pr_number: ws.pr_meta.as_ref().map(|m| m.pr),
                 pr_cross_repo: ws.pr_meta.as_ref().is_some_and(|m| m.is_cross_repository),
                 removed: false,
                 hub_main: ws.hub_main,
@@ -193,6 +209,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 archived: archived_chats(snapshot, &ws.path, owner),
             });
         }
+
         let unmatched: Vec<_> = project_sessions
             .into_iter()
             .filter(|s| !matched.contains(s["id"].as_str().unwrap_or_default()))
@@ -204,6 +221,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
         for (removed, sessions) in [(false, hub), (true, removed)] {
             if !sessions.is_empty() {
                 let (listed, unlisted) = chats(sessions, snapshot, owner);
+
                 workspaces.push(Workspace {
                     path: if removed {
                         format!("{}#removed", fact.path)
@@ -215,13 +233,16 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                     } else {
                         basename(&fact.path)
                     },
+
                     branch: None,
                     missing: false,
                     mark: None,
                     detached: false,
+                    pr_number: None,
                     pr_cross_repo: false,
                     removed,
                     hub_main: false,
+
                     chats: listed,
                     unlisted,
                     // A removed worktree's chats keep their own gone folder, so none matches.
@@ -233,6 +254,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 });
             }
         }
+
         for w in &workspaces {
             importable.extend(
                 w.unlisted
@@ -247,33 +269,42 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
         if !opened && workspaces.iter().all(|w| w.chats.is_empty()) {
             continue;
         }
+
         let main_path = if fact
             .common
             .as_ref()
             .is_some_and(|c| *c != format!("{}/.git", fact.path))
         {
-            workspaces
-                .iter()
-                .find(|w| !w.detached && w.branch.as_deref() == Some("main"))
-                .or_else(|| {
-                    workspaces
-                        .iter()
-                        .find(|w| !w.detached && w.branch.as_deref() == Some("master"))
-                })
-                .map(|w| w.path.clone())
+            ["main", "master"].into_iter().find_map(|name| {
+                workspaces
+                    .iter()
+                    .find(|w| !w.detached && w.branch.as_deref() == Some(name))
+                    .map(|w| w.path.clone())
+            })
         } else {
             Some(fact.path.clone())
         };
+
         order_workspaces(&mut workspaces, main_path.as_deref(), &fact.path);
+
+        let default_branch = fact.default_branch.or_else(|| {
+            fact.workspaces
+                .iter()
+                .find(|w| w.hub_main)
+                .and_then(|w| w.branch.clone())
+        });
+
         projects.push(Project {
             id: fact.id,
             name: basename(&fact.path),
             path: fact.path,
             main_path,
+            default_branch,
             launch_directory: fact.launch_directory,
             workspaces,
         });
     }
+
     projects.sort_by(|a, b| natural_cmp(&a.path, &b.path));
     Tree {
         projects,

@@ -114,6 +114,7 @@ fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Optio
         .iter_mut()
         .filter(|s| s.expanded || s.folder)
         .collect();
+
     let mut represented: BTreeSet<_> = shown
         .iter()
         .flat_map(|s| &s.rows)
@@ -195,6 +196,14 @@ pub fn chat_catalog(
 
 fn has_workspace_row(chats: usize) -> bool {
     chats >= 2
+}
+
+fn primary_workspace<'a>(group: &[Item<'a>], fallback: &'a Workspace) -> &'a Workspace {
+    group
+        .iter()
+        .map(|(ws, _)| *ws)
+        .find(|ws| !ws.detached)
+        .unwrap_or(fallback)
 }
 
 /// Newest start first, so a new message does not move a row (ADR 0176).
@@ -426,17 +435,18 @@ impl<'a> Projection<'a> {
         all
     }
 
-    fn group_key<'b>(project: &'b Project, w: &'b Workspace) -> GroupKey<'b> {
-        let main_branch = project
-            .main_path
-            .as_deref()
-            .and_then(|mp| project.workspaces.iter().find(|ws| ws.path == mp))
-            .and_then(|ws| ws.branch.as_deref());
-        if !w.hub_main
+    fn group_key<'b>(project: &Project, w: &'b Workspace) -> GroupKey<'b> {
+        // An ordinary clone's main_path is its root, even on a feature branch.
+        let is_default = match project.default_branch.as_deref() {
+            Some(default) => w.branch.as_deref() == Some(default),
+            None => matches!(w.branch.as_deref(), Some("main" | "master")),
+        };
+
+        if !is_default
+            && !w.hub_main
             && !w.pr_cross_repo
             && !w.removed
             && let Some(branch) = w.branch.as_deref()
-            && Some(branch) != main_branch
         {
             GroupKey::Branch(branch)
         } else {
@@ -498,19 +508,8 @@ impl<'a> Projection<'a> {
                 continue;
             }
             if let Some(shown) = shown_groups.remove(&key) {
-                let primary = group
-                    .iter()
-                    .map(|(ws, _)| *ws)
-                    .find(|ws| !ws.detached)
-                    .unwrap_or(w);
-                let row = self.workspace_row(project, primary, group);
-                let expanded = row.expanded;
-                out.push(row);
-                if expanded {
-                    for (chat_w, chat) in shown {
-                        self.chat_rows(chat_w, chat, Some(primary.path.as_str()), out);
-                    }
-                }
+                let primary = primary_workspace(group, w);
+                self.workspace_rows(project, primary, group, &shown, out);
             }
         }
     }

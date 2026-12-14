@@ -1,4 +1,6 @@
+mod checkout;
 mod projects;
+pub use checkout::Checkout;
 pub use projects::{build, order_workspaces};
 
 use super::{choices::OwnerChoices, tabs::TabStrip};
@@ -97,6 +99,8 @@ pub struct ProjectFact {
     pub id: String,
     pub path: String,
     pub common: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
     pub launch_directory: String,
     pub workspaces: Vec<WorkspaceFact>,
 }
@@ -167,10 +171,12 @@ impl Chat {
 pub struct Workspace {
     pub path: String,
     pub name: String,
+    /// The local branch or, for a detached PR, the branch to show in the UI.
     pub branch: Option<String>,
     pub missing: bool,
     pub mark: Option<String>,
     pub detached: bool,
+    pub pr_number: Option<u64>,
     pub pr_cross_repo: bool,
     pub removed: bool,
     pub hub_main: bool,
@@ -226,6 +232,7 @@ pub struct Project {
     pub path: String,
     pub name: String,
     pub main_path: Option<String>,
+    pub default_branch: Option<String>,
     pub launch_directory: String,
     pub workspaces: Vec<Workspace>,
 }

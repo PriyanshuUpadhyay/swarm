@@ -445,6 +445,8 @@ pub(crate) struct LaunchOptions {
     pub(crate) account: AccountPick,
     #[arg(long)]
     pub(crate) cwd: Option<PathBuf>,
+    #[arg(long = swarm::bus::AUTOMATED_FLAG.trim_start_matches("--"), hide = true)]
+    pub(crate) automated: bool,
 }
 
 #[derive(clap::ValueEnum, Clone, Copy)]

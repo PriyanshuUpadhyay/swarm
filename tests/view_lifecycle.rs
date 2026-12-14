@@ -53,6 +53,19 @@ impl Fixture {
             "base",
         ]);
     }
+    fn pr_response(&self, number: u64, branch: &str, cross_repo: bool, oid: &str) {
+        fs::write(
+            self.root.join("gh-pr-json"),
+            json!({
+                "number": number,
+                "headRefName": branch,
+                "isCrossRepository": cross_repo,
+                "headRefOid": oid,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
     fn project(&self) -> Project {
         let mut snapshot = json!({"sessions":[],"agents":{}});
         Discovery::default().augment(&mut snapshot, &self.owner, 100);
@@ -91,10 +104,22 @@ macro_rules! isolated {
                 use std::os::unix::fs::PermissionsExt;
                 fs::write(
                     root.join("bin/gh"),
-                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/gh-calls\"\nif [ -f \"$HOME/gh-fail\" ]; then exit 1; fi\nif [ -f \"$HOME/gh-pr-json\" ]; then cat \"$HOME/gh-pr-json\"; printf '\\n'; else printf '{\"number\":7,\"headRefName\":\"feat/review-seven\",\"isCrossRepository\":false}\\n'; fi\n",
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/gh-calls\"\nif [ -f \"$HOME/gh-fail\" ]; then exit 1; fi\ncat \"$HOME/gh-pr-json\"\n",
                 )
                 .unwrap();
-                fs::set_permissions(root.join("bin/gh"),fs::Permissions::from_mode(0o755)).unwrap();
+
+                // Report a GitHub identity only at the remote-URL boundary; all fetches and
+                // worktree operations still use the real local origin.
+                fs::write(
+                    root.join("bin/git"),
+                    "#!/bin/sh\nif [ \"$#\" -eq 6 ] && [ \"$1\" = -C ] && [ \"$3\" = remote ] && [ \"$4\" = get-url ] && [ \"$5\" = -- ] && [ \"$6\" = origin ]; then\n  /usr/bin/git \"$@\" >/dev/null || exit $?\n  printf 'https://github.com/fixture/project.git\\n'\nelse\n  exec /usr/bin/git \"$@\"\nfi\n",
+                )
+                .unwrap();
+
+                for name in ["gh", "git"] {
+                    fs::set_permissions(root.join("bin").join(name),fs::Permissions::from_mode(0o755)).unwrap();
+                }
+
                 let output = Command::new(std::env::current_exe().unwrap()).args(["--exact",stringify!($name),"--nocapture"])
                     .env_clear().env("HOME",&root).env("PATH",format!("{}:/usr/bin:/bin",root.join("bin").display()))
                     .env("GIT_CEILING_DIRECTORIES",fs::canonicalize(&root).unwrap()).env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL",root.join(".gitconfig"))

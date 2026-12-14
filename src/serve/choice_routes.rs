@@ -174,7 +174,7 @@ pub(super) fn refresh_tree_fields(app: &App, reader: &mut fields::FieldReader) {
         .iter()
         .filter_map(|(path, fields)| {
             let (_, workspace) = tree.workspace(path)?;
-            Some((path.clone(), (workspace.branch.clone(), fields.clone())))
+            Some((path.clone(), (workspace.checkout(), fields.clone())))
         })
         .collect();
 

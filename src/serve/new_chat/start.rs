@@ -150,7 +150,7 @@ impl Start {
         let (cwd, own_branch, prompt) = match &launch.worktree {
             Some((project, place)) => {
                 let made = self
-                    .chat_worktree(project.clone(), &body.cwd, place.clone(), prompt)
+                    .chat_worktree(project.clone(), body, place.clone(), prompt)
                     .await?;
                 (made.path, made.own_branch, made.prompt)
             }
@@ -213,32 +213,24 @@ impl Start {
     }
 
     /// A worktree for the chat in `project`, made by the New workspace path, so it starts from a
-    /// fresh origin and runs the project's setup script. Place `new` makes `swarm/` and the
-    /// prompt's name (ADR 0149), or `swarm/chat-<8 hex>` with no prompt, which the first prompt
-    /// names later (ADR 0146). A failed setup starts no chat (ADR 0097); in a hub, a worktree of
-    /// place `new` then goes when it holds no change. Any other worktree stays, as New workspace
-    /// kept it.
+    /// fresh origin. Automated PR reviews skip the project's setup script.
+    /// Place `new` makes `swarm/` and the prompt's name (ADR 0149), or `swarm/chat-<8 hex>`
+    /// with no prompt, which the first prompt names later (ADR 0146). A failed setup starts
+    /// no chat (ADR 0097). In a hub, a worktree of place `new` then goes when it holds no
+    /// change. Any other worktree stays, as New workspace kept it.
     async fn chat_worktree(
         &mut self,
         project: String,
-        cwd: &str,
+        body: &NewChat,
         place: Worktree,
         prompt: Option<&str>,
     ) -> Result<Made, ApiError> {
         self.enter(Step::Worktree);
         // The hub is found from the checkout; a hub project's own folder is no checkout.
-        let checkout = cwd.to_owned();
+        let checkout = body.cwd.clone();
 
-        // Held from the name pick to the new worktree; the setup script runs after it.
-        let lock = self
-            .app
-            .worktree_locks
-            .lock()
-            .unwrap()
-            .entry(project.clone())
-            .or_default()
-            .clone();
-        let held = lock.lock().await;
+        let starts = self.app.project_starts(&project);
+        let held = starts.creating.lock().await;
 
         let named = match (&place, prompt) {
             (Worktree::New, Some(prompt)) => {
@@ -306,9 +298,12 @@ impl Start {
             issue,
         };
 
-        let (made, setup) =
-            apply_lifecycle_action(&self.app, LifecycleAction::New(request)).await?;
-        drop(held);
+        let action = match body.flow_pr_repo() {
+            Some(repo) => LifecycleAction::FlowPr(request, repo.to_owned()),
+            None => LifecycleAction::New(request),
+        };
+        let (made, setup) = apply_lifecycle_action(&self.app, action, Some(held)).await?;
+
         if let Some(existing) = made["existing"].as_object() {
             return Err(error(
                 StatusCode::CONFLICT,
@@ -329,6 +324,7 @@ impl Start {
                 )
             })?
             .to_owned();
+
         // Only a hub keeps a record of the chat's worktree, so only there does the chat own it:
         // the rename and the cleanup of a failed start need that record (ADR 0146).
         let in_hub = swarm::task::hub(Path::new(&path)).is_some();
@@ -358,9 +354,9 @@ impl Start {
 
         self.complete(json!({"workspace": path, "branch": branch}));
 
-        if let Some(script) = setup {
+        if let Some(setup) = setup {
             self.enter(Step::Setup);
-            let result = run_setup(&self.app, &path, &script, SETUP_TIMEOUT).await;
+            let result = setup.run(&self.app, &path).await;
 
             if result["state"] != "completed" {
                 if let Some(branch) = &own_branch {

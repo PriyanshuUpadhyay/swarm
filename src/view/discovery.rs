@@ -4,7 +4,7 @@ pub use titles::{last_reply, read_title};
 
 use super::{
     choices::OwnerChoices,
-    tree::{self, ProjectFact, WorkspaceFact},
+    tree::{self, Checkout, ProjectFact, WorkspaceFact},
 };
 use serde_json::Value;
 use std::{
@@ -130,25 +130,29 @@ fn id_for(path: &str, common: Option<&str>) -> String {
     common.map_or_else(|| format!("folder:{path}"), |c| format!("repository:{c}"))
 }
 
-/// Marks the default-branch checkout of a worktree hub, a bare repository with linked
-/// worktrees. `new_chat` reads this mark, so the menu and the server agree on where a new chat
-/// gets its own worktree (ADR 0146). The default is origin's HEAD, else the bare HEAD, as in
-/// `task::default_branch`; each git call has the 5 s limit of the others here.
-fn mark_hub_main(common: &str, workspaces: &mut [WorkspaceFact]) {
+/// Only a bare hub may use its own HEAD as the default (ADR 0146). Match
+/// `task::default_branch`, but keep discovery's bounded Git reads.
+fn default_branch(common: &str, workspaces: &mut [WorkspaceFact]) -> Option<String> {
+    let origin = git(common, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
+        .and_then(|name| name.strip_prefix("refs/remotes/origin/").map(str::to_owned));
     if !workspaces.iter().any(|w| w.bare) {
-        return;
+        return origin;
     }
-    let default = git(
-        common,
-        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .and_then(|name| name.split_once('/').map(|(_, branch)| branch.to_owned()))
-    .or_else(|| git(common, &["symbolic-ref", "-q", "--short", "HEAD"]));
-    for workspace in workspaces.iter_mut() {
-        workspace.hub_main = !workspace.bare
-            && !workspace.detached
-            && default.is_some()
-            && workspace.branch == default;
+
+    let default = origin.or_else(|| git(common, &["symbolic-ref", "-q", "--short", "HEAD"]))?;
+    for workspace in workspaces {
+        workspace.hub_main =
+            !workspace.bare && !workspace.detached && workspace.branch.as_deref() == Some(&default);
+    }
+    Some(default)
+}
+
+/// An empty branch after a successful Git read means detached HEAD.
+pub(super) fn checkout(path: &str, branch: &str) -> Option<Checkout> {
+    if branch.is_empty() {
+        super::pr_meta::read_pr_meta(Path::new(path)).map(Checkout::Detached)
+    } else {
+        Some(Checkout::Branch(branch.into()))
     }
 }
 
@@ -184,6 +188,30 @@ pub fn parse_worktrees(bytes: &[u8]) -> Vec<WorkspaceFact> {
     }
     result
 }
+
+fn worktree_facts(common: &str) -> (Vec<WorkspaceFact>, Option<String>) {
+    let mut workspaces = run(
+        "git",
+        &["-C", common, "worktree", "list", "--porcelain", "-z"],
+        5,
+    )
+    .map(|b| parse_worktrees(&b))
+    .unwrap_or_default();
+    let default = default_branch(common, &mut workspaces);
+
+    // Limit the whole sidecar scan to one discovery read budget, not one per checkout.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for ws in &mut workspaces {
+        if Instant::now() >= deadline {
+            break;
+        }
+        if !ws.bare && ws.detached && !ws.missing {
+            ws.pr_meta = super::pr_meta::read_pr_meta(Path::new(&ws.path));
+        }
+    }
+    (workspaces, default)
+}
+
 #[derive(Clone, Default)]
 pub struct Discovery {
     catalog_at: Option<i64>,
@@ -224,39 +252,22 @@ impl Discovery {
                         }
                     })
                     .unwrap_or_else(|| path.clone());
+
                 let id = id_for(&path, common.as_deref());
                 let project = projects.entry(id.clone()).or_insert_with(|| {
-                    let workspaces = if let Some(common) = &common {
-                        let mut workspaces = run(
-                            "git",
-                            &["-C", common, "worktree", "list", "--porcelain", "-z"],
-                            5,
-                        )
-                        .map(|b| parse_worktrees(&b))
-                        .unwrap_or_default();
-                        for ws in &mut workspaces {
-                            if !ws.bare
-                                && ws.detached
-                                && ws.branch.is_none()
-                                && !ws.missing
-                                && let Some(meta) =
-                                    super::pr_meta::read_pr_meta(Path::new(&ws.path))
-                            {
-                                ws.branch = Some(meta.head_ref_name.clone());
-                                ws.pr_meta = Some(meta);
-                            }
-                        }
-                        mark_hub_main(common, &mut workspaces);
-                        workspaces
+                    let (workspaces, default_branch) = if let Some(common) = &common {
+                        worktree_facts(common)
                     } else {
-                        vec![WorkspaceFact {
+                        let folder = WorkspaceFact {
                             path: path.clone(),
                             ..Default::default()
-                        }]
+                        };
+                        (vec![folder], None)
                     };
+
                     let launch_directory = workspaces
                         .iter()
-                        .find(|w| w.branch.as_deref() == Some("main") && !w.bare)
+                        .find(|w| !w.bare && !w.detached && w.branch.as_deref() == Some("main"))
                         .or_else(|| workspaces.iter().find(|w| !w.bare))
                         .map(|w| w.path.clone())
                         .unwrap_or_else(|| project_path.clone());
@@ -264,10 +275,12 @@ impl Discovery {
                         id,
                         path: project_path,
                         common,
+                        default_branch,
                         launch_directory,
                         workspaces,
                     }
                 });
+
                 if owner.project_paths.contains(&path) {
                     project.launch_directory = path;
                 }

@@ -66,9 +66,20 @@ pub(super) struct NewChat {
 pub(super) enum Place {
     New,
     Here,
-    Branch { branch: String },
-    Pr { number: u64 },
-    Issue { number: u64 },
+    Branch {
+        branch: String,
+    },
+    Pr {
+        number: u64,
+    },
+    /// The owner did not pick this checkout. Require Flow's source repository.
+    FlowPr {
+        number: u64,
+        repo: String,
+    },
+    Issue {
+        number: u64,
+    },
 }
 
 #[derive(Deserialize)]

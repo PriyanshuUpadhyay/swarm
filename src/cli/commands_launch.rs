@@ -31,6 +31,7 @@ pub(crate) fn launch(
         effort,
         account,
         cwd,
+        automated,
     } = options;
     let (agent_id, role) = (agent_id.as_str(), role.as_str());
     let (mut requested_model, mut effort) = (model.as_deref(), effort.as_deref());
@@ -243,11 +244,11 @@ pub(crate) fn launch(
     };
     let mut pane_dir = cwd.clone();
     let user_home = std::path::PathBuf::from(env_var("HOME")?);
-    // The app makes a chair launch in the folder the owner picked, and hides its pane, so
-    // that pick is consent for that one folder (owner answer I1, ADR 0043).
+    // A manual chair's folder pick gives consent for that one folder (ADR 0043).
+    // Automation has no such pick, but still honors the owner's standing consent.
     let consent = if standing_consent() {
         TrustConsent::Standing
-    } else if agent_id == "orchestrator" {
+    } else if agent_id == "orchestrator" && !automated {
         TrustConsent::Picked
     } else {
         TrustConsent::Ask
