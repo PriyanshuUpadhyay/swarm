@@ -58,6 +58,10 @@ pub fn chat_text(rows: &[Row]) -> Option<String> {
                     text.push(format!("User: {body}"));
                 }
             }
+            RowKind::Question if row.id.ends_with(":ask") => text.push(format!("Question: {body}")),
+            RowKind::Result if row.id.ends_with(":answer") => {
+                text.push(format!("Owner answer: {body}"))
+            }
             RowKind::Assistant if !synthetic => text.push(format!("Agent: {body}")),
             _ => {}
         }

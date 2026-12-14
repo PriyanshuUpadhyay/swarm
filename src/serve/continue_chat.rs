@@ -354,8 +354,16 @@ pub(super) async fn execute_continue_timed(
             if let Some(first) = first {
                 continue_phase(app, &body, "waiting")?;
                 wait_for_carry(app, &next, session, provider, ready_wait, poll).await?;
+                let mut delivery = next.args(&["type", "orchestrator"]);
+                if let Some(failure) = &body.recovery {
+                    let pane = swarm::store::require_pane(&read_connection(&app.root)?,session,"orchestrator")?;
+                    fallback::wait_ready(app, &next, "orchestrator", &pane).await?;
+                    failure.check_chair(app, &chair_agent(app, &call).await?)?;
+                    delivery.args.extend(["--handoff-pane".into(), pane]);
+                }
+
                 continue_phase(app, &body, "delivering")?;
-                run_cli(app, next.args(&["type", "orchestrator"]), Some(first)).await?;
+                run_cli(app, delivery, Some(first)).await?;
             }
             run_cli(app, call.args(&["session", "continue", session, old]), None).await?;
             remember_started_model(app, session).await;

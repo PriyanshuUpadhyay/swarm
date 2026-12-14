@@ -14,7 +14,7 @@ pub(super) async fn prepare_carry(
     let alive = chair["alive"] == true;
 
     if let Some(failure) = &body.recovery {
-        failure.check_current(&chair)?;
+        failure.check_chair(app, &chair)?;
     } else if alive {
         require_idle(app, old, &chair).await?;
     }
