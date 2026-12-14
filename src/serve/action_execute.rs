@@ -67,7 +67,12 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
         }
         Action::PullBack(body) => pull_back(app, body).await,
         Action::New(body) => new_chat(app, body).await,
-        Action::Resume(body) => resume_chat(app, body).await,
+        Action::Resume(body) => {
+            if body.flow_archived.is_some() {
+                check_flow_workspace(app, &body.session).await?;
+            }
+            resume_chat(app, body).await
+        }
         Action::Continue(body) => execute_continue(app, body).await,
     }
 }
@@ -75,6 +80,19 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
 async fn run_ok(app: &App, call: CliCall, stdin: Option<String>) -> Result<Value, ApiError> {
     run_cli(app, call, stdin).await?;
     Ok(json!({"ok": true}))
+}
+
+async fn check_flow_workspace(app: &App, session: &str) -> Result<(), ApiError> {
+    let app = app.clone();
+    let id = session.to_owned();
+    blocking(move || {
+        let cwd = action_session(&app, &id)?.cwd;
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            return Err(error(StatusCode::CONFLICT, "The chat folder is missing."));
+        }
+        refuse_read_only_workspace(&app, &cwd.to_string_lossy(), "chat")
+    })
+    .await?
 }
 
 async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
@@ -97,7 +115,16 @@ async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
 
     // The source can change while Flow reads history after resume.
     if body.flow_followup {
-        current_source(app, &body.session)?;
+        check_flow_workspace(app, &body.session).await?;
+        let current = current_source(app, &body.session)?;
+        if current.cwd != call.cwd || current.adapter != call.adapter {
+            return Err(error(StatusCode::CONFLICT, "The chat's target changed."));
+        }
+
+        let send = current.args(&["type", &agent, "--flow-followup"]);
+        run_cli_in_cwd(app, send, Some(text.clone()), ACTION_TIMEOUT).await?;
+        tokio::spawn(name_chat_worktree(app.clone(), current.cwd, text));
+        return Ok(json!({"ok": true}));
     }
 
     // The prompt goes at once; the model can take seconds to name the branch (ADR 0158).

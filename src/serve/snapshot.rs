@@ -82,7 +82,11 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         let hub = app.hub.lock().unwrap();
         (hub.version, hub.agents.clone())
     };
-    Ok(json!({"version": version, "sessions": sessions, "archived": archived, "agents": agents}))
+    let archive_window_full = archived.len() >= swarm::store::ARCHIVED_SESSIONS_LIMIT as usize;
+    Ok(json!({
+        "version": version, "sessions": sessions, "archived": archived,
+        "archive_window_full": archive_window_full, "agents": agents,
+    }))
 }
 
 // A changing clock belongs to the HTTP reply, not the tree cache or its revision.

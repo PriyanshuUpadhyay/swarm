@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) async fn run_cli(
     app: &Server,
@@ -12,7 +13,7 @@ pub(super) async fn run_cli(
     let timeout = if call.args.first().is_some_and(|arg| arg == "launch") {
         LAUNCH_TIMEOUT
     } else {
-        Duration::from_secs(20)
+        ACTION_TIMEOUT
     };
     run_cli_with_timeout(app, call, text, timeout).await
 }

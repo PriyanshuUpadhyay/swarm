@@ -141,9 +141,9 @@ impl Command {
             }
             Commands { provider: Some(provider), .. } => print_json(&swarm::commands::list(provider, &Default::default(), &env::current_dir()?, swarm::profiles::native::deadline(15))),
             Commands { agent_id, provider: None, .. } => pane_commands(&open_store()?, &agent_id.ok_or("swarm: commands needs an agent id")?),
-            Type { agent_id } => {
+            Type { agent_id, flow_followup } => {
                 let (root, mut connection) = open_bus()?;
-                type_into(&root, &mut connection, &agent_id)
+                type_into(&root, &mut connection, &agent_id, flow_followup)
             }
             Answer { agent_id, prompt_id, choice, text, answers } => {
                 let (root, mut connection) = open_bus()?;

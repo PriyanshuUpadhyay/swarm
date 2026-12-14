@@ -308,7 +308,7 @@ pub fn sessions(connection: &Connection) -> Result<Vec<SessionRow>, Box<dyn std:
     sessions_with_archived(connection, false)
 }
 
-const ARCHIVED_SESSIONS_LIMIT: i64 = 50;
+pub const ARCHIVED_SESSIONS_LIMIT: i64 = 50;
 
 pub fn sessions_with_archived(
     connection: &Connection,

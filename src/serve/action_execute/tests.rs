@@ -31,6 +31,35 @@ async fn only_flow_followups_require_a_current_chat_at_send_time() {
 }
 
 #[tokio::test]
+async fn flow_rejects_missing_folders_and_read_only_workspaces_before_acting() {
+    let fixture = action_fixture();
+    let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
+    let archived = fixture.chat_in_archived_workspace();
+    swarm::store::add_agent(&db, &archived, "orchestrator", "chat").unwrap();
+    db.execute(
+        "UPDATE session SET cwd = ?1 WHERE id = ?2",
+        (fixture.dir.join("gone").to_str().unwrap(), &fixture.session),
+    )
+    .unwrap();
+
+    for session in [&fixture.session, &archived] {
+        let send =
+            json!({"session": session, "agent": "chair", "text": "review", "flow_followup": true});
+        let error = call_action(&fixture, "/api/chat/send", send)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+    }
+
+    let resume = json!({"session": archived, "flow_archived": false});
+    let error = call_action(&fixture, "/api/chat/resume", resume)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::CONFLICT);
+    assert!(action_calls(&fixture).is_empty());
+}
+
+#[tokio::test]
 async fn send_cleans_claude_only_and_refuses_empty_cleaned_text() {
     let fixture = action_fixture();
     let text = "soft\u{ad}hyphen a\u{200c}b c\u{200b}d e\u{85}f 🏴\u{e0067}\u{e007f}";

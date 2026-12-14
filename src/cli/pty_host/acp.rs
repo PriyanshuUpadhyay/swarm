@@ -397,6 +397,12 @@ impl AcpChild {
         )
     }
 
+    pub(super) fn ready_chair(&self, session: &str) -> bool {
+        self.store_ctx.session == session
+            && self.store_ctx.agent == "orchestrator"
+            && lock(&self.state).pending.is_none()
+    }
+
     pub(super) fn status(&self) -> AcpWireStatus {
         let guard = lock(&self.state);
         let prompt = guard.pending.as_ref().map(PendingDialog::to_prompt);

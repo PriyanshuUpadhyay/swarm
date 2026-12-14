@@ -72,7 +72,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(history['messages'][0]['text'], self.reply)
         self.assertTrue(history['truncated'])
 
-        self.snapshot['archived'].extend({'id': str(i)} for i in range(46))
+        self.snapshot['archive_window_full'] = True
         self.assertTrue(flow_ctl.list_chats(self.store, self.swarm, archived_limit=100)['archive_window_full'])
 
         args = flow_ctl._build_parser().parse_args(['list-chats', '--no-archived'])
@@ -145,6 +145,14 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.followup()
                 self.assertEqual(self.posts, [])
+
+    def test_live_chat_with_a_missing_folder_requires_a_fresh_chat(self):
+        self.review['cwd'] = str(self.store.db_path)
+        self.snapshot['sessions'] = self.snapshot.pop('archived')
+        self.snapshot['agents']['review'] = [{'id': 'orchestrator', 'alive': True}]
+        with self.assertRaises(RuntimeError):
+            self.followup()
+        self.assertEqual(self.posts, [])
 
     def test_failed_resume_leaves_rollback_to_server_without_tracking(self):
         self.fail_resume = True

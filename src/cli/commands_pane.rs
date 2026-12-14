@@ -49,33 +49,86 @@ pub(crate) fn pane_commands(connection: &rusqlite::Connection, agent_id: &str) -
     ))
 }
 
+fn require_flow_chair(
+    connection: &rusqlite::Connection,
+    adapter: &mut swarm::adapter::Adapter,
+    session: &str,
+    agent: &str,
+    pane: &str,
+) -> CliResult {
+    if agent != "orchestrator" || adapter.name != "tmux-swarm" {
+        return Err("swarm: Flow can only send to this chat's chair".into());
+    }
+    let provider = swarm::store::provider_of(connection, session, agent)?
+        .ok_or("swarm: unknown chair provider")?;
+
+    // A fresh launch may still be drawing its input box. A timeout must never
+    // fall through to typing, even if the terminal itself still exists.
+    let deadline = std::time::Instant::now() + RING_READY_TIMEOUT;
+    adapter.deadline = Some(deadline);
+
+    loop {
+        match flow_chair(adapter, session, pane, provider)? {
+            FlowChair::Ready => break,
+            FlowChair::Missing | FlowChair::Unverified => {
+                return Err("swarm: cannot verify the running chair".into());
+            }
+            FlowChair::Starting => {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                std::thread::sleep(RING_POLL.min(left));
+            }
+        }
+    }
+
+    if swarm::store::require_pane(connection, session, agent)? != pane
+        || swarm::store::provider_of(connection, session, agent)? != Some(provider)
+        || swarm::store::continuation_source_state(connection, session)? != (false, false)
+    {
+        return Err("swarm: the chat's target changed".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn type_into(
     root: &std::path::Path,
     connection: &mut rusqlite::Connection,
     agent_id: &str,
+    flow_followup: bool,
 ) -> CliResult {
     let text = std::io::read_to_string(std::io::stdin())?;
     if text.trim().is_empty() {
         return Err("swarm: empty text".into());
     }
+
     let session_id = session_id()?;
     let pane = swarm::store::require_pane(connection, &session_id, agent_id)?;
-    let adapter = swarm::adapter::load(root, &adapter_name())?;
-    if !adapter.has_pane(&pane)? {
+    let mut adapter = swarm::adapter::load(root, &adapter_name())?;
+    if flow_followup {
+        require_flow_chair(connection, &mut adapter, &session_id, agent_id, &pane)?;
+    } else if !adapter.has_pane(&pane)? {
         return Err("swarm: this chat's pane has closed; start a new chat or switch model".into());
     }
+
     // Marked before typing, which takes a second or more, so the row turns at once.
     let now = unix_now()?;
     swarm::store::mark_sent(connection, &session_id, agent_id, Some(now))?;
-    let typed = type_text(
-        connection,
-        &adapter,
-        root,
-        &session_id,
-        agent_id,
-        &pane,
-        &text,
-    );
+
+    let typed = if flow_followup {
+        adapter
+            .run("ring", &[("pane", &pane), ("text", &text)])
+            .map(|_| ())
+    } else {
+        type_text(
+            connection,
+            &adapter,
+            root,
+            &session_id,
+            agent_id,
+            &pane,
+            &text,
+        )
+    };
+
     if typed.is_err() {
         swarm::store::mark_sent(connection, &session_id, agent_id, None)?;
     }

@@ -251,7 +251,33 @@ async fn flow_resume_keeps_the_archive_on_failure_and_reuses_a_live_chair() {
     assert_eq!(resume(true).await.unwrap_err().text(), "refused");
     assert_eq!(archive_time(), Some(42));
 
-    std::fs::write(&adapter, "list = echo %1\n").unwrap();
+    let listed = |line: &str, screen: &str| {
+        let config = format!("list = echo \"{line}\"\nscreen = printf '{screen}'\n");
+        std::fs::write(&adapter, config).unwrap();
+    };
+    let chair = "session=swarm_${SWARM_SESSION_ID}_orchestrator";
+    let composer = r"────\n❯\n────\n";
+    listed("%1 swarm session=swarm_other_worker", composer);
+    assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
+    assert_eq!(archive_time(), Some(42));
+
+    // Even the right terminal can be a shell left by a failed launch, with stale output.
+    listed(&format!("%1 zsh {chair}"), composer);
+    assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
+    assert_eq!(archive_time(), Some(42));
+
+    listed(&format!("%1 swarm {chair}"), "$ ");
+    assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
+    assert_eq!(archive_time(), Some(42));
+
+    let hosted = format!("pty:{}:1", fixture.session);
+    swarm::store::set_pane(&db, &fixture.session, "orchestrator", &hosted).unwrap();
+    listed(&format!("{hosted} - activity=0"), composer);
+    assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
+    assert_eq!(archive_time(), Some(42));
+
+    swarm::store::set_pane(&db, &fixture.session, "orchestrator", "%1").unwrap();
+    listed(&format!("%1 swarm {chair}"), composer);
     for archived in [true, false] {
         let response = resume(archived).await.unwrap();
         assert_eq!(response["pane"], "%1");
@@ -259,6 +285,47 @@ async fn flow_resume_keeps_the_archive_on_failure_and_reuses_a_live_chair() {
         assert_eq!(archive_time(), None);
     }
     assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
+
+    swarm::store::set_pane(&db, &fixture.session, "orchestrator", &hosted).unwrap();
+    listed(&format!("{hosted} - activity=0 chair=pty"), composer);
+    assert_eq!(resume(false).await.unwrap()["pane"], hosted);
+}
+
+#[tokio::test]
+async fn flow_send_checks_the_chair_again_before_typing() {
+    let fixture = action_fixture();
+    let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
+    swarm::store::set_pane(&db, &fixture.session, "orchestrator", "%1").unwrap();
+    let cli = swarm::adapter::shell_line(&[real_cli().to_string_lossy().into_owned()]);
+    std::fs::write(&fixture.app.cli, format!("#!/bin/sh\nexec {cli} \"$@\"\n")).unwrap();
+    let delivered = fixture.app.root.parent().unwrap().join("delivered");
+    let send = || {
+        call_action(
+            &fixture,
+            "/api/chat/send",
+            json!({"session":fixture.session,"agent":"chair","text":"review","flow_followup":true}),
+        )
+    };
+
+    let pane = |command: &str, agent: &str| {
+        let config = format!(
+            r#"list = echo "%1 {command} session=swarm_${{SWARM_SESSION_ID}}_{agent}"
+capture = printf '────\n❯\n────\n'
+screen = printf '────\n❯\n────\n'
+ring = printf '%s' "$SWARM_TEXT" >> "$SWARM_HOME/delivered"
+"#
+        );
+        std::fs::write(fixture.app.root.join("adapters/tmux-swarm.conf"), config).unwrap();
+    };
+    for (command, agent) in [("swarm", "worker"), ("zsh", "orchestrator")] {
+        pane(command, agent);
+        assert_eq!(send().await.unwrap_err().status, StatusCode::CONFLICT);
+        assert!(!delivered.exists());
+    }
+
+    pane("swarm", "orchestrator");
+    let _ = send().await.unwrap();
+    assert_eq!(std::fs::read_to_string(delivered).unwrap(), "review");
 }
 
 #[tokio::test]

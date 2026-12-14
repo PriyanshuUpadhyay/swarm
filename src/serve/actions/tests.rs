@@ -73,6 +73,24 @@ macro_rules! session_route_test {
 session_route_test!(archive_route, "/api/sessions/archive", "archive");
 session_route_test!(unarchive_route, "/api/sessions/unarchive", "unarchive");
 
+#[test]
+fn archive_batch_shares_lanes_with_flow_resume_only_for_its_targets() {
+    let resume = |id: &str, archived: bool| {
+        let body = json!({"session": id, "flow_archived": archived});
+        Action::Resume(decode(body).unwrap()).lanes().0
+    };
+
+    for change in [Action::Archive, Action::Unarchive] {
+        let batch = change(SessionAction {
+            ids: vec!["first".into(), "second".into()],
+        });
+        let (lanes, _) = batch.lanes();
+        assert!(!lanes.is_disjoint(&resume("first", true)));
+        assert!(!lanes.is_disjoint(&resume("second", false)));
+        assert!(lanes.is_disjoint(&resume("unrelated", false)));
+    }
+}
+
 #[tokio::test]
 async fn archived_sessions_route_filters_active_rows() {
     let fixture = action_fixture();

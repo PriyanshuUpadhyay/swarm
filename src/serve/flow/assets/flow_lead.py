@@ -52,7 +52,7 @@ def _select_batch(
         "Choose `skip`, `followup`, `notify-dm`, or `spawn` per trigger. "
         "For new PR commits, use `followup` with `--head-oid <sha>` in the related live review "
         "or a resumable stopped or archived review. It unarchives and resumes the chat as needed. "
-        "For stopped or archived reviews, if `cwd_exists` or `resumable` is false, "
+        "If the folder is missing, the workspace is read-only, or `resumable` is false, "
         "use `spawn` with a summary of the prior review instead. "
         "When calling `notify-dm`, pass `--source <source> --item-key <item_key> --message-file <path>`."
     )

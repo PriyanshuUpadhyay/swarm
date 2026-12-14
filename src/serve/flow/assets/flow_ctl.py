@@ -26,7 +26,6 @@ CMD_NOTIFY = "notify-dm"
 DEFAULT_NOTIFY_SOURCE = "slack_dm"
 DEFAULT_LIST_LIMIT = 30
 DEFAULT_ARCHIVED_LIMIT = 20
-ARCHIVE_WINDOW = 50  # ARCHIVED_SESSIONS_LIMIT in src/store/sessions.rs
 MAX_PENDING_EVENTS_LIMIT = 50
 
 
@@ -169,7 +168,7 @@ def list_chats(
         "truncated": len(rows) > len(visible),
         "archived_chats": archive_rows,
         "archived_total": len(recent),
-        "archive_window_full": len(archived) >= ARCHIVE_WINDOW,
+        "archive_window_full": bool(snapshot.get("archive_window_full")),
         "archived_truncated": len(recent) > len(page),
     }
 
@@ -343,9 +342,9 @@ def followup_chat(
 
     state = _chat_state(snapshot, session, was_archived)
     resumed = False
+    if not state["cwd_exists"]:
+        raise RuntimeError("worktree missing; spawn a new chat with the prior context")
     if was_archived or not state["chair_alive"]:
-        if not state["cwd_exists"]:
-            raise RuntimeError("worktree missing; spawn a new chat with the prior context")
         if not state["resumable"]:
             raise RuntimeError("cannot resume this chair; spawn a new chat with the prior context")
 

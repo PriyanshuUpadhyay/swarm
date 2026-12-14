@@ -135,6 +135,8 @@ pub(crate) enum Command {
     },
     Type {
         agent_id: String,
+        #[arg(long, hide = true)]
+        flow_followup: bool,
     },
     Answer {
         agent_id: String,

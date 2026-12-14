@@ -9,6 +9,75 @@ const CLEAR_BOX_REDRAW_WAIT: std::time::Duration = std::time::Duration::from_mil
 /// How many rounds of C-e, C-u, and BSpace `clear_box` tries before it gives up on the box.
 const CLEAR_BOX_ROUNDS: usize = 40;
 
+pub(crate) enum FlowChair {
+    Missing,
+    Unverified,
+    Starting,
+    Ready,
+}
+
+/// A tmux restart can reuse a pane number. A PTY can outlive a failed launch with
+/// only the login shell running. Neither a stored pane nor old screen rows prove a chair.
+pub(crate) fn flow_chair(
+    adapter: &swarm::adapter::Adapter,
+    session: &str,
+    pane: &str,
+    provider: Provider,
+) -> CliResult<FlowChair> {
+    use FlowChair::*;
+
+    let list = adapter.run("list", &[])?;
+    let mut matches = list.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next()? == pane).then_some(words)
+    });
+    let Some(mut row) = matches.next() else {
+        return Ok(Missing);
+    };
+    if matches.next().is_some() {
+        return Ok(Unverified);
+    }
+
+    let command = row.next().unwrap_or_default();
+    let marker = row.next_back().unwrap_or_default();
+    let hosted = pane.starts_with(&format!("pty:{session}:"));
+
+    if pane.starts_with('%') {
+        // tmux sees the swarm pty wrapper, or the provider executable for a bare CLI.
+        if marker != format!("session=swarm_{session}_orchestrator")
+            || !(command == provider.id() || matches!(command, "swarm" | "node"))
+        {
+            return Ok(Unverified);
+        }
+    } else if hosted {
+        if marker == "chair=acp" && provider == Provider::Agy {
+            return Ok(Ready);
+        }
+        if marker != "chair=pty" {
+            return Ok(Unverified);
+        }
+    } else {
+        return Ok(Unverified);
+    }
+
+    let Some(rows) = adapter.screen(&[("pane", pane)], PANE_READ_TIMEOUT) else {
+        return Ok(Unverified);
+    };
+    if swarm::screen::prompt(&rows).is_some() {
+        return Ok(Unverified);
+    }
+
+    let Some(held) = swarm::screen::composer(provider, &rows) else {
+        return Ok(Starting);
+    };
+    if (provider == Provider::Pi && !held.is_empty())
+        || (provider == Provider::Codex && !swarm::screen::codex_input_ready(&rows))
+    {
+        return Ok(Unverified);
+    }
+    Ok(Ready)
+}
+
 /// Type the owner's `text` into `agent_id`'s `pane`, for `swarm type`. A CLI that is still
 /// starting loses text typed before its input box is drawn, or keeps it unsent in the box, so as a
 /// ring does, the text waits for a box that swarm can read, and Enter is pressed again while the

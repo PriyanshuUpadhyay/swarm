@@ -60,7 +60,7 @@ class FakeSwarm:
                 "workspace": f"/tmp/work/demo/wt/task-{len(self.started)}",
             }
         }
-        self.snapshot.setdefault("sessions", []).append({"id": sid, "workspace": cwd})
+        self.snapshot.setdefault("sessions", []).append({"id": sid, "workspace": cwd, "cwd": str(pathlib.Path.cwd())})
         self.snapshot.setdefault("agents", {})[sid] = [{"id": "orchestrator", "alive": True, "state": "done"}]
         return start_id
 

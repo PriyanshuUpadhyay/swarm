@@ -1,7 +1,9 @@
 //! Flow's guarded resume checks the actual chair, even when the snapshot omits archived agents.
 
 use super::*;
+use crate::cli::{FlowChair, flow_chair};
 use std::time::Instant;
+use swarm::providers::Provider;
 
 enum Target {
     Live(String),
@@ -36,24 +38,30 @@ fn remaining(deadline: Instant) -> Result<Duration, ApiError> {
 
 fn prepare(root: &Path, id: &str, expected: bool, deadline: Instant) -> Result<Target, ApiError> {
     let mut db = swarm::store::open(&root.join("swarm.db"))?;
-    let (cwd, pane) = checked_target(&db.transaction()?, id, expected)?;
-    let Some(pane) = pane else {
-        return Ok(Target::Launch(chat_call(&cwd, Some(id))));
+    let saved = checked_target(&db.transaction()?, id, expected)?;
+    let Some(pane) = &saved.pane else {
+        return Ok(Target::Launch(chat_call(&saved.cwd, Some(id))));
     };
 
     // No database lock across the adapter call. It can run the CLI itself.
     let mut adapter = swarm::adapter::load(root, "tmux-swarm")?;
     adapter.session_id = Some(id.to_owned());
     adapter.deadline = Some(deadline);
-    let live = adapter.has_pane(&pane)?;
+    let live = flow_chair(&adapter, id, pane, saved.provider)?;
 
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let (current_cwd, current_pane) = checked_target(&tx, id, expected)?;
-    if current_cwd != cwd || current_pane.as_ref() != Some(&pane) {
+    if checked_target(&tx, id, expected)? != saved {
         return Err(error(StatusCode::CONFLICT, "The chat's target changed."));
     }
-    if !live {
-        return Ok(Target::Launch(chat_call(&cwd, Some(id))));
+    match live {
+        FlowChair::Missing => return Ok(Target::Launch(chat_call(&saved.cwd, Some(id)))),
+        FlowChair::Starting | FlowChair::Unverified => {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Cannot verify the running chair.",
+            ));
+        }
+        FlowChair::Ready => {}
     }
 
     if expected {
@@ -61,14 +69,22 @@ fn prepare(root: &Path, id: &str, expected: bool, deadline: Instant) -> Result<T
         tx.execute("UPDATE session SET archived_at = NULL WHERE id = ?1", [id])?;
     }
     tx.commit()?;
-    Ok(Target::Live(pane))
+    Ok(Target::Live(pane.clone()))
+}
+
+#[derive(PartialEq)]
+struct SavedTarget {
+    cwd: String,
+    pane: Option<String>,
+    provider: Provider,
+    chair: String,
 }
 
 fn checked_target(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
     expected: bool,
-) -> Result<(String, Option<String>), ApiError> {
+) -> Result<SavedTarget, ApiError> {
     let (archived, continued) = swarm::store::continuation_source_state(tx, id)
         .optional()?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown session"))?;
@@ -105,17 +121,24 @@ fn checked_target(
     if !matches!(adapter.as_deref(), None | Some("tmux-swarm")) {
         return Err(error(StatusCode::CONFLICT, "Unsupported chat adapter."));
     }
-    if provider
-        .as_deref()
-        .and_then(swarm::providers::Provider::parse)
-        .is_none()
-        || chair.is_none_or(|id| id.trim().is_empty())
-    {
+
+    let (Some(provider), Some(chair)) = (
+        provider.as_deref().and_then(Provider::parse),
+        chair.filter(|id| !id.trim().is_empty()),
+    ) else {
         return Err(error(StatusCode::CONFLICT, "No saved chair identity."));
+    };
+    if pane.is_some() && swarm::store::provider_of(tx, id, "orchestrator")? != Some(provider) {
+        return Err(error(StatusCode::CONFLICT, "The chair provider changed."));
     }
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
         return Err(error(StatusCode::CONFLICT, "The chat folder is missing."));
     }
 
-    Ok((cwd, pane))
+    Ok(SavedTarget {
+        cwd,
+        pane,
+        provider,
+        chair,
+    })
 }

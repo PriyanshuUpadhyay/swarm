@@ -18,6 +18,7 @@ async fn snapshot_reads_real_synthetic_store_without_marking_notices() {
     .unwrap();
     let Json(snapshot) = snapshot(State(fixture.app.clone())).await.unwrap();
     assert_eq!(snapshot["sessions"][0]["id"], fixture.session);
+    assert_eq!(snapshot["archive_window_full"], false);
     assert!(snapshot["sessions"][0]["project"].is_string());
     assert_eq!(
         snapshot["sessions"][0]["workspace"],

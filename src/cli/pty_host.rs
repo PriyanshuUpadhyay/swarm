@@ -39,6 +39,7 @@ const PRIVATE_DIR: u32 = 0o700;
 const PRIVATE_FILE: u32 = 0o600;
 
 struct Hosted {
+    chair: bool,
     master: std::fs::File,
     /// Input and query replies for the child, which one thread per pane writes in order. A child
     /// that reads no input fills its terminal, and then only that thread waits.
@@ -389,14 +390,21 @@ fn exited(pid: libc::pid_t) -> bool {
     }
 }
 
-/// Sends SIGHUP to the shell and to the job in the terminal's foreground, which an interactive
-/// shell puts in a group of its own.
+impl Hosted {
+    // The interactive login shell puts a foreground job in its own process group.
+    fn foreground_job(&self) -> Option<libc::pid_t> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the master file is open for the duration of this call.
+        let foreground = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        (foreground > 0 && foreground != self.group).then_some(foreground)
+    }
+}
+
+/// Sends SIGHUP to the shell and to the job in the terminal's foreground.
 fn hang_up(hosted: &Hosted) {
-    use std::os::fd::AsRawFd;
-    // SAFETY: tcgetpgrp and kill take plain integers.
+    // SAFETY: kill takes plain integers.
     unsafe {
-        let foreground = libc::tcgetpgrp(hosted.master.as_raw_fd());
-        if foreground > 0 && foreground != hosted.group {
+        if let Some(foreground) = hosted.foreground_job() {
             libc::kill(-foreground, libc::SIGHUP);
         }
         libc::kill(-hosted.group, libc::SIGHUP);

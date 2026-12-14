@@ -140,10 +140,19 @@ pub(super) fn spawn(
             }
         }
     });
+
+    let chair = env
+        .get("SWARM_AGENT_ID")
+        .is_some_and(|a| a == "orchestrator")
+        && env
+            .get("SWARM_SESSION_ID")
+            .is_some_and(|id| pane == format!("pty:{id}:{n}"));
+
     // In the list before the reader runs, so a shell that exits at once is removed after it.
     lock(&children).insert(
         n,
         Child::Pty(Hosted {
+            chair,
             master: master_file,
             input,
             group: child.id() as libc::pid_t,
@@ -152,6 +161,7 @@ pub(super) fn spawn(
             viewers: viewers.clone(),
         }),
     );
+
     std::thread::spawn(move || {
         let mut feed_in = feed_in;
         // A panic, such as in the parser, must still take the pane off the list and reap it.

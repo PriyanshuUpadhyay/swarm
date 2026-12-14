@@ -79,16 +79,25 @@ fn handle(
                 .map_err(|error| format!("swarm pty: spawn-acp: {error}"))?;
             return Ok(pane);
         }
+
         List => {
             let now = crate::cli::unix_now().map_or(0, |now| now as u64);
             return Ok(lock(children)
                 .iter()
                 .map(|(n, child)| {
                     let active = child.activity().load(Ordering::Relaxed).min(now);
-                    format!("pty:{session}:{n} - activity={active}\n")
+                    let chair = match child {
+                        Child::Pty(pty) if pty.chair && pty.foreground_job().is_some() => {
+                            " chair=pty"
+                        }
+                        Child::Acp(acp) if acp.ready_chair(session) => " chair=acp",
+                        Child::Pty(_) | Child::Acp(_) => "",
+                    };
+                    format!("pty:{session}:{n} - activity={active}{chair}\n")
                 })
                 .collect());
         }
+
         Ring { n, .. }
         | Interrupt { n }
         | Status { n }

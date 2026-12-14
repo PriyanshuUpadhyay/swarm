@@ -179,7 +179,19 @@ pub(super) async fn enqueue_action(app: &App, action: Action) -> Result<Value, A
     })?
 }
 
+type Lanes = HashSet<Option<String>>;
+
 impl Action {
+    // Archive batches keep the shared lane and cannot race a resume or send for any target.
+    fn lanes(&self) -> (Lanes, bool) {
+        let (primary, bump) = self.policy();
+        let mut lanes = Lanes::from([primary.map(str::to_owned)]);
+        if let Self::Archive(body) | Self::Unarchive(body) = self {
+            lanes.extend(body.ids.iter().cloned().map(Some));
+        }
+        (lanes, bump)
+    }
+
     pub(super) fn policy(&self) -> (Option<&str>, bool) {
         match self {
             Self::Send(body) => (Some(&body.session), true),
@@ -206,20 +218,28 @@ impl Action {
 pub(super) fn start_action_queue(app: &App, mut queue: mpsc::Receiver<ActionJob>) {
     let weak = Arc::downgrade(app);
     tokio::spawn(async move {
-        let mut pending: VecDeque<(Option<String>, bool, ActionJob)> = VecDeque::new();
-        let mut active = HashSet::new();
+        let mut pending: VecDeque<(Lanes, bool, ActionJob)> = VecDeque::new();
+        let mut active = Lanes::new();
         let mut workers = tokio::task::JoinSet::new();
         let mut accepting = true;
+
         loop {
             let mut index = 0;
             while index < pending.len() {
-                if active.contains(&pending[index].0) {
+                // A send must not pass an archive waiting for another target's resume.
+                let lanes = &pending[index].0;
+                if !active.is_disjoint(lanes)
+                    || pending
+                        .range(..index)
+                        .any(|(prior, _, _)| !prior.is_disjoint(lanes))
+                {
                     index += 1;
                     continue;
                 }
-                let (lane, bump, job) = pending.remove(index).unwrap();
+
+                let (lanes, bump, job) = pending.remove(index).unwrap();
                 let Some(app) = weak.upgrade() else { return };
-                active.insert(lane.clone());
+                active.extend(lanes.iter().cloned());
                 workers.spawn(async move {
                     // An accepted action continues if its HTTP connection closes.
                     let result = execute_action(&app, job.action).await;
@@ -228,26 +248,32 @@ pub(super) fn start_action_queue(app: &App, mut queue: mpsc::Receiver<ActionJob>
                         app.wake_coordinator();
                     }
                     let _ = job.reply.send(result);
-                    lane
+                    lanes
                 });
             }
+
             if !accepting && workers.is_empty() {
                 break;
             }
             tokio::select! {
-                // Bound queued and running work; keep only lanes with active jobs in memory.
-                job = queue.recv(), if accepting && pending.len() + active.len() < 64 => {
+                // A batch can hold many lanes, but counts as one job.
+                job = queue.recv(), if accepting && pending.len() + workers.len() < 64 => {
                     match job {
                         Some(job) => {
-                            let (lane, bump) = job.action.policy();
-                            pending.push_back((lane.map(str::to_owned), bump, job));
+                            let (lanes, bump) = job.action.lanes();
+                            pending.push_back((lanes, bump, job));
                         }
                         None => accepting = false,
                     }
                 }
+
                 result = workers.join_next(), if !workers.is_empty() => {
                     match result {
-                        Some(Ok(lane)) => { active.remove(&lane); }
+                        Some(Ok(lanes)) => {
+                            for lane in lanes {
+                                active.remove(&lane);
+                            }
+                        }
                         // A failed owner stops all lanes rather than retrying uncertain mutations.
                         _ => break,
                     }
