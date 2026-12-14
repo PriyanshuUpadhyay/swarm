@@ -336,17 +336,39 @@ pub(super) async fn execute_continue_timed(
     result
 }
 
-async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiError> {
-    // A failure or live limit can end a turn without a reply in the transcript.
+fn chair_stopped(chair: &Value) -> bool {
     let state = AgentState::from_wire(&chair["state"]);
-    let stopped = chair["prompt"].is_null()
-        && (matches!(state, Some(AgentState::Failed(_)))
-            || swarm::bus::has_live_usage_limit(chair));
-    let active = if state == Some(AgentState::Working) && !stopped {
+    chair["prompt"].is_null()
+        && !matches!(state, Some(AgentState::Waiting { .. }))
+        && (matches!(state, Some(AgentState::Failed(_))) || swarm::bus::has_live_usage_limit(chair))
+}
+
+fn stop_covers_turn(chair: &Value, log: &Log, start: &Row) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // The listing can send a ring after reading the pane, even in the same second.
+    let ring = start.system_kind() == Some("swarm_ring");
+    if swarm::bus::has_live_usage_limit(chair) {
+        return !ring;
+    }
+    // A stored error can outlive a new send if the working hook was missed.
+    let Some(at) = chair["state_at_s"].as_i64() else {
+        return !ring;
+    };
+    log.path
+        .metadata()
+        .is_ok_and(|meta| meta.mtime() < at || (!ring && meta.mtime() == at))
+}
+
+async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiError> {
+    let stopped = chair_stopped(chair);
+    let working = AgentState::from_wire(&chair["state"]) == Some(AgentState::Working);
+    let active = if working && !stopped {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
         let rows = read_handoff_log(&log).await?;
-        !stopped && view::is_active(&rows)
+        view::active_turn_start(&rows)
+            .is_some_and(|start| !stopped || !stop_covers_turn(chair, &log, start))
     } else {
         false
     };

@@ -228,6 +228,7 @@ async fn unanswered_message_allows_switch_only_after_a_failure_or_live_limit_wit
         json!({"alive":true,"state":"done"}),
         json!({"alive":true,"state":"error","prompt":{"question":"Continue?"}}),
         json!({"alive":true,"state":"blocked","usage_limit":{},"prompt":{"question":"Continue?"}}),
+        json!({"alive":true,"state":"blocked","usage_limit":{}}),
     ] {
         let err = require_idle(&fixture.app, &fixture.session, &chair)
             .await
@@ -243,6 +244,50 @@ async fn unanswered_message_allows_switch_only_after_a_failure_or_live_limit_wit
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn an_error_cannot_override_a_newer_unanswered_message() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        &fixture.log,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Try again\"}}\n",
+    )
+    .unwrap();
+    let log = std::fs::File::open(&fixture.log).unwrap();
+    let at = std::time::UNIX_EPOCH + Duration::from_secs(100);
+    let error = json!({"alive":true,"state":"error","state_source":"hook","state_at_s":100});
+    for modified in [at - Duration::from_secs(2), at] {
+        log.set_modified(modified).unwrap();
+        require_idle(&fixture.app, &fixture.session, &error)
+            .await
+            .unwrap();
+    }
+
+    log.set_modified(at + Duration::from_secs(20)).unwrap();
+    let err = require_idle(&fixture.app, &fixture.session, &error)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_ring_sent_during_the_status_check_can_share_the_error_second() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        &fixture.log,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"swarm: new message. Run swarm inbox\"}}\n",
+    )
+    .unwrap();
+    std::fs::File::open(&fixture.log)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(100))
+        .unwrap();
+    let error = json!({"alive":true,"state":"error","state_source":"hook","state_at_s":100});
+    let err = require_idle(&fixture.app, &fixture.session, &error)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
