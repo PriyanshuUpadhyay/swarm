@@ -104,7 +104,10 @@ fn lookup_matching(
             .map(|s| s.trim().to_owned())
     };
 
-    let branch = git(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let Some(branch) = git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) else {
+        let meta = super::pr_meta::read_pr_meta(std::path::Path::new(path))?;
+        return lookup_detached_pr(&meta, include_merged, expected_branch, &git, &command);
+    };
     if expected_branch.is_some_and(|expected| expected != branch) {
         return None;
     }
@@ -245,6 +248,65 @@ fn lookup_matching(
     }
 
     Some(matches.into_iter().map(|(_, _, request)| request).collect())
+}
+
+fn lookup_detached_pr(
+    meta: &super::pr_meta::PrWorktreeMeta,
+    include_merged: bool,
+    expected_branch: Option<&str>,
+    git: &impl Fn(&[&str]) -> Option<String>,
+    command: &impl Fn(&str, &[&str], Option<&str>) -> Option<Vec<u8>>,
+) -> Option<Vec<Value>> {
+    if expected_branch.is_some_and(|expected| expected != meta.head_ref_name) {
+        return None;
+    }
+    let head = git(&["rev-parse", "HEAD"])?;
+    let origin_url = git(&["remote", "get-url", "--", "origin"])?;
+    let origin_repo = repository(&origin_url)?;
+    let number = meta.pr;
+    if !valid_pr_number(number) {
+        return None;
+    }
+    let request = command(
+        GH,
+        &[
+            "pr",
+            "view",
+            &number.to_string(),
+            "--repo",
+            &format!("github.com/{origin_repo}"),
+            "--json",
+            "number,title,updatedAt,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,reviewDecision,statusCheckRollup,url",
+        ],
+        Some(&head),
+    )
+    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())?;
+
+    if request["number"].as_u64() != Some(number)
+        || request["headRefName"].as_str() != Some(meta.head_ref_name.as_str())
+        || request["baseRefOid"].as_str().is_none_or(str::is_empty)
+        || request["headRefOid"].as_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    let url_repo = request["url"]
+        .as_str()?
+        .strip_prefix("https://github.com/")?
+        .strip_suffix(&format!("/pull/{number}"))?;
+    if name(url_repo).as_deref() != Some(origin_repo.as_str()) {
+        return None;
+    }
+    let keep = match request["state"].as_str()? {
+        "OPEN" => true,
+        "MERGED" => include_merged && request["headRefOid"] == head,
+        _ => false,
+    };
+    if git(&["symbolic-ref", "--quiet", "--short", "HEAD"]).is_some()
+        || git(&["rev-parse", "HEAD"])? != head
+    {
+        return None;
+    }
+    Some(if keep { vec![request] } else { Vec::new() })
 }
 
 /// GitHub prints UTC RFC 3339. The fixed-width part and an optional decimal fraction sort separately.

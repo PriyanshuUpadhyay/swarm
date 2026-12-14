@@ -209,12 +209,12 @@ isolated!(remote_starts_and_default_references, |f| {
     );
     assert_eq!(
         lifecycle::check_git(&pr, &["branch", "--show-current"]).unwrap(),
-        "swarm/review-seven"
+        "feat/review-seven"
     );
     assert!(
         fs::read_to_string(f.root.join("gh-calls"))
             .unwrap()
-            .contains("pr view 7 --json number")
+            .contains("pr view 7 --json number,headRefName,isCrossRepository")
     );
     f.git(&["branch", "-m", "main", "trunk"]);
     f.git(&["remote", "set-head", "origin", "fix/remote"]);
@@ -233,6 +233,113 @@ isolated!(remote_starts_and_default_references, |f| {
     assert_eq!(refs.remote[0], "origin/release");
     assert_eq!(refs.bases[0], "origin/release");
     assert!(!refs.remote.iter().any(|s| s == "origin/HEAD"));
+});
+isolated!(pr_worktree_correlates_head_ref_without_local_branch_collision, |f| {
+    f.commit();
+    let origin = f.root.join("origin").to_string_lossy().into_owned();
+    f.git(&["clone", "-q", &f.repo, &origin]);
+    f.git(&["remote", "add", "origin", &origin]);
+    f.git(&["fetch", "-q", "origin"]);
+    f.git(&["remote", "set-head", "origin", "main"]);
+    let head = lifecycle::check_git(&origin, &["rev-parse", "HEAD"]).unwrap();
+    for num in [7, 8, 9] {
+        lifecycle::check_git(&origin, &["update-ref", &format!("refs/pull/{num}/head"), &head])
+            .unwrap();
+    }
+
+    // 1. Same-repo PR whose headRefName is absent locally creates a worktree on headRefName.
+    let (pr7, _, created) = lifecycle::create_workspace(
+        &f.home,
+        &f.project(),
+        &f.owner,
+        &f.request("", json!({"mode":"pr","pr":7})),
+    )
+    .unwrap();
+    assert!(created);
+    assert_eq!(
+        lifecycle::check_git(&pr7, &["branch", "--show-current"]).unwrap(),
+        "feat/review-seven"
+    );
+
+    // 2. Opening PR #7 again while feat/review-seven is checked out reuses that worktree cleanly.
+    let (reused, _, created_again) = lifecycle::create_workspace(
+        &f.home,
+        &f.project(),
+        &f.owner,
+        &f.request("", json!({"mode":"pr","pr":7})),
+    )
+    .unwrap();
+    assert_eq!((reused.as_str(), created_again), (pr7.as_str(), false));
+
+    // 3. Same-repo PR whose headRefName exists locally as a free branch uses detached FETCH_HEAD
+    //    with stored swarm-pr.json metadata instead of colliding with or overwriting the branch.
+    f.git(&["branch", "feat/local-conflict"]);
+    fs::write(
+        f.root.join("gh-pr-json"),
+        r#"{"number":8,"headRefName":"feat/local-conflict","isCrossRepository":false}"#,
+    )
+    .unwrap();
+    let (pr8, _, created_pr8) = lifecycle::create_workspace(
+        &f.home,
+        &f.project(),
+        &f.owner,
+        &f.request("", json!({"mode":"pr","pr":8})),
+    )
+    .unwrap();
+    assert!(created_pr8);
+    assert_eq!(
+        lifecycle::check_git(&pr8, &["branch", "--show-current"]).unwrap(),
+        ""
+    );
+    let meta8 = swarm::view::pr_meta::read_pr_meta(std::path::Path::new(&pr8)).unwrap();
+    assert_eq!(meta8.pr, 8);
+    assert_eq!(meta8.head_ref_name, "feat/local-conflict");
+    assert!(!meta8.is_cross_repository);
+
+    // Discovery exposes the correlated headRefName on the detached PR worktree.
+    lifecycle::remember(&mut f.owner, &pr8, &f.repo);
+    let mut snap = json!({"sessions":[],"agents":{}});
+    Discovery::default().augment(&mut snap, &f.owner, 100);
+    let built = tree::build(&snap, &f.owner);
+    let ws8 = built.workspace(&pr8).unwrap().1;
+    assert_eq!(ws8.branch.as_deref(), Some("feat/local-conflict"));
+    assert!(ws8.detached);
+    assert_eq!(ws8.mark, None);
+
+    // Reopening PR #8 reuses the existing detached PR worktree.
+    let (reused8, _, created8_again) = lifecycle::create_workspace(
+        &f.home,
+        &f.project(),
+        &f.owner,
+        &f.request("", json!({"mode":"pr","pr":8})),
+    )
+    .unwrap();
+    assert_eq!((reused8.as_str(), created8_again), (pr8.as_str(), false));
+
+    // 4. Fork PR with headRefName == main never reuses main and stays detached + not hub_main.
+    fs::write(
+        f.root.join("gh-pr-json"),
+        r#"{"number":9,"headRefName":"main","isCrossRepository":true}"#,
+    )
+    .unwrap();
+    let (pr9, _, created_pr9) = lifecycle::create_workspace(
+        &f.home,
+        &f.project(),
+        &f.owner,
+        &f.request("", json!({"mode":"pr","pr":9})),
+    )
+    .unwrap();
+    assert!(created_pr9);
+    assert_ne!(pr9, f.repo);
+    let meta9 = swarm::view::pr_meta::read_pr_meta(std::path::Path::new(&pr9)).unwrap();
+    assert!(meta9.is_cross_repository);
+    lifecycle::remember(&mut f.owner, &pr9, &f.repo);
+    let mut snap9 = json!({"sessions":[],"agents":{}});
+    Discovery::default().augment(&mut snap9, &f.owner, 100);
+    let built9 = tree::build(&snap9, &f.owner);
+    let ws9 = built9.workspace(&pr9).unwrap().1;
+    assert!(!ws9.hub_main);
+    assert!(ws9.pr_cross_repo);
 });
 isolated!(refuses_existing_folder, |f| {
     f.commit();

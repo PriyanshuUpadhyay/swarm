@@ -87,6 +87,9 @@ pub struct WorkspaceFact {
     /// The default-branch checkout of a worktree hub, where a new chat gets its own worktree
     /// (ADR 0146).
     pub hub_main: bool,
+    /// PR metadata when a detached worktree tracks a PR branch without holding a local branch ref.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_meta: Option<super::pr_meta::PrWorktreeMeta>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -167,6 +170,8 @@ pub struct Workspace {
     pub branch: Option<String>,
     pub missing: bool,
     pub mark: Option<String>,
+    pub detached: bool,
+    pub pr_cross_repo: bool,
     pub removed: bool,
     pub hub_main: bool,
     pub chats: Vec<Chat>,

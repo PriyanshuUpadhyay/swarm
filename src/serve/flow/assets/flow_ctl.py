@@ -12,7 +12,10 @@ import sys
 import time
 from typing import Any
 
-from flow_clients import ComposioClient, SwarmClient, chair_of, project_cwd_of, reply_hash
+from flow_chats import (
+    DEFAULT_ARCHIVED_LIMIT, DEFAULT_LIST_LIMIT, archive_titles, chat_state, list_chats, sessions,
+)
+from flow_clients import SOURCE_GITHUB_PR, ComposioClient, SwarmClient, project_cwd_of, reply_hash
 from flow_lead import is_lead_title, lead_session_ids
 from flow_store import Store
 
@@ -24,8 +27,6 @@ CMD_FOLLOWUP = "followup"
 CMD_SKIP = "skip"
 CMD_NOTIFY = "notify-dm"
 DEFAULT_NOTIFY_SOURCE = "slack_dm"
-DEFAULT_LIST_LIMIT = 30
-DEFAULT_ARCHIVED_LIMIT = 20
 MAX_PENDING_EVENTS_LIMIT = 50
 
 
@@ -51,128 +52,6 @@ def _load_runtime(config_path: pathlib.Path) -> tuple[dict[str, Any], Store, Swa
     swarm = SwarmClient(base_url=swarm_cfg["api_url"], token_path=swarm_cfg["token_path"])
     composio = ComposioClient(cfg["composio_bin"])
     return cfg, store, swarm, composio
-
-
-def _sessions(snapshot: dict[str, Any]):
-    def by_id(key: str) -> dict[str, dict[str, Any]]:
-        return {s["id"]: s for s in snapshot.get(key) or [] if isinstance(s, dict) and s.get("id")}
-
-    active, archived = by_id("sessions"), by_id("archived")
-    # Only an unarchived successor blocks its source (store::continuation_source_state).
-    newer = {s["continuation_of"] for s in active.values() if s.get("continuation_of")}
-    return active, archived, newer
-
-
-def _chat_state(
-    snapshot: dict[str, Any], session: dict[str, Any], archived: bool,
-) -> dict[str, Any]:
-    sid = session["id"]
-    _, alive, state = chair_of((snapshot.get("agents") or {}).get(sid) or [])
-    cwd = session.get("cwd") or ""
-    exists = bool(cwd and os.path.isdir(cwd))
-    saved = session.get("chair_provider") and session.get("chair_id")
-    adapter = session.get("adapter")
-    # A stopped chair can acquire the default adapter at launch. A live send cannot.
-    compatible = adapter == "tmux-swarm" or (adapter is None and not alive)
-    return {
-        "session_id": sid, "archived": archived, "cwd": cwd, "cwd_exists": exists,
-        "chair_alive": alive, "chair_state": state,
-        "resumable": exists and compatible and (alive or bool(saved)),
-    }
-
-
-def _flow_fields(row: dict[str, Any]) -> dict[str, str]:
-    return {
-        "flow_item_key": row.get("item_key") or "",
-        "flow_source": row.get("source") or "",
-        "flow_status": row.get("status") or "",
-        "source_url": row.get("source_url") or "",
-        "draft_pr_url": row.get("draft_pr_url") or "",
-    }
-
-
-def _archive_titles(swarm: SwarmClient) -> dict[str, str]:
-    return {s["id"]: s.get("title") or "" for s in swarm.list_archived_sessions() if s.get("id")}
-
-
-def list_chats(
-    store: Store, swarm: SwarmClient, limit: int = DEFAULT_LIST_LIMIT,
-    archived_limit: int = DEFAULT_ARCHIVED_LIMIT,
-) -> dict[str, Any]:
-    snapshot = swarm.get_snapshot()
-    active, archived, newer = _sessions(snapshot)
-    leads = lead_session_ids(store)
-    flow = {r["swarm_session_id"]: r for r in store.list_recent_threads(limit=100)
-            if r.get("swarm_session_id")}
-
-    rows = []
-    for chat in swarm.get_tree().get("chats") or []:
-        if not isinstance(chat, dict) or is_lead_title(chat.get("title") or ""):
-            continue
-        sel = chat.get("selection") if isinstance(chat.get("selection"), dict) else {}
-        sid = sel.get("chat")
-        if not sid or sid in leads or sid in newer or sid in archived or chat.get("archived"):
-            continue
-        session = active.get(sid) or {}
-
-        rows.append({
-            "session_id": sid,
-            **_flow_fields(flow.get(sid, {})),
-            "title": chat.get("title") or sid,
-            "workspace": sel.get("workspace") or session.get("workspace") or "",
-            "status": chat.get("status") or "",
-            "age": chat.get("age") or "",
-            "fields": [f["text"] for f in chat.get("fields") or [] if isinstance(f, dict) and f.get("text")],
-        })
-
-    for row in store.list_starting_threads():
-        rows.insert(0, {
-            **_chat_state(snapshot, {"id": ""}, False),
-            **_flow_fields(row),
-            "title": row.get("chat_title") or row["item_key"],
-            "workspace": row.get("swarm_workspace") or "",
-            "status": "starting", "chair_state": "starting", "age": "0s", "fields": [],
-        })
-
-    visible = rows[:max(0, limit)]
-    for row in visible:
-        sid = row["session_id"]
-        if sid:
-            row.update(_chat_state(snapshot, active.get(sid) or {"id": sid}, False))
-
-    recent = [s for sid, s in archived.items() if sid not in leads and sid not in newer]
-    titles = {}
-    if recent and archived_limit > 0:
-        try:
-            titles = _archive_titles(swarm)
-        except (RuntimeError, OSError):
-            pass  # History is still readable. Follow-up rechecks the title before activation.
-
-    recent = [s for s in recent if not is_lead_title(titles.get(s["id"]) or s.get("title") or "")]
-    recent.sort(key=lambda s: s.get("archivedAt") or 0, reverse=True)
-    page = recent[:max(0, archived_limit)]
-
-    archive_rows = []
-    for session in page:
-        sid = session["id"]
-        archive_rows.append({
-            **_chat_state(snapshot, session, True),
-            **_flow_fields(flow.get(sid, {})),
-            "title": titles.get(sid) or session.get("title") or flow.get(sid, {}).get("chat_title") or sid,
-            "workspace": session.get("workspace") or session.get("cwd") or "",
-            "project": session.get("project") or "",
-            "archived_unix_secs": session.get("archivedAt") or 0,
-        })
-
-    return {
-        "chats": visible,
-        "total": len(rows),
-        "truncated": len(rows) > len(visible),
-        "archived_chats": archive_rows,
-        "archived_total": len(recent),
-        "archive_window_full": bool(snapshot.get("archive_window_full")),
-        "archived_truncated": len(recent) > len(page),
-    }
 
 
 def _missing_event_reason(
@@ -277,6 +156,18 @@ def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> dict[str, 
     return {"messages": out, "truncated": older or len(rows) >= tail}
 
 
+def _resolved_pr_number(source: str, item_key: str, pr_number: int | None) -> int | None:
+    if pr_number is not None and pr_number > 0:
+        return pr_number
+    if source == SOURCE_GITHUB_PR and item_key.startswith(f"{SOURCE_GITHUB_PR}:"):
+        raw = item_key.split(":", 1)[1].strip()
+        if raw.isdigit():
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed
+    return None
+
+
 def spawn_chat(
     cfg: dict[str, Any],
     store: Store,
@@ -292,7 +183,13 @@ def spawn_chat(
     head_oid: str = "",
 ) -> dict[str, Any]:
     cwd = project_cwd_of(cfg)
-    start_id = swarm.begin_chat(cwd=cwd, role=role, prompt=prompt_text, place={"kind": "new"})
+    effective_pr = _resolved_pr_number(source, item_key, pr_number)
+    place: dict[str, Any] = (
+        {"kind": "pr", "number": effective_pr}
+        if source == SOURCE_GITHUB_PR and effective_pr is not None
+        else {"kind": "new"}
+    )
+    start_id = swarm.begin_chat(cwd=cwd, role=role, prompt=prompt_text, place=place)
 
     store.save_thread(
         item_key=item_key,
@@ -302,7 +199,7 @@ def spawn_chat(
         chat_title=title,
         status="starting",
         source_url=source_url or None,
-        github_pr_number=pr_number,
+        github_pr_number=effective_pr,
         github_head_oid=head_oid or None,
     )
 
@@ -324,7 +221,7 @@ def followup_chat(
     head_oid: str = "",
 ) -> dict[str, Any]:
     snapshot = swarm.get_snapshot()
-    active, archived, newer = _sessions(snapshot)
+    active, archived, newer = sessions(snapshot)
     if session_id in newer:
         raise RuntimeError("chat superseded; run list-chats again")
     session = active.get(session_id) or archived.get(session_id)
@@ -335,14 +232,14 @@ def followup_chat(
     if session_id in lead_session_ids(store):
         raise RuntimeError("cannot follow up in a Flow Lead chat")
     if was_archived:
-        target = _archive_titles(swarm).get(session_id) or session.get("title")
+        target = archive_titles(swarm).get(session_id) or session.get("title")
     else:
         target = next((c.get("title") for c in swarm.get_tree().get("chats") or []
                        if (c.get("selection") or {}).get("chat") == session_id), None)
     if is_lead_title(target or ""):
         raise RuntimeError("cannot follow up in a Flow Lead chat")
 
-    state = _chat_state(snapshot, session, was_archived)
+    state = chat_state(snapshot, session, was_archived)
     resumed = False
     if not state["cwd_exists"]:
         raise RuntimeError("worktree missing; spawn a new chat with the prior context")

@@ -143,11 +143,18 @@ pub fn pr(root: &str) -> Result<Value> {
     }
 
     let local_head = git(root, &["rev-parse", "HEAD"], deadline)?;
-    let branch = git(
+    let branch = match git(
         root,
         &["symbolic-ref", "--quiet", "--short", "HEAD"],
         deadline,
-    )?;
+    ) {
+        Ok(branch) => branch,
+        Err(_) => super::pr_meta::read_pr_meta(std::path::Path::new(root))
+            .map(|meta| meta.head_ref_name)
+            .ok_or_else(|| {
+                Error::Failed("The branch changed during the read. Refresh it".into())
+            })?,
+    };
     if request["headRefName"] != branch {
         return Err(Error::Failed(
             "The branch changed during the read. Refresh it".into(),

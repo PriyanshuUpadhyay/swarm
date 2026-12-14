@@ -117,8 +117,15 @@ fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Optio
     let mut represented: BTreeSet<_> = shown
         .iter()
         .flat_map(|s| &s.rows)
-        .filter(|row| row.kind == "workspace")
-        .map(|row| row.id.clone())
+        .filter_map(|row| {
+            if row.kind == "workspace" {
+                Some(row.id.clone())
+            } else if row.kind == "chat" && row.parent_id.is_some() {
+                row.selection.as_ref().map(|sel| sel.workspace.clone())
+            } else {
+                None
+            }
+        })
         .collect();
 
     let workspaces: BTreeMap<_, _> = tree
@@ -419,6 +426,24 @@ impl<'a> Projection<'a> {
         all
     }
 
+    fn group_key<'b>(project: &'b Project, w: &'b Workspace) -> GroupKey<'b> {
+        let main_branch = project
+            .main_path
+            .as_deref()
+            .and_then(|mp| project.workspaces.iter().find(|ws| ws.path == mp))
+            .and_then(|ws| ws.branch.as_deref());
+        if !w.hub_main
+            && !w.pr_cross_repo
+            && !w.removed
+            && let Some(branch) = w.branch.as_deref()
+            && Some(branch) != main_branch
+        {
+            GroupKey::Branch(branch)
+        } else {
+            GroupKey::Path(w.path.as_str())
+        }
+    }
+
     fn grouped_rows(
         &self,
         project: &Project,
@@ -426,57 +451,73 @@ impl<'a> Projection<'a> {
         active: &[Item<'_>],
         out: &mut Vec<SidebarRow>,
     ) {
-        let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        let mut groups: BTreeMap<GroupKey<'_>, Vec<_>> = BTreeMap::new();
         for &(w, c) in active {
-            groups.entry(&w.path).or_default().push((w, c));
+            groups
+                .entry(Self::group_key(project, w))
+                .or_default()
+                .push((w, c));
         }
 
-        let mut shown_groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        let mut shown_groups: BTreeMap<GroupKey<'_>, Vec<_>> = BTreeMap::new();
         for &(w, chat) in shown {
+            let key = Self::group_key(project, w);
             if groups
-                .get(w.path.as_str())
+                .get(&key)
                 .is_some_and(|chats| has_workspace_row(chats.len()))
             {
-                shown_groups.entry(&w.path).or_default().push((w, chat));
+                shown_groups.entry(key).or_default().push((w, chat));
             }
         }
 
         // A chat that shows only because it is open joins its worktree's group in start order,
         // but the workspace row stays where its active chats put it (ADR 0176).
         // A group with only that chat in view gets no workspace row, so the chat is a plain row.
-        let mut anchors: BTreeMap<&str, &str> = BTreeMap::new();
-        for (&path, chats) in &shown_groups {
+        let mut anchors: BTreeMap<GroupKey<'_>, &str> = BTreeMap::new();
+        for (key, chats) in &shown_groups {
             if let Some((_, anchor)) = chats
                 .iter()
                 .find(|(w, c)| !self.shows_only_because_open(project, w, c))
             {
-                anchors.insert(path, &anchor.key);
+                anchors.insert(key.clone(), &anchor.key);
             }
         }
 
         for &(w, chat) in shown {
+            let key = Self::group_key(project, w);
             let Some(group) = groups
-                .get(w.path.as_str())
+                .get(&key)
                 .filter(|group| has_workspace_row(group.len()))
-                .filter(|_| anchors.contains_key(w.path.as_str()))
+                .filter(|_| anchors.contains_key(&key))
             else {
                 self.chat_rows(w, chat, None, out);
                 continue;
             };
 
-            if anchors.get(w.path.as_str()) != Some(&chat.key.as_str()) {
+            if anchors.get(&key) != Some(&chat.key.as_str()) {
                 continue;
             }
-            if let Some(shown) = shown_groups.remove(w.path.as_str()) {
-                let row = self.workspace_row(project, w, group);
+            if let Some(shown) = shown_groups.remove(&key) {
+                let primary = group
+                    .iter()
+                    .map(|(ws, _)| *ws)
+                    .find(|ws| !ws.detached)
+                    .unwrap_or(w);
+                let row = self.workspace_row(project, primary, group);
                 let expanded = row.expanded;
                 out.push(row);
                 if expanded {
-                    for (_, chat) in shown {
-                        self.chat_rows(w, chat, Some(w.path.as_str()), out);
+                    for (chat_w, chat) in shown {
+                        self.chat_rows(chat_w, chat, Some(primary.path.as_str()), out);
                     }
                 }
             }
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum GroupKey<'a> {
+    Branch(&'a str),
+    Path(&'a str),
 }

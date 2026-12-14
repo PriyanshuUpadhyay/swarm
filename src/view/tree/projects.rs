@@ -164,7 +164,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
             );
             // An opened project lists main and the worktrees the owner made, opened, pinned, or archived.
             let kept = ws.path == fact.path
-                || matches!(ws.branch.as_deref(), Some("main" | "master"))
+                || (!ws.detached && matches!(ws.branch.as_deref(), Some("main" | "master")))
                 || owner.project_paths.contains(&ws.path)
                 || owner.pinned.contains(&ws.path)
                 || owner.archived.contains(&ws.path);
@@ -179,11 +179,13 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 missing: ws.missing,
                 mark: if ws.locked {
                     Some("locked".into())
-                } else if ws.detached {
+                } else if ws.detached && ws.pr_meta.is_none() {
                     Some("detached".into())
                 } else {
                     None
                 },
+                detached: ws.detached,
+                pr_cross_repo: ws.pr_meta.as_ref().is_some_and(|m| m.is_cross_repository),
                 removed: false,
                 hub_main: ws.hub_main,
                 chats: listed,
@@ -216,6 +218,8 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                     branch: None,
                     missing: false,
                     mark: None,
+                    detached: false,
+                    pr_cross_repo: false,
                     removed,
                     hub_main: false,
                     chats: listed,
@@ -250,11 +254,11 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
         {
             workspaces
                 .iter()
-                .find(|w| w.branch.as_deref() == Some("main"))
+                .find(|w| !w.detached && w.branch.as_deref() == Some("main"))
                 .or_else(|| {
                     workspaces
                         .iter()
-                        .find(|w| w.branch.as_deref() == Some("master"))
+                        .find(|w| !w.detached && w.branch.as_deref() == Some("master"))
                 })
                 .map(|w| w.path.clone())
         } else {

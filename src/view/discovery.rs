@@ -145,7 +145,10 @@ fn mark_hub_main(common: &str, workspaces: &mut [WorkspaceFact]) {
     .and_then(|name| name.split_once('/').map(|(_, branch)| branch.to_owned()))
     .or_else(|| git(common, &["symbolic-ref", "-q", "--short", "HEAD"]));
     for workspace in workspaces.iter_mut() {
-        workspace.hub_main = !workspace.bare && default.is_some() && workspace.branch == default;
+        workspace.hub_main = !workspace.bare
+            && !workspace.detached
+            && default.is_some()
+            && workspace.branch == default;
     }
 }
 
@@ -231,6 +234,18 @@ impl Discovery {
                         )
                         .map(|b| parse_worktrees(&b))
                         .unwrap_or_default();
+                        for ws in &mut workspaces {
+                            if !ws.bare
+                                && ws.detached
+                                && ws.branch.is_none()
+                                && !ws.missing
+                                && let Some(meta) =
+                                    super::pr_meta::read_pr_meta(Path::new(&ws.path))
+                            {
+                                ws.branch = Some(meta.head_ref_name.clone());
+                                ws.pr_meta = Some(meta);
+                            }
+                        }
                         mark_hub_main(common, &mut workspaces);
                         workspaces
                     } else {

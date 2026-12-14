@@ -89,6 +89,194 @@ pub fn worktree_parent(root: &Path, project: &Project, setting: &str) -> Result<
     checked_path(root, &folder.to_string_lossy(), false)
 }
 
+/// Picks a free folder under `parent` for an auto-named PR worktree, trying `head_ref` first
+/// (when not conflicting with a fork/default branch) and falling back to `pr-<number>[-N]`.
+fn pick_pr_folder(
+    parent: &Path,
+    number: u64,
+    head_ref: &str,
+    prefer_head_slug: bool,
+) -> Result<PathBuf> {
+    let mut candidates = Vec::new();
+    if prefer_head_slug {
+        candidates.push(slug(head_ref));
+    }
+    candidates.push(format!("pr-{number}"));
+    for suffix in 2..=99 {
+        candidates.push(format!("pr-{number}-{suffix}"));
+    }
+    for name in candidates {
+        let candidate = parent.join(&name);
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(Error::Invalid(format!(
+        "No free worktree folder for PR #{number} in {}",
+        parent.display()
+    )))
+}
+
+/// Creates a PR worktree correlated to the PR's `headRefName` without colliding with local
+/// branches:
+/// - Reuses an active checked-out worktree on `headRefName` for same-repo, non-default PRs.
+/// - Reuses an active detached PR worktree already tracking this PR number.
+/// - Checks out a new local `headRefName` branch when absent locally for same-repo, non-default PRs.
+/// - Falls back to a detached `FETCH_HEAD` worktree with `swarm-pr.json` metadata when a fork PR,
+///   default branch, or existing local branch would collide.
+fn create_pr_workspace(
+    root: &Path,
+    project: &Project,
+    owner: &OwnerChoices,
+    request: &NewWorkspace,
+    common: &str,
+    folder: &str,
+    seed: &str,
+) -> Result<(String, Value, bool)> {
+    let number = request
+        .pr
+        .filter(|n| *n > 0 && *n <= i64::MAX as u64)
+        .ok_or_else(|| Error::Invalid("Enter a positive pull request number".into()))?;
+    let refs = references(common)?;
+    if refs.default_branch.is_none() {
+        return Err(Error::Invalid(
+            "The first workspace must start a new branch".into(),
+        ));
+    }
+    let mut command = Command::new("gh");
+    command
+        .current_dir(common)
+        .args([
+            "pr",
+            "view",
+            &number.to_string(),
+            "--json",
+            "number,headRefName,isCrossRepository",
+        ])
+        .env("GH_PROMPT_DISABLED", "1");
+    let pr = output(discovery::run_command(&mut command, 20).map_err(Error::Failed)?)?;
+    let pr: Value = serde_json::from_str(&pr).map_err(|e| Error::Failed(e.to_string()))?;
+    if pr["number"].as_u64() != Some(number) {
+        return Err(Error::Invalid(
+            "GitHub returned a different pull request".into(),
+        ));
+    }
+    let head_ref = pr["headRefName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| crate::view::pr_meta::valid_git_ref_name(name))
+        .ok_or_else(|| Error::Invalid("GitHub returned an invalid pull request branch".into()))?;
+    let is_cross_repo = pr["isCrossRepository"].as_bool().unwrap_or(false);
+    let default_local = refs
+        .default_branch
+        .as_deref()
+        .map(|b| b.strip_prefix("origin/").unwrap_or(b));
+    let is_default_branch = default_local == Some(head_ref);
+    let state = crate::task::branch_state(Path::new(common), head_ref);
+
+    if !is_cross_repo
+        && !is_default_branch
+        && let crate::task::BranchState::Checkout(existing) = &state
+        && existing.is_dir()
+    {
+        let existing = existing.to_string_lossy().into_owned();
+        if !owner.archived.contains(&existing) {
+            return Ok((existing, json!({}), false));
+        }
+    }
+
+    let existing_list = git(common, &["worktree", "list", "--porcelain", "-z"])?;
+    if existing_list.status.success() {
+        for wt in discovery::parse_worktrees(&existing_list.stdout) {
+            if !wt.bare
+                && wt.detached
+                && !wt.missing
+                && Path::new(&wt.path).is_dir()
+                && !owner.archived.contains(&wt.path)
+                && crate::view::pr_meta::read_pr_meta(Path::new(&wt.path))
+                    .is_some_and(|meta| meta.pr == number)
+            {
+                return Ok((wt.path, json!({}), false));
+            }
+        }
+    }
+
+    let folder_setting = request.folder.as_deref().unwrap_or(folder).trim();
+    let parent = worktree_parent(root, project, folder_setting)?;
+    let target = if !request.name.trim().is_empty() {
+        let candidate = parent.join(slug(&request.name));
+        if std::fs::symlink_metadata(&candidate).is_ok() {
+            return Err(Error::Invalid(format!(
+                "A folder already exists at {}",
+                candidate.display()
+            )));
+        }
+        candidate
+    } else {
+        pick_pr_folder(
+            &parent,
+            number,
+            head_ref,
+            !is_cross_repo && !is_default_branch,
+        )?
+    };
+    let path = target.to_str().ok_or(Error::Forbidden)?;
+
+    let can_checkout_branch =
+        !is_cross_repo && !is_default_branch && state == crate::task::BranchState::Absent;
+    check_git(
+        common,
+        &["fetch", "origin", &format!("refs/pull/{number}/head")],
+    )?;
+    std::fs::create_dir_all(&parent)?;
+    if can_checkout_branch {
+        check_git(
+            common,
+            &["worktree", "add", "-b", head_ref, "--", path, "FETCH_HEAD"],
+        )?;
+    } else {
+        check_git(
+            common,
+            &["worktree", "add", "--detach", "--", path, "FETCH_HEAD"],
+        )?;
+    }
+
+    let listing = git(common, &["worktree", "list", "--porcelain", "-z"])?;
+    if !listing.status.success() {
+        output(listing)?;
+        unreachable!();
+    }
+    let created = discovery::parse_worktrees(&listing.stdout)
+        .into_iter()
+        .find(|w| {
+            w.path == path
+                && if can_checkout_branch {
+                    w.branch.as_deref() == Some(head_ref)
+                } else {
+                    w.detached
+                }
+        })
+        .ok_or_else(|| {
+            Error::Failed(format!(
+                "Git created PR #{number} worktree, but did not list it"
+            ))
+        })?;
+
+    if !can_checkout_branch {
+        let meta = crate::view::pr_meta::PrWorktreeMeta {
+            pr: number,
+            head_ref_name: head_ref.to_owned(),
+            is_cross_repository: is_cross_repo,
+        };
+        crate::view::pr_meta::write_pr_meta(Path::new(&created.path), &meta)
+            .map_err(Error::Failed)?;
+    }
+    let settings = json!({
+        "worktreeFolder": (folder_setting != seed).then_some(folder_setting),
+    });
+    Ok((created.path, settings, true))
+}
+
 /// Creates a workspace, or opens the worktree that already has the picked existing branch.
 /// Returns its path, the project settings it changes, and whether git made a new worktree. A new
 /// branch whose name is taken is `Error::Exists`, so the dialog can offer to open or reopen it.
@@ -103,6 +291,9 @@ pub fn create_workspace(
     checked_path(root, &project.path, true)?;
     checked_path(root, common, true)?;
     let (folder, prefix, seed) = defaults(project, owner);
+    if matches!(request.mode, Mode::Pr) {
+        return create_pr_workspace(root, project, owner, request, common, &folder, &seed);
+    }
     let prefix = request.prefix.as_deref().unwrap_or(&prefix).trim();
     let branch = branch_name(&request.name, prefix).ok_or_else(|| {
         Error::Invalid("Enter a name and prefix that make a valid Git branch".into())
@@ -118,7 +309,7 @@ pub fn create_workspace(
                 return Ok((path.to_string_lossy().into_owned(), json!({}), false));
             }
         }
-        _ => match state(&branch) {
+        Mode::NewBranch | Mode::Issue => match state(&branch) {
             crate::task::BranchState::Absent => {}
             crate::task::BranchState::Free => {
                 return Err(Error::Exists { branch, path: None });
@@ -130,6 +321,7 @@ pub fn create_workspace(
                 });
             }
         },
+        Mode::Pr => unreachable!(),
     }
     let folder_setting = request.folder.as_deref().unwrap_or(&folder).trim();
     let parent = worktree_parent(root, project, folder_setting)?;
@@ -190,35 +382,7 @@ pub fn create_workspace(
                 args.extend(["--", path, existing]);
             }
         }
-        Mode::Pr => {
-            let number = request
-                .pr
-                .filter(|n| *n > 0 && *n <= i64::MAX as u64)
-                .ok_or_else(|| Error::Invalid("Enter a positive pull request number".into()))?;
-            if refs.default_branch.is_none() {
-                return Err(Error::Invalid(
-                    "The first workspace must start a new branch".into(),
-                ));
-            }
-            let mut command = Command::new("gh");
-            command
-                .current_dir(common)
-                .args(["pr", "view", &number.to_string(), "--json", "number"])
-                .env("GH_PROMPT_DISABLED", "1");
-            let pr = output(discovery::run_command(&mut command, 20).map_err(Error::Failed)?)?;
-            let pr: Value = serde_json::from_str(&pr).map_err(|e| Error::Failed(e.to_string()))?;
-            if pr["number"].as_u64() != Some(number) {
-                return Err(Error::Invalid(
-                    "GitHub returned a different pull request".into(),
-                ));
-            }
-            check_git(
-                common,
-                &["fetch", "origin", &format!("refs/pull/{number}/head")],
-            )?;
-            args.extend(["-b", &branch, "--", path, "FETCH_HEAD"]);
-            expected = branch.clone();
-        }
+        Mode::Pr => unreachable!(),
     }
     std::fs::create_dir_all(&parent)?;
     check_git(common, &args)?;

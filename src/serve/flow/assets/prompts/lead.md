@@ -36,6 +36,7 @@ Use `{bridge_dir}/flow_ctl.py` (with `--config {config_path}`) to inspect Swarm 
 7. **Spawn a new Swarm worktree chat (tracked in Flow UI + auto-delivered to self-DM on finish):**
    Read the matching prompt template in `{prompts_dir}` (`slack-mention.md`, `linear-task.md`, or `pr-review.md`), fill in the trigger details plus a `## Related Prior Swarm Chats` section when older related chats exist, write the prompt to a temp file, and run:
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' spawn --source <source> --item-key <item_key> --title "<short title>" --role <role> --prompt-file <path> [--source-url "<url>"] [--pr <num>] [--head-oid <sha>]`
+   - For `github_pr` spawns, always pass `--pr <num>` so Swarm correlates the reviewer chat with the PR's existing branch (`headRefName`) instead of creating an unrelated `swarm/review-pr-*` branch.
    - Default roles: Slack `{slack_role}`, Linear `{linear_role}`, GitHub PR `{github_role}`.
 
 ## Decision Protocol For Every Trigger

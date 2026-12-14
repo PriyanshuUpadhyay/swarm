@@ -254,7 +254,7 @@ fn new_workspace(
             for (key, value) in settings.as_object().into_iter().flatten() {
                 saved[key] = value.clone();
             }
-            if created {
+            if created && !request.name.trim().is_empty() {
                 owner.names.insert(path.clone(), request.name.trim().into());
             }
             state.selected_workspace = Some(path.clone());

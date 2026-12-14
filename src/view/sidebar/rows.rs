@@ -33,13 +33,18 @@ impl Projection<'_> {
         }
 
         let status = AgentStatus::aggregate(chats.iter().filter_map(|(_, c)| c.status));
-        let mut context = fields::workspace_context(
-            std::slice::from_ref(w),
-            &title,
-            self.state,
-            self.now,
-            self.cache,
-        );
+        let mut seen_ws = BTreeSet::new();
+        let mut grouped_ws = Vec::new();
+        if seen_ws.insert(w.path.as_str()) {
+            grouped_ws.push(w.clone());
+        }
+        for (ws, _) in chats {
+            if seen_ws.insert(ws.path.as_str()) {
+                grouped_ws.push((*ws).clone());
+            }
+        }
+        let mut context =
+            fields::workspace_context(&grouped_ws, &title, self.state, self.now, self.cache);
         // The workspace's newest activity, which fields.rs already folds for the age field.
         let newest_age = context.text.get("age").cloned();
 

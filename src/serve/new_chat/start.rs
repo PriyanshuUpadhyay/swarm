@@ -280,13 +280,9 @@ impl Start {
                 )
             }
 
-            Worktree::Pr { number } => (
-                lifecycle::Mode::Pr,
-                format!("pr-{number}"),
-                None,
-                Some(number),
-                None,
-            ),
+            Worktree::Pr { number } => {
+                (lifecycle::Mode::Pr, String::new(), None, Some(number), None)
+            }
 
             Worktree::Issue { number } => (
                 lifecycle::Mode::Issue,
@@ -336,7 +332,12 @@ impl Start {
         // Only a hub keeps a record of the chat's worktree, so only there does the chat own it:
         // the rename and the cleanup of a failed start need that record (ADR 0146).
         let in_hub = swarm::task::hub(Path::new(&path)).is_some();
-        let branch = lifecycle::check_git(&path, &["branch", "--show-current"]).ok();
+        let branch = lifecycle::check_git(&path, &["branch", "--show-current"])
+            .ok()
+            .filter(|b| !b.is_empty())
+            .or_else(|| {
+                swarm::view::pr_meta::read_pr_meta(Path::new(&path)).map(|m| m.head_ref_name)
+            });
         let own_branch = branch.clone().filter(|_| own && in_hub);
 
         // An issue's text goes before the prompt, as the New workspace dialog put it in the draft.

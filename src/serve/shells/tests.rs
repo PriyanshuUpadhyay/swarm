@@ -193,6 +193,8 @@ fn a_close_of_a_dropped_workspace_ends_only_its_own_shells() {
         branch: None,
         missing: false,
         mark: None,
+        detached: false,
+        pr_cross_repo: false,
         removed: false,
         hub_main: false,
         chats: Vec::new(),

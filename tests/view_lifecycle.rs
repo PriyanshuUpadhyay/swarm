@@ -89,7 +89,11 @@ macro_rules! isolated {
                 let root = std::env::temp_dir().join(format!("swarm-lifecycle-{}",uuid::Uuid::now_v7()));
                 fs::create_dir_all(root.join("bin")).unwrap();
                 use std::os::unix::fs::PermissionsExt;
-                fs::write(root.join("bin/gh"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/gh-calls\"\nif [ -f \"$HOME/gh-fail\" ]; then exit 1; fi\nprintf '{\"number\":7}\\n'\n").unwrap();
+                fs::write(
+                    root.join("bin/gh"),
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/gh-calls\"\nif [ -f \"$HOME/gh-fail\" ]; then exit 1; fi\nif [ -f \"$HOME/gh-pr-json\" ]; then cat \"$HOME/gh-pr-json\"; printf '\\n'; else printf '{\"number\":7,\"headRefName\":\"feat/review-seven\",\"isCrossRepository\":false}\\n'; fi\n",
+                )
+                .unwrap();
                 fs::set_permissions(root.join("bin/gh"),fs::Permissions::from_mode(0o755)).unwrap();
                 let output = Command::new(std::env::current_exe().unwrap()).args(["--exact",stringify!($name),"--nocapture"])
                     .env_clear().env("HOME",&root).env("PATH",format!("{}:/usr/bin:/bin",root.join("bin").display()))
