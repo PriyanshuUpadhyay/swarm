@@ -285,6 +285,7 @@ pub(super) async fn branch_chat(
     if let Some(file) = &mut cut_file {
         file.keep();
     }
+    app.wake_coordinator();
     Ok(Json(
         json!({"ok": true, "session": session, "agent": "orchestrator", "pane": pane, "text": text}),
     ))

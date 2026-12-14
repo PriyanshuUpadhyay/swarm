@@ -106,7 +106,11 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     let mut discovered_owner = saved.owner.clone();
     remember_projects(&mut discovered_owner, &first_tree);
     let needs_projects = discovered_owner.project_paths != saved.owner.project_paths;
-    let tree = tree::build(&snapshot, &discovered_owner);
+    let tree = if needs_projects {
+        tree::build(&snapshot, &discovered_owner)
+    } else {
+        first_tree
+    };
     let mut normalized_state = saved.state.clone();
     normalized_state.record_first_sight(&tree);
     let needs_tabs = tree.projects.iter().flat_map(|p| &p.workspaces).any(|w| {

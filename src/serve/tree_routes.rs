@@ -63,12 +63,11 @@ pub(super) fn loaded_tree(
             })
         }
     };
-    let snapshot = if cache.snapshot.is_object() {
-        cache.snapshot.clone()
+    let tree = if cache.snapshot.is_object() {
+        tree::build(&cache.snapshot, &saved.owner)
     } else {
-        snapshot_value(app)?
+        tree::build(&snapshot_value(app)?, &saved.owner)
     };
-    let tree = tree::build(&snapshot, &saved.owner);
     saved.state.record_first_sight(&tree);
 
     let fields = cache

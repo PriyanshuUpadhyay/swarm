@@ -1,7 +1,10 @@
 mod checkout;
 mod projects;
+mod titles;
 pub use checkout::Checkout;
 pub use projects::{build, order_workspaces};
+use titles::SessionIndex;
+pub use titles::{archived_chats, archived_titles, short_id};
 
 use super::{choices::OwnerChoices, tabs::TabStrip};
 use serde::{Deserialize, Serialize};
@@ -319,91 +322,20 @@ pub fn age(timestamp: i64, now: i64) -> String {
     }
 }
 
-/// The chat id that the page header shows (`shortId` in `web/src/core/route.ts`): the shortest
-/// start of `id`, at least 8 characters, that no other live or archived session shares. A UUID v7
-/// starts with the time, so chats made in the same minute share their first 8 characters.
-pub fn short_id(id: &str, snapshot: &Value) -> String {
-    let others: Vec<&str> = ["sessions", "archived"]
-        .iter()
-        .filter_map(|list| snapshot[*list].as_array())
-        .flatten()
-        .filter_map(|s| s["id"].as_str())
-        .filter(|other| *other != id)
-        .collect();
-    let mut length = 8.min(id.len());
-    while length < id.len() && others.iter().any(|o| o.starts_with(&id[..length])) {
-        length += 1;
-    }
-    id[..length].to_owned()
-}
-
-/// The snapshot's archived sessions in `workspace`, newest first. A chat with no name or title
-/// shows its provider and short id, as a live one does.
-pub fn archived_chats(
-    snapshot: &Value,
-    workspace: &str,
-    owner: &OwnerChoices,
-) -> Vec<ArchivedChat> {
-    let all: Vec<&Value> = ["sessions", "archived"]
-        .iter()
-        .flat_map(|k| snapshot[*k].as_array().into_iter().flatten())
-        .collect();
-    // A rename is kept under the chat's first session, as for a live chat (`key`).
-    let key = |id: &str| {
-        let mut key = id.to_owned();
-        let mut seen = BTreeSet::new();
-        while seen.insert(key.clone()) {
-            match all
-                .iter()
-                .find(|s| s["id"] == key.as_str())
-                .and_then(|s| s["continuation_of"].as_str())
-            {
-                Some(parent) if all.iter().any(|s| s["id"] == parent) => key = parent.to_owned(),
-                _ => break,
-            }
-        }
-        key
-    };
-    let mut chats: Vec<_> = snapshot["archived"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|s| s["workspace"] == workspace)
-        .filter_map(|s| {
-            let id = s["id"].as_str()?.to_owned();
-            let title = nonblank(owner.chat_names.get(&key(&id)).map(String::as_str))
-                .or_else(|| nonblank(s["title"].as_str()))
-                .unwrap_or_else(|| {
-                    format!(
-                        "{} {}",
-                        s["chair_provider"].as_str().unwrap_or("Chat"),
-                        short_id(&id, snapshot)
-                    )
-                });
-            Some(ArchivedChat {
-                title,
-                archived_at: s["archivedAt"].as_i64().unwrap_or_default(),
-                id,
-            })
-        })
-        .collect();
-    chats.sort_by(|a, b| {
-        b.archived_at
-            .cmp(&a.archived_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    chats
-}
-
 /// The chats the app can open, then the ones it cannot.
-fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<Chat>, Vec<Chat>) {
+fn chats(
+    sessions: Vec<&Value>,
+    snapshot: &Value,
+    owner: &OwnerChoices,
+    index: &SessionIndex<'_>,
+) -> (Vec<Chat>, Vec<Chat>) {
     let by_id: BTreeMap<_, _> = sessions
         .iter()
-        .filter_map(|s| s["id"].as_str().map(|id| (id, s)))
+        .filter_map(|&s| s["id"].as_str().map(|id| (id, s)))
         .collect();
 
     let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for session in &sessions {
+    for &session in &sessions {
         let mut root = session;
         let mut seen = BTreeSet::new();
         while let Some(parent) = root["continuation_of"]
@@ -455,18 +387,12 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
         let known = sessions
             .iter()
             .all(|s| snapshot["agents"][s["id"].as_str().unwrap_or_default()].is_array());
-        let all: Vec<Value> = sessions
-            .iter()
-            .flat_map(|s| {
+        if (known
+            && sessions.iter().all(|s| {
                 snapshot["agents"][s["id"].as_str().unwrap_or_default()]
                     .as_array()
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-            })
-            .collect();
-
-        if (known && all.is_empty())
+                    .is_none_or(Vec::is_empty)
+            }))
             || (!known
                 && sessions
                     .iter()
@@ -514,7 +440,7 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             format!(
                 "{} {}",
                 provider.as_deref().unwrap_or("Chat"),
-                short_id(&id, snapshot)
+                index.short_id(&id)
             )
         });
 

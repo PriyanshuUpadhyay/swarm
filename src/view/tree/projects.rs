@@ -59,12 +59,12 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
-    let sessions: Vec<Value> = snapshot["sessions"]
+    let index = SessionIndex::new(snapshot);
+    let sessions: Vec<_> = snapshot["sessions"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|s| s["archivedAt"].is_null() && s["archived_at_s"].is_null())
-        .cloned()
         .collect();
     let mut facts: Vec<ProjectFact> =
         serde_json::from_value(snapshot["projects"].clone()).unwrap_or_default();
@@ -137,7 +137,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                             .unwrap_or(s["cwd"].as_str().unwrap_or_default())
                             == fact.path)
             })
-            .cloned()
+            .copied()
             .collect();
         let opened = owner
             .project_paths
@@ -176,7 +176,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                             .is_some_and(|w| w.path == ws.path)
                     }
                 })
-                .cloned()
+                .copied()
                 .collect();
             matched.extend(
                 matching
@@ -199,7 +199,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 continue;
             }
 
-            let (listed, unlisted) = chats(matching, snapshot, owner);
+            let (listed, unlisted) = chats(matching, snapshot, owner, &index);
             let branch = ws
                 .pr_meta
                 .as_ref()
@@ -225,7 +225,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 hub_main: ws.hub_main,
                 chats: listed,
                 unlisted,
-                archived: archived_chats(snapshot, &ws.path, owner),
+                archived: index.archived_chats(&ws.path, owner),
             });
         }
 
@@ -239,7 +239,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
         let hub_is_workspace = workspaces.iter().any(|w| w.path == fact.path);
         for (removed, sessions) in [(false, hub), (true, removed)] {
             if !sessions.is_empty() {
-                let (listed, unlisted) = chats(sessions, snapshot, owner);
+                let (listed, unlisted) = chats(sessions, snapshot, owner, &index);
 
                 workspaces.push(Workspace {
                     path: if removed {
@@ -267,7 +267,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                     archived: if removed || hub_is_workspace {
                         Vec::new()
                     } else {
-                        archived_chats(snapshot, &fact.path, owner)
+                        index.archived_chats(&fact.path, owner)
                     },
                 });
             }

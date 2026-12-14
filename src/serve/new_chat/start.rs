@@ -326,6 +326,9 @@ impl Start {
                     send_error = Some(text);
                 }
             }
+        } else {
+            // A send normally wakes the sidebar poll after the chair exists.
+            app.wake_coordinator();
         }
 
         Ok((session, cwd, send_error))
