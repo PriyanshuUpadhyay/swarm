@@ -42,6 +42,31 @@ mod cases {
     }
 
     #[test]
+    fn the_app_listing_lists_a_session_whose_agents_have_no_pane() {
+        let root = std::env::temp_dir().join(format!("swarm-paneless-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(root.join("adapters")).unwrap();
+        std::fs::write(
+            root.join("adapters/fake.conf"),
+            "self = true\nspawn = true\nring = true\nlist = printf pane\nclose = true\ncapture = true\nscreen = true\n",
+        )
+        .unwrap();
+        let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
+        let session =
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, Some("fake"))
+                .unwrap();
+        swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
+
+        // Its listing settles rings to closed agents and drops a stale busy state, so the app
+        // must not skip it.
+        let budget = std::time::Duration::from_secs(120);
+        let kept =
+            all_agent_listings_kept(&mut connection, &root, budget, &mut ListingCache::default())
+                .unwrap();
+        assert!(kept.contains_key(&session));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn the_listing_hides_the_kind_when_the_wait_is_stale() {
         let (root, mut connection, session) = ring_session(
             "listing-stale-kind",
