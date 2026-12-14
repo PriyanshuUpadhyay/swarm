@@ -99,6 +99,7 @@ fn mark_chat_seen(app: &App, sessions: &[String]) {
 }
 
 pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
+    store_found_chair_logs(&app.root);
     let saved = choices_store::load(&app.root, false).map_err(choice_error)?;
     let (mut snapshot, discovery) = discover_tree_snapshot(app, &saved.owner, false)?;
     snapshot.as_object_mut().unwrap().remove("version");
