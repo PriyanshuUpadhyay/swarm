@@ -26,7 +26,7 @@ pub(crate) fn pi_worker_id(root: &Path, session: &str, agent: &str, pane: &str) 
     {
         return id;
     }
-    // Ordinary Pi launches use this id. A seat-wide marker cannot identify a replacement.
+    // Ordinary Pi launches use this id. A live pane never consults another pane's marker.
     format!("{session}-{agent}")
 }
 
@@ -84,6 +84,55 @@ pub(super) fn verify_worker_log(path: Option<PathBuf>, expected: &str) -> CliRes
         return Err("swarm: worker transcript changed before replacement".into());
     }
     Ok(())
+}
+
+/// Publish the hold and Pi identity before the new row becomes visible. Keep a
+/// second key only for a closed seat: clear_pane removes its live lookup key.
+pub(super) fn commit_handoff(
+    root: &Path,
+    session: &str,
+    agent: &str,
+    pane: &str,
+    pi_id: Option<&str>,
+    publish: impl FnOnce() -> CliResult,
+) -> CliResult {
+    let mut changes = Vec::new();
+    let mut replace = |path: PathBuf, text: &str| -> std::io::Result<()> {
+        let previous = match fs::read_to_string(&path) {
+            Ok(previous) => Some(previous),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        };
+        swarm::paths::write_atomic(&path, text)?;
+        changes.push((path, previous));
+        Ok(())
+    };
+
+    let installed = (|| -> CliResult {
+        replace(
+            crate::cli::handoff_path(root, session, agent, pane),
+            "handoff",
+        )?;
+        if let Some(id) = pi_id {
+            for key in [pane, ""] {
+                replace(pane_marker(root, session, agent, key, "pi-id"), id)?;
+            }
+        }
+        publish()
+    })();
+
+    if installed.is_err() {
+        for (path, previous) in changes.into_iter().rev() {
+            let restored = match previous {
+                Some(text) => swarm::paths::write_atomic(&path, &text),
+                None => fs::remove_file(&path),
+            };
+            if let Err(error) = restored {
+                eprintln!("swarm: could not restore {}: {error}", path.display());
+            }
+        }
+    }
+    installed
 }
 
 pub(super) struct StagedPane<'a> {

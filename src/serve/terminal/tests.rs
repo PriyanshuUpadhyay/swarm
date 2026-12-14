@@ -19,6 +19,39 @@ fn task_dir(name: &str) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn terminal_input_and_replacement_exclude_each_other_only_on_the_same_pane() {
+    let fixture = super::super::test_support::Fixture::new();
+    let root = &fixture.app.root;
+    let session = &fixture.session;
+    let db = swarm::store::open(&root.join("swarm.db")).unwrap();
+    swarm::store::set_pane(&db, session, "worker", "%1").unwrap();
+    let target = Target::Attach {
+        session: session.clone(),
+        agent: "worker".into(),
+        adapter: "tmux-swarm".into(),
+        pane: "%1".into(),
+    };
+
+    let reserve = |pane| crate::cli::reserve_pane_input(root, session, "worker", pane);
+    let attached = input::lock(root, &target).unwrap();
+    assert!(reserve("%1").is_err());
+    assert!(reserve("%2").is_ok());
+    let (keys, queue) = mpsc::channel(1);
+    keys.try_send(b"draft".to_vec()).unwrap();
+    drop(keys);
+    let output = fixture.dir.join("terminal");
+    input::forward(std::fs::File::create(&output).unwrap(), queue, attached);
+    assert_eq!(std::fs::read(output).unwrap(), b"draft");
+
+    let swapping = reserve("%1").unwrap();
+    assert_eq!(swapping.metadata().unwrap().len(), 1);
+    assert!(input::lock(root, &target).is_err());
+    swarm::store::set_pane(&db, session, "worker", "%2").unwrap();
+    drop(swapping);
+    assert!(input::lock(root, &target).is_err(), "stale ticket");
+}
+
+#[test]
 fn a_ticket_works_once_and_names_its_target() {
     let target = Target::File(PathBuf::from("/tmp/x.output"));
     let ticket = mint(target.clone()).unwrap().unwrap();

@@ -74,6 +74,10 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection, i64
 }
 
 fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
+    replace_at_sequence(home, session, at, "-1")
+}
+
+fn replace_at_sequence(home: &Path, session: &str, at: i64, seq: &str) -> Output {
     let cwd = std::fs::canonicalize(home).unwrap();
     let timestamp = at.to_string();
     let digest = format!("{:x}", Sha256::digest(FAILURE_DETAIL));
@@ -93,7 +97,7 @@ fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
         "--failed-at",
         &timestamp,
         "--failed-seq",
-        "-1",
+        seq,
         "--failed-detail-sha256",
         &digest,
         "--failed-log-sha256",
@@ -159,6 +163,16 @@ fn a_log_append_during_launch_preserves_the_original_worker() {
     std::fs::write(home.join("append-on-ring"), "").unwrap();
 
     let output = replace_failed_worker(&home, &session, at);
+
+    let dir = home.join(format!(".swarm/runs/{session}"));
+    assert!(!std::fs::read_dir(dir).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("pending" | "pi-id" | "staged")
+        )
+    }));
+
     assert!(!output.status.success(), "{}", stderr(&output));
     assert_eq!(
         swarm::store::require_pane(&connection, &session, "seat").unwrap(),
@@ -168,6 +182,31 @@ fn a_log_append_during_launch_preserves_the_original_worker() {
         std::fs::read_to_string(home.join("adapter-events")).unwrap(),
         "spawn\nspawn\nclose:pane-next\n"
     );
+}
+
+#[test]
+fn a_finished_assignment_is_not_replayed_but_a_later_one_can_be_recovered() {
+    let (home, session, connection, at) = failed_profile_worker("replace-finished");
+    let message = |seq: i64, from: &str, to: &str, kind: &str| {
+        connection.execute(
+            "INSERT INTO message(session_id,seq,sender_id,recipient_id,kind,body_path,created_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            (&session, seq, from, to, kind, format!("{seq}.txt"), at),
+        ).unwrap();
+    };
+
+    message(0, "orchestrator", "seat", "ask");
+    message(1, "seat", "orchestrator", "summary");
+    let answered = replace_at_sequence(&home, &session, at, "0");
+    assert!(!answered.status.success(), "{}", stderr(&answered));
+    assert_eq!(
+        swarm::store::require_pane(&connection, &session, "seat").unwrap(),
+        "pane-old"
+    );
+
+    message(2, "orchestrator", "seat", "ask");
+    let next = replace_at_sequence(&home, &session, at, "2");
+    assert!(next.status.success(), "{}", stderr(&next));
 }
 
 #[test]
@@ -239,6 +278,59 @@ fn a_staged_exit_preserves_the_original_worker() {
         std::fs::read_to_string(home.join("adapter-events")).unwrap(),
         "spawn\nspawn\nexited\nclose:pane-next\n"
     );
+}
+
+#[test]
+fn a_failed_send_timestamp_keeps_the_source_route_for_cleanup() {
+    let (home, old, db, _) = failed_profile_worker("handoff-sent-write");
+    let marker = home.join(format!(".swarm/runs/{old}/orchestrator.profile.json"));
+    let route = r#"{"pane":"chair","runner":"claude/opus/high","cwd":"/"}"#;
+    std::fs::write(&marker, route).unwrap();
+    let new = swarm::store::create_session(
+        &db,
+        swarm::message::TalkMode::Lane,
+        &home,
+        Some(("pi", "synthetic")),
+        Some("fake"),
+    )
+    .unwrap();
+    swarm::store::add_agent(&db, &new, "orchestrator", "orchestrator").unwrap();
+    swarm::store::set_pane(&db, &new, "orchestrator", "pane-next").unwrap();
+
+    let deliver = || {
+        swarm_input(
+            &home,
+            &chair(&new),
+            &[
+                "type",
+                "orchestrator",
+                "--handoff-pane",
+                "pane-next",
+                "--handoff-source",
+                &old,
+            ],
+            Some("continue"),
+        )
+    };
+
+    db.execute_batch(
+        "CREATE TRIGGER refuse_sent BEFORE UPDATE OF sent_at ON agent
+         BEGIN SELECT RAISE(ABORT, 'sent-write-refused'); END;",
+    )
+    .unwrap();
+    let refused = deliver();
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("sent-write-refused"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), route);
+
+    db.execute_batch("DROP TRIGGER refuse_sent").unwrap();
+    let sent = deliver();
+    assert!(sent.status.success(), "{}", stderr(&sent));
+    assert!(!marker.exists());
 }
 
 #[test]

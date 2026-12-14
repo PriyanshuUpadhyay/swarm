@@ -250,7 +250,16 @@ pub(crate) fn attach(
 ) -> Result<std::process::ExitStatus, Box<dyn std::error::Error>> {
     let root = swarm::paths::root_dir()?;
     let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
-    let pane = swarm::store::require_pane(&connection, &session_id()?, agent_id)?;
+    let session = session_id()?;
+    let pane = swarm::store::require_pane(&connection, &session, agent_id)?;
+    let input = pane_input_file(&root, &session, agent_id, &pane)?;
+    input.try_lock_shared()?;
+    if swarm::store::require_pane(&connection, &session, agent_id)? != pane {
+        return Err("swarm: terminal pane changed".into());
+    }
+
+    // The adapter inherits stdin directly. Treat an attachment as possible draft input.
+    input.set_len(1)?;
     swarm::adapter::load(&root, &adapter_name())?.attach(&[("pane", &pane)])
 }
 

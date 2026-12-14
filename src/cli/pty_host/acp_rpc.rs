@@ -91,7 +91,7 @@ pub(super) fn run_handshake(
         .as_deref()
         .filter(|m| !m.is_empty() && *m != "default")
     {
-        let cfg_deadline = Instant::now() + CONFIG_TIMEOUT;
+        let cfg_deadline = deadline.min(Instant::now() + CONFIG_TIMEOUT);
         send_rpc(
             stdin,
             &json!({
@@ -101,11 +101,11 @@ pub(super) fn run_handshake(
                 "params": { "sessionId": session_id, "modelId": model },
             }),
         )?;
-        let _ = wait_response(lines, next_id, cfg_deadline);
+        wait_response(lines, next_id, cfg_deadline)?;
         next_id += 1;
     }
     if let Some(effort) = config.effort.as_deref().filter(|e| !e.is_empty()) {
-        let cfg_deadline = Instant::now() + CONFIG_TIMEOUT;
+        let cfg_deadline = deadline.min(Instant::now() + CONFIG_TIMEOUT);
         send_rpc(
             stdin,
             &json!({
@@ -115,11 +115,11 @@ pub(super) fn run_handshake(
                 "params": { "sessionId": session_id, "configId": "thought_level", "value": effort },
             }),
         )?;
-        let _ = wait_response(lines, next_id, cfg_deadline);
+        wait_response(lines, next_id, cfg_deadline)?;
         next_id += 1;
     }
     if let Some(mode) = config.mode.as_deref().filter(|m| !m.is_empty()) {
-        let cfg_deadline = Instant::now() + CONFIG_TIMEOUT;
+        let cfg_deadline = deadline.min(Instant::now() + CONFIG_TIMEOUT);
         send_rpc(
             stdin,
             &json!({
@@ -129,7 +129,7 @@ pub(super) fn run_handshake(
                 "params": { "sessionId": session_id, "configId": "mode", "value": mode },
             }),
         )?;
-        let _ = wait_response(lines, next_id, cfg_deadline);
+        wait_response(lines, next_id, cfg_deadline)?;
     }
 
     Ok(session_id)

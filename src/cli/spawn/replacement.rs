@@ -1,6 +1,6 @@
 //! Reuse a failed profile worker's row, never its provider session.
 
-use super::staged::{StagedPane, verify_worker_log};
+use super::staged::{StagedPane, commit_handoff, verify_worker_log};
 use super::*;
 use rusqlite::OptionalExtension;
 use std::fs;
@@ -59,6 +59,8 @@ pub(crate) struct FailedPane<'a> {
     log_sha256: String,
     // Only one replacement may prepare this seat's script and ACP files at a time.
     _lease: std::fs::File,
+    // Keep terminal input out from the first composer check through retirement.
+    _input: std::fs::File,
     pub(super) deadline: Instant,
     pub(crate) host: Option<String>,
     pub(crate) launch_id: String,
@@ -131,6 +133,7 @@ impl<'a> FailedPane<'a> {
         let deadline = Instant::now() + pty_host::SPAWN_ACP_TIMEOUT + pty_host::REQUEST_TIMEOUT;
         adapter.deadline = Some(deadline);
 
+        let input = crate::cli::reserve_pane_input(root, session, agent, &route.pane)?;
         let mut failed = Self {
             root,
             session,
@@ -142,6 +145,7 @@ impl<'a> FailedPane<'a> {
             log_sha256: turn.log_sha256,
 
             _lease: lease,
+            _input: input,
             deadline,
             host: None,
             launch_id: uuid::Uuid::now_v7().to_string(),
@@ -202,10 +206,14 @@ impl<'a> FailedPane<'a> {
         if archived {
             return Err("swarm: cannot replace a worker in an archived session".into());
         }
+
         // State and send times have one-second precision. Also compare the sequence
         // observed by serve, including in the same transaction as the swap.
         if newer || worker_message_seq(db, self.session, &row.id)? != self.seq {
             return Err("swarm: worker received a newer message before replacement".into());
+        }
+        if swarm::store::answered(db, self.session, &row.id)? {
+            return Err("swarm: worker already answered its latest assignment".into());
         }
         if !current {
             return Err("swarm: worker generation changed before replacement".into());
@@ -307,9 +315,7 @@ impl<'a> FailedPane<'a> {
             let rows = adapter
                 .capture_within(&[("pane", &self.route.pane)], Duration::from_secs(2))
                 .ok_or("swarm: cannot read the failed worker's input box")?;
-            if !crate::cli::empty_input(self.provider, &rows) {
-                return Err("swarm: replacement requires an empty worker input box".into());
-            }
+            crate::cli::check_empty_input(self.provider, &rows)?;
         }
         Ok(())
     }
@@ -325,12 +331,7 @@ impl<'a> FailedPane<'a> {
         let pane = staged.pane;
         let (session, agent) = (self.session, &self.row.id);
 
-        // The feed can accept a report as soon as the new row becomes visible.
-        if launch.runner.provider == Provider::Pi {
-            let path = pane_marker(self.root, session, agent, pane, "pi-id");
-            swarm::paths::write_atomic(&path, &self.launch_id)?;
-        }
-        crate::cli::hold_handoff(self.root, session, agent, pane)?;
+        let pi_id = (launch.runner.provider == Provider::Pi).then_some(self.launch_id.as_str());
         let guard = staged.guard_install()?;
 
         // A busy writer must not extend the launch deadline.
@@ -357,10 +358,13 @@ impl<'a> FailedPane<'a> {
         swarm::store::set_launch_metadata(&tx, self.session, &self.row.id, &self.row.role, launch)?;
 
         adapter.check_deadline()?;
-        let log = worker_log_path(self.root, self.session, &self.row);
-        verify_worker_log(log, &self.log_sha256)?;
-        adapter.check_deadline()?;
-        tx.commit()?;
+        commit_handoff(self.root, session, agent, pane, pi_id, || {
+            let log = worker_log_path(self.root, self.session, &self.row);
+            verify_worker_log(log, &self.log_sha256)?;
+            adapter.check_deadline()?;
+            tx.commit()?;
+            Ok(())
+        })?;
         drop(guard);
         swarm::hud::signal_changed();
         Ok(())

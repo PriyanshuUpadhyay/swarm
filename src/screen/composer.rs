@@ -27,7 +27,8 @@ pub fn claude_composer(rows: &str) -> Option<String> {
         .take_while(|line| !rule(line))
         .map(|line| line.trim())
         .collect();
-    Some(text.join(" ").trim_start_matches('❯').trim().to_string())
+    // Only the first marker belongs to the prompt; the next can be typed input.
+    Some(text.join(" ").strip_prefix('❯')?.trim().to_string())
 }
 
 /// The text in Codex's composer: the last `›` row and the rows under it, joined. Codex draws the

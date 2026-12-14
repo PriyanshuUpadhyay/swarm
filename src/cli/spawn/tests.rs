@@ -7,6 +7,35 @@ mod cases {
     use crate::cli::test_support::*;
 
     #[test]
+    fn a_pi_replacement_keeps_its_log_identity_when_its_pane_exits() {
+        let root = swarm::paths::scratch("pi-exit-id").unwrap();
+        let session = uuid::Uuid::now_v7().to_string();
+        std::fs::create_dir_all(root.join("runs").join(&session)).unwrap();
+        let launch = uuid::Uuid::now_v7().to_string();
+        staged::commit_handoff(&root, &session, CODER, "%2", Some(&launch), || Ok(())).unwrap();
+
+        assert_eq!(pi_worker_id(&root, &session, CODER, "%2"), launch);
+        assert_eq!(pi_worker_id(&root, &session, CODER, ""), launch);
+        assert_eq!(
+            pi_worker_id(&root, &session, CODER, "%1"),
+            format!("{session}-{CODER}")
+        );
+
+        let next = uuid::Uuid::now_v7().to_string();
+        let failed = staged::commit_handoff(&root, &session, CODER, "%3", Some(&next), || {
+            Err("worker log changed".into())
+        });
+        assert!(failed.is_err());
+        assert_eq!(pi_worker_id(&root, &session, CODER, ""), launch);
+        assert_eq!(
+            pi_worker_id(&root, &session, CODER, "%3"),
+            format!("{session}-{CODER}")
+        );
+        assert!(!handoff_held(&root, &session, CODER, "%3"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn the_session_link_names_a_cellar_swarm_through_opt() {
         let root = std::env::temp_dir().join(format!("swarm-bin-opt-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

@@ -7,6 +7,8 @@
 )]
 
 use super::*;
+use std::fs::File;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 // Serve allows 20 s for the CLI. Leave 1 s for startup and returning the result.
@@ -124,6 +126,15 @@ pub(crate) fn type_into(
     }
 
     let session_id = session_id()?;
+    let target = handoff_pane
+        .map(|pane| reserve_pane_input(root, &session_id, agent_id, pane))
+        .transpose()?;
+    if let Some(file) = &target
+        && file.metadata()?.len() > 0
+    {
+        return Err("swarm: the handoff destination received terminal input".into());
+    }
+
     let pane = swarm::store::require_pane(connection, &session_id, agent_id)?;
     let mut adapter = swarm::adapter::load(root, &adapter_name())?;
     if flow_followup {
@@ -149,20 +160,6 @@ pub(crate) fn type_into(
         let provider = swarm::store::provider_of(connection, &session_id, agent_id)?
             .ok_or("swarm: unknown handoff provider")?;
         require_empty_composer(&adapter, &pane, provider)?;
-        if let Some(source) = handoff_source {
-            let old = valid_session_id(source)?;
-            if agent_id != "orchestrator" || old == session_id {
-                return Err("swarm: invalid chair handoff source".into());
-            }
-
-            // All no-send checks passed. A timeout during ring cannot prove that Enter failed.
-            let path = root.join(format!("runs/{old}/orchestrator.profile.json"));
-            let route: ProfileRoute = serde_json::from_slice(&std::fs::read(&path)?)?;
-            if swarm::store::require_pane(connection, &old, agent_id)? != route.pane {
-                return Err("swarm: the source chair changed before handoff".into());
-            }
-            std::fs::remove_file(path)?;
-        }
     }
 
     // Marked before typing, which takes a second or more, so the row turns at once.
@@ -170,10 +167,16 @@ pub(crate) fn type_into(
     swarm::store::mark_sent(connection, &session_id, agent_id, Some(now))?;
 
     let typed = if handoff_pane.is_some() {
-        // No retries: Enter could accept a prompt that arrived after the handoff.
-        adapter
-            .run("ring", &[("pane", &pane), ("text", &text)])
-            .map(|_| ())
+        // Only consume the source marker after mark_sent succeeds. From ring
+        // onward a timeout cannot prove Enter failed, so never retry.
+        let source = handoff_source
+            .map(|old| retire_source(root, connection, &session_id, agent_id, old))
+            .transpose();
+
+        source.and_then(|_guard| {
+            adapter.run("ring", &[("pane", &pane), ("text", &text)])?;
+            Ok(())
+        })
     } else if flow_followup {
         // Never start a late write. Once it starts, allow time for both text and Enter.
         adapter.check_deadline().and_then(|()| {
@@ -209,23 +212,85 @@ pub(crate) fn type_into(
     typed
 }
 
-fn handoff_path(
+fn retire_source(
+    root: &Path,
+    connection: &rusqlite::Connection,
+    session: &str,
+    agent: &str,
+    old: &str,
+) -> CliResult<File> {
+    let old = valid_session_id(old)?;
+    if agent != "orchestrator" || old == session {
+        return Err("swarm: invalid chair handoff source".into());
+    }
+    let path = root.join(format!("runs/{old}/orchestrator.profile.json"));
+    let route: ProfileRoute = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let guard = reserve_pane_input(root, &old, agent, &route.pane)?;
+    if swarm::store::require_pane(connection, &old, agent)? != route.pane {
+        return Err("swarm: the source chair changed before handoff".into());
+    }
+
+    std::fs::remove_file(path)?;
+    Ok(guard)
+}
+
+/// The same inode must survive detach, replacement and a late ticket redemption.
+/// Only its length records input, never any of the terminal bytes.
+pub(crate) fn pane_input_file(
+    root: &Path,
+    session: &str,
+    agent: &str,
+    pane: &str,
+) -> CliResult<File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let session = valid_session_id(session)?;
+    if !swarm::bus::valid_agent_id(agent) {
+        return Err("swarm: invalid terminal agent".into());
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root.join("runs").join(&session))?;
+
+    let path = pane_marker(root, &session, agent, pane, "input");
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+
+    if !file.metadata()?.is_file() {
+        return Err("swarm: invalid terminal input record".into());
+    }
+    Ok(file)
+}
+
+pub(crate) fn reserve_pane_input(
+    root: &Path,
+    session: &str,
+    agent: &str,
+    pane: &str,
+) -> CliResult<File> {
+    let file = pane_input_file(root, session, agent, pane)?;
+    file.try_lock().map_err(|err| match err {
+        std::fs::TryLockError::WouldBlock => {
+            "swarm: terminal attached or pane handoff in progress".to_string()
+        }
+        std::fs::TryLockError::Error(err) => format!("swarm: cannot lock terminal input: {err}"),
+    })?;
+    Ok(file)
+}
+
+pub(crate) fn handoff_path(
     root: &std::path::Path,
     session: &str,
     agent: &str,
     pane: &str,
 ) -> std::path::PathBuf {
     crate::cli::pane_marker(root, session, agent, pane, "pending")
-}
-
-pub(crate) fn hold_handoff(
-    root: &std::path::Path,
-    session: &str,
-    agent: &str,
-    pane: &str,
-) -> CliResult {
-    swarm::paths::write_atomic(&handoff_path(root, session, agent, pane), "handoff")?;
-    Ok(())
 }
 
 pub(crate) fn handoff_held(root: &std::path::Path, session: &str, agent: &str, pane: &str) -> bool {
@@ -262,54 +327,91 @@ fn require_empty_composer(
     let rows = adapter
         .capture_within(&[("pane", pane)], std::time::Duration::from_secs(2))
         .ok_or("swarm: cannot check the handoff composer")?;
-    if swarm::screen::prompt(&rows).is_some() || !empty_input(provider, &rows) {
-        return Err("swarm: handoff requires an empty input box".into());
+    if swarm::screen::prompt(&rows).is_some() {
+        return Err("swarm: handoff paused for a question".into());
     }
-    Ok(())
+    check_empty_input(provider, &rows)
 }
 
 #[test]
-fn a_hint_like_draft_is_not_a_footer() {
-    assert!(empty_input(
-        Provider::Codex,
-        include_str!("../../tests/fixtures/screens/codex-idle.txt")
-    ));
-    assert!(!empty_input(
-        Provider::Codex,
-        "› ? for shortcuts is confusing; fix it\n\n  ? for shortcuts"
-    ));
-    assert!(!empty_input(
-        Provider::Claude,
-        "────\n❯ Try \"read the migration\"\n────"
-    ));
+fn only_a_visibly_blank_input_is_safe_for_handoff() {
+    for rows in [
+        include_str!("../../tests/fixtures/screens/codex-idle.txt"),
+        "› ? for shortcuts is confusing; fix it\n\n  ? for shortcuts",
+        "› unsent draft\n  ›\n\n  ? for shortcuts",
+        "› unsent draft\n›",
+        "››",
+        "›\n  ? for shortcuts is confusing; fix it",
+        "›\n  ? for shortcuts",
+    ] {
+        assert!(check_empty_input(Provider::Codex, rows).is_err(), "{rows}");
+    }
+
+    for rows in [
+        "›",
+        "›\n\n  ? for shortcuts",
+        "›\n\n  ? for shortcuts   99% context left",
+    ] {
+        assert!(check_empty_input(Provider::Codex, rows).is_ok(), "{rows}");
+    }
+
+    for rows in [
+        include_str!("../../tests/fixtures/screens/claude-idle.txt"),
+        "────\n❯ Try \"read the migration\"\n────",
+        "────\n❯❯\n────",
+    ] {
+        assert!(check_empty_input(Provider::Claude, rows).is_err(), "{rows}");
+    }
+    assert!(check_empty_input(Provider::Claude, "────\n❯\n────").is_ok());
 }
 
-// A fresh native CLI can draw a hint in the empty box and status below it.
-pub(crate) fn empty_input(provider: Provider, rows: &str) -> bool {
-    let Some(text) = swarm::screen::composer(provider, rows) else {
-        return false;
-    };
-    if text.is_empty() {
-        return true;
+pub(crate) fn check_empty_input(provider: Provider, rows: &str) -> CliResult {
+    let text = swarm::screen::composer(provider, rows)
+        .ok_or("swarm: cannot identify the handoff input box")?;
+    if provider == Provider::Codex {
+        if blank_codex_input(rows) {
+            return Ok(());
+        }
+    } else if text.is_empty() {
+        return Ok(());
     }
 
-    match provider {
-        Provider::Codex => {
-            // A shortcut footer is a separate status row, never part of the prompt line.
-            let mut lines = rows.trim_end().lines().rev();
-            let Some(last) = lines.next() else {
-                return false;
-            };
-            let input = if last.starts_with("  ? for shortcuts") {
-                lines
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or_default()
-            } else {
-                last
-            };
-            matches!(input.trim(), "›" | "› Ask Codex to do anything")
-        }
-        // Claude's variable Try "..." placeholder cannot be distinguished from a draft.
-        Provider::Claude | Provider::Agy | Provider::Pi => false,
+    // Plain text captures do not distinguish a suggested prompt from the same typed text.
+    if (provider == Provider::Claude && text.starts_with("Try "))
+        || (provider == Provider::Codex && text.starts_with("Ask Codex to do anything"))
+    {
+        return Err("swarm: cannot distinguish a placeholder from a draft; handoff stopped".into());
     }
+    Err("swarm: handoff requires a visibly empty input box".into())
+}
+
+// A final marker can itself be a continuation of a draft. Accept just one prompt
+// line and an optional shortcut footer, never a shortcut substring in owner text.
+fn blank_codex_input(rows: &str) -> bool {
+    let mut lines = rows.trim_end().lines();
+    let marker = lines.find(|line| line.trim_start().starts_with('›'));
+    if marker.map(str::trim_end) != Some("›") {
+        return false;
+    }
+    let Some(gap) = lines.next() else {
+        return true;
+    };
+    if !gap.trim().is_empty() {
+        return false;
+    }
+
+    let Some(status) = lines
+        .next()
+        .and_then(|line| line.strip_prefix("  ? for shortcuts"))
+    else {
+        return false;
+    };
+
+    lines.next().is_none()
+        && (status.is_empty()
+            || status.starts_with(' ')
+                && status
+                    .trim_start()
+                    .strip_suffix("% context left")
+                    .is_some_and(|n| n.parse::<u8>().is_ok_and(|value| value <= 100)))
 }
