@@ -7,19 +7,37 @@ pub(crate) fn all_agent_listings(
     root: &std::path::Path,
     budget: std::time::Duration,
 ) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
-    all_agent_listings_kept(connection, root, budget, &mut ListingCache::default())
+    listings(
+        connection,
+        root,
+        budget,
+        &mut ListingCache::default(),
+        false,
+    )
 }
 
 /// `all_agent_listings` for a caller that lists again and again, so an idle pane keeps its last
-/// screen read in `cache`.
+/// screen read in `cache`. It skips sessions where no agent has a pane: their listing reads no
+/// screen and writes no state, and the app shows their stored agents without it.
 pub(crate) fn all_agent_listings_kept(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
     budget: std::time::Duration,
     cache: &mut ListingCache,
 ) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
+    listings(connection, root, budget, cache, true)
+}
+
+fn listings(
+    connection: &mut rusqlite::Connection,
+    root: &std::path::Path,
+    budget: std::time::Duration,
+    cache: &mut ListingCache,
+    with_panes_only: bool,
+) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
     let mut listings = std::collections::BTreeMap::new();
     let deadline = std::time::Instant::now() + budget;
+    let with_panes = swarm::store::sessions_with_panes(connection)?;
     let mut sessions = Vec::new();
     for session in swarm::store::sessions(connection)? {
         if let Some(name) = session
@@ -30,7 +48,7 @@ pub(crate) fn all_agent_listings_kept(
         {
             if !swarm::adapter::exists(root, name) {
                 listings.insert(session.id.clone(), ended_listing(connection, &session.id)?);
-            } else if session.agents > 0 {
+            } else if session.agents > 0 && (!with_panes_only || with_panes.contains(&session.id)) {
                 sessions.push(session);
             }
         }
@@ -50,6 +68,22 @@ pub(crate) fn all_agent_listings_kept(
             pane_lists.push((adapter_of(session), Ok(None)));
         }
     }
+    // Each adapter file is read once per pass, not once per session.
+    let loaded: Vec<(&str, Result<swarm::adapter::Adapter, String>)> = pane_lists
+        .iter()
+        .map(|(name, _)| {
+            let adapter = swarm::adapter::load(root, name).map_err(|error| error.to_string());
+            (*name, adapter)
+        })
+        .collect();
+    let adapter_named = |name: &str| {
+        loaded
+            .iter()
+            .find(|(loaded, _)| *loaded == name)
+            .expect("listed adapter")
+            .1
+            .clone()
+    };
     let adapters = pane_lists.len();
     for (index, (name, panes)) in pane_lists.iter_mut().enumerate() {
         let first = sessions
@@ -64,16 +98,14 @@ pub(crate) fn all_agent_listings_kept(
         {
             continue;
         }
-        *panes = swarm::adapter::load(root, name)
-            .and_then(|mut adapter| {
-                adapter.session_id = Some(first.id.clone());
-                let now = std::time::Instant::now();
-                adapter.deadline =
-                    Some(now + deadline.saturating_duration_since(now) / (adapters - index) as u32);
-                let result = adapter.run("list", &[]);
-                pane_list_result(&adapter, result)
-            })
-            .map_err(|error| error.to_string());
+        *panes = adapter_named(name).and_then(|mut adapter| {
+            adapter.session_id = Some(first.id.clone());
+            let now = std::time::Instant::now();
+            adapter.deadline =
+                Some(now + deadline.saturating_duration_since(now) / (adapters - index) as u32);
+            let result = adapter.run("list", &[]);
+            pane_list_result(&adapter, result).map_err(|error| error.to_string())
+        });
         if matches!(panes, Ok(None)) {
             cache
                 .failed_lists
@@ -113,7 +145,7 @@ pub(crate) fn all_agent_listings_kept(
             .clone()
             .map_err(Into::into)
             .and_then(|panes| {
-                let mut adapter = swarm::adapter::load(root, adapter_of(session))?;
+                let mut adapter = adapter_named(adapter_of(session))?;
                 adapter.session_id = Some(session.id.clone());
                 let now = std::time::Instant::now();
                 adapter.deadline =
