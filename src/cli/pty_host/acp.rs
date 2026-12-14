@@ -405,10 +405,11 @@ impl AcpChild {
 
     pub(super) fn interrupt(&self) -> Result<(), String> {
         if !self.store_ctx.session.is_empty() && !self.store_ctx.agent.is_empty() {
-            let _ = swarm::question::cancel_for_agent(
+            let _ = swarm::question::cancel_for_pane(
                 &self.store_ctx.root,
                 &self.store_ctx.session,
                 &self.store_ctx.agent,
+                &self.store_ctx.pane,
             );
         }
 

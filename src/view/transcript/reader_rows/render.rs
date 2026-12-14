@@ -8,6 +8,32 @@ impl ReaderRows {
         let records = self.records.values().cloned().collect::<Vec<_>>();
         let mut rows = project::project(&records, self.start > 0, self.is_codex, None);
 
+        let questions: HashMap<_, _> = records
+            .iter()
+            .filter_map(|record| {
+                let Event::Elicitation { questions, .. } = &record.event.event else {
+                    return None;
+                };
+                let choices = questions
+                    .iter()
+                    .flat_map(|q| {
+                        q.options
+                            .iter()
+                            .filter(|o| !o.description.is_empty())
+                            .map(|o| format!("{} — {}: {}", q.question, o.label, o.description))
+                    })
+                    .collect::<Vec<_>>();
+                (!choices.is_empty()).then(|| (record.source_id.as_str(), choices.join("\n")))
+            })
+            .collect();
+
+        for row in rows
+            .iter_mut()
+            .filter(|row| row.kind() == view::RowKind::Question)
+        {
+            row.detail = questions.get(row.anchor_source_id.as_str()).cloned();
+        }
+
         // Projection joins the approval result into the plan, without a separate result row.
         let decisions: HashMap<_, _> = records
             .iter()

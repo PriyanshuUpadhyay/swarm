@@ -426,12 +426,18 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
 
             let stored = swarm::store::open(&db).and_then(|connection| {
                 connection.busy_timeout(std::time::Duration::from_secs(1))?;
+
                 if !logged && pi_id.is_none() {
                     if !reporter.accepts(&connection, None)? {
                         return Ok(false);
                     }
                     if reporter.accepts(&connection, Some(Provider::Pi))? {
-                        pi_id = Some(pi_worker_id(&swarm::paths::root_dir()?, &session, &agent));
+                        pi_id = Some(pi_worker_id(
+                            &swarm::paths::root_dir()?,
+                            &session,
+                            &agent,
+                            reporter.pane.as_deref().unwrap_or_default(),
+                        ));
                     } else {
                         logged = true;
                     }

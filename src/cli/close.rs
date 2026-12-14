@@ -198,7 +198,7 @@ pub(crate) fn finish(
     agent: &str,
     body: &str,
 ) -> CliResult<i64> {
-    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = worker_mail(connection, session_id, agent)?;
     let orchestrator = swarm::store::orchestrator_of(&tx, session_id)?;
 
     if answers_wrap_up(&tx, session_id, agent, body)? {

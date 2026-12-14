@@ -120,6 +120,7 @@ impl Attempts {
     pub(super) fn schedule(
         &mut self,
         app: &App,
+        db: &rusqlite::Connection,
         agents: &Value,
         listings: &BTreeMap<String, crate::cli::AgentListOutput>,
     ) {
@@ -146,10 +147,10 @@ impl Attempts {
             }
         }
         self.seen = current;
-        self.submit(app, pending);
+        self.submit(app, db, pending);
     }
 
-    fn submit(&mut self, app: &App, mut pending: Vec<Failure>) {
+    fn submit(&mut self, app: &App, db: &rusqlite::Connection, mut pending: Vec<Failure>) {
         if pending.is_empty() {
             return;
         }
@@ -167,9 +168,19 @@ impl Attempts {
                 continue;
             }
 
+            // A manual continuation still consumed the request even if later archived.
+            let seq = match failure.observe(db) {
+                Ok(Some(seq)) => seq,
+                Ok(None) => continue,
+                Err(err) => {
+                    eprintln!("swarm: cannot verify recovery history: {err}");
+                    continue;
+                }
+            };
+
             let (reply, _) = oneshot::channel();
             let job = ActionJob {
-                action: Action::Recover(failure.clone()),
+                action: Action::Recover(failure.clone(), seq),
                 reply,
             };
             if app.actions.try_send(job).is_err() {
@@ -253,6 +264,18 @@ impl Route {
 }
 
 impl Failure {
+    fn observe(&self, db: &rusqlite::Connection) -> rusqlite::Result<Option<i64>> {
+        let continued: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session WHERE continuation_of=?1)",
+            [&self.session],
+            |row| row.get(0),
+        )?;
+        if continued {
+            return Ok(None);
+        }
+        crate::cli::worker_message_seq(db, &self.session, &self.agent).map(Some)
+    }
+
     fn marker(&self, root: &Path, session: &str) -> Result<PathBuf, ApiError> {
         if crate::cli::valid_session_id(session).is_err()
             || !swarm::bus::valid_agent_id(&self.agent)
@@ -262,23 +285,23 @@ impl Failure {
         Ok(root.join(format!("runs/{session}/{}.profile.json", self.agent)))
     }
 
-    pub(super) async fn retire(&self, app: &App) -> Result<(), ApiError> {
-        let path = self.marker(&app.root, &self.session)?;
-        // Do not let a restart or archiving the successor replay an already dispatched turn.
-        tokio::fs::remove_file(path)
-            .await
-            .map_err(|e| conflict(&format!("Could not retire failed turn: {e}")))
-    }
-
-    pub(super) async fn recover(self, app: &App) -> Result<Value, ApiError> {
+    pub(super) async fn recover(self, app: &App, seq: i64) -> Result<Value, ApiError> {
         // Explicit model picks also record the role and runner. Only a matching profile
         // launch marker permits an automatic switch, even if the model names coincide.
-        let result = self.switch(app).await;
+        const RECOVERY_BUDGET: Duration = Duration::from_secs(90);
+        let deadline = tokio::time::Instant::now() + RECOVERY_BUDGET;
+        let result = tokio::time::timeout_at(deadline, self.switch(app, seq))
+            .await
+            .unwrap_or_else(|_| {
+                Err(conflict(
+                    "Recovery timed out. Check the chat before retrying.",
+                ))
+            });
         self.notice(app, &result);
         result.map(|_| Value::Null)
     }
 
-    async fn switch(&self, app: &App) -> Result<(String, String), ApiError> {
+    async fn switch(&self, app: &App, seq: i64) -> Result<(String, String), ApiError> {
         let path = self.marker(&app.root, &self.session)?;
         let bytes = tokio::fs::read(path)
             .await
@@ -305,20 +328,16 @@ impl Failure {
             };
 
             register_continue(app, &body)?;
-            let started = execute_continue(app, body).await?;
+            let mut registration = RecoveryRegistration(Some((app, &self.session)));
+            let started = execute_continue(app, body).await;
+            registration.0 = None;
+            let started = started?;
             started["session"]
                 .as_str()
                 .ok_or_else(|| conflict("No continuation session"))?
                 .to_owned()
         } else {
-            tokio::time::timeout(
-                Duration::from_secs(90),
-                self.replace_worker(app, &call, &route, &next),
-            )
-            .await
-            .map_err(|_| {
-                conflict("Worker fallback timed out; check the worker before retrying")
-            })??;
+            self.replace_worker(app, &call, &route, &next, seq).await?;
 
             return Ok((self.session.clone(), label(&next)));
         };
@@ -367,15 +386,63 @@ impl Failure {
 
 mod worker;
 
+pub(super) async fn recovery_rows(log: &Log) -> Result<Vec<Row>, ApiError> {
+    let end = row_offsets(&log.path, 1, None)
+        .map_err(|_| conflict("Cannot read the current transcript"))?
+        .1;
+    let state = read_row_window(log, 0, end, false).await?;
+    let length = tokio::fs::metadata(&log.path)
+        .await
+        .map_err(|_| conflict("Cannot verify the current transcript"))?
+        .len();
+    if end != length {
+        return Err(conflict(
+            "The transcript is incomplete or changing. Check it before resuming.",
+        ));
+    }
+
+    if state
+        .records
+        .values()
+        .any(|record| matches!(record.event.event, view::event::Event::Image { .. }))
+    {
+        return Err(conflict(
+            "The history includes images. Resume manually with the original attachments.",
+        ));
+    }
+    Ok(state.unfolded_rows())
+}
+
+// A deadline can cancel execute_continue before its normal deregistration.
+struct RecoveryRegistration<'a>(Option<(&'a App, &'a str)>);
+impl Drop for RecoveryRegistration<'_> {
+    fn drop(&mut self) {
+        if let Some((app, id)) = self.0 {
+            app.handoffs.lock().unwrap().remove(id);
+            app.hub.lock().unwrap().publish(Frame::new(
+                "handoff",
+                json!({
+                    "old_session":id,"phase":"failed","canCancel":false,
+                    "error":"Recovery interrupted. Check the chat before retrying."
+                }),
+                None,
+            ));
+        }
+    }
+}
+
 pub(super) async fn wait_ready(
     app: &App,
     call: &CliCall,
     agent: &str,
     pane: &str,
 ) -> Result<(), ApiError> {
-    tokio::time::timeout(Duration::from_secs(30), async {
+    const READY_BUDGET: Duration = Duration::from_secs(30);
+    const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+    tokio::time::timeout(READY_BUDGET, async {
         loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
             let listing = run_cli(app, call.args(&["agents", "--json"]), None).await?;
             let rows: Value =
                 serde_json::from_str(&listing).map_err(|_| conflict("Invalid runner listing"))?;
@@ -409,6 +476,10 @@ impl Failure {
         self.check_current(row)?;
         current_source(app, &self.session)?;
         let db = read_connection(&app.root)?;
+        if self.observe(&db)?.is_none() {
+            return Err(conflict("The chat already has a continuation"));
+        }
+
         let pending: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent WHERE session_id=?1 AND id<>?2 AND pane_id IS NOT NULL)
                 OR EXISTS(SELECT 1 FROM message AS m WHERE m.session_id=?1 AND m.recipient_id=?2

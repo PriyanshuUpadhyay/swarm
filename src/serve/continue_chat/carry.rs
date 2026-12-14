@@ -2,6 +2,21 @@
 
 use super::*;
 
+pub(super) async fn current_log_stamp(
+    app: &App,
+    old: &str,
+) -> Result<(PathBuf, u64, std::time::SystemTime), ApiError> {
+    let log = resolve_log(&app.root, old, "chair")?;
+    let info = tokio::fs::metadata(&log.path)
+        .await
+        .map_err(|_| unreadable_handoff_log())?;
+    Ok((
+        log.path,
+        info.len(),
+        info.modified().map_err(|_| unreadable_handoff_log())?,
+    ))
+}
+
 pub(super) async fn prepare_carry(
     app: &App,
     body: &mut ContinueChat,
@@ -34,6 +49,7 @@ pub(super) async fn prepare_carry(
             let mut text = Vec::new();
             for row in chain {
                 let required = body.recovery.is_some() && row.id == *old;
+
                 let log = match resolve_link_log(&row) {
                     Ok(log) => log,
                     Err(err)
@@ -49,7 +65,12 @@ pub(super) async fn prepare_carry(
                     Err(err) => return Err(err),
                 };
 
-                let rows = read_handoff_log(&log).await?;
+                let rows = if body.recovery.is_some() {
+                    fallback::recovery_rows(&log).await?
+                } else {
+                    read_handoff_log(&log).await?
+                };
+
                 if required
                     && !rows
                         .iter()

@@ -3,7 +3,11 @@
 use super::*;
 
 mod replacement;
-pub(crate) use replacement::{FailedPane, FailedTurn, pi_worker_id, replacement_runner};
+#[cfg(feature = "serve")]
+pub(crate) use replacement::worker_message_seq;
+pub(crate) use replacement::{FailedPane, FailedTurn, replacement_runner};
+mod staged;
+pub(crate) use staged::{pane_marker, pi_worker_id, record_staged_exit};
 
 /// State timestamps have one-second precision. Bind the exact error without exposing it in argv.
 pub(crate) fn failure_digest(detail: &str) -> String {

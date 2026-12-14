@@ -9,6 +9,7 @@ impl Failure {
         call: &CliCall,
         route: &Route,
         next: &Runner,
+        seq: i64,
     ) -> Result<(), ApiError> {
         let listing = run_cli(app, call.args(&["agents", "--json"]), None).await?;
         let rows: Value =
@@ -19,6 +20,7 @@ impl Failure {
             .ok_or_else(|| conflict("Worker no longer present"))?;
         self.check_current(row)?;
 
+        const HISTORY_BYTES: u64 = 16 * 1024 * 1024;
         let log = stored_log(&app.root, &self.session, &self.agent, false)?;
         let context = match log {
             Some(log) => {
@@ -26,14 +28,14 @@ impl Failure {
                     .await
                     .map_err(|_| conflict("Cannot read worker log"))?
                     .len()
-                    > 16 * 1024 * 1024
+                    > HISTORY_BYTES
                 {
                     return Err(conflict(
                         "Worker history exceeds 16 MiB; resume manually with the full log",
                     ));
                 }
 
-                handoff::chat_text(&read_handoff_log(&log).await?)
+                handoff::chat_text(&recovery_rows(&log).await?)
             }
             None => None,
         };
@@ -70,6 +72,8 @@ impl Failure {
             &self.profile,
             "--replace-failed-pane",
             &self.pane,
+            "--failed-seq",
+            &seq.to_string(),
             "--failed-at",
             &at.to_string(),
             "--cwd",

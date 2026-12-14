@@ -66,7 +66,12 @@ pub fn chat_text(rows: &[Row]) -> Option<String> {
                 }
             }
 
-            RowKind::Question if row.id.ends_with(":ask") => text.push(format!("Question: {body}")),
+            RowKind::Question if row.id.ends_with(":ask") => {
+                text.push(format!("Question: {body}"));
+                if let Some(choices) = &row.detail {
+                    text.push(format!("Option descriptions (not selections):\n{choices}"));
+                }
+            }
             RowKind::Result if row.id.ends_with(":answer") => {
                 text.push(format!("Owner answer: {body}"))
             }

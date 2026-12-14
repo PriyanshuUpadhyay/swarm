@@ -42,6 +42,10 @@ impl Bus<'_> {
         if !swarm::store::rering_due(connection, session_id, agent, RERING_UNSEEN_AFTER_SECS)? {
             return Ok(None);
         }
+        if handoff_held(self.root, session_id, agent, pane) {
+            return Ok(None);
+        }
+
         // Read before the ring: once the ring stores `unconfirmed`, no pass finds it again, so an
         // error after it would drop the chair's line. Only a waiting ring has a result to report.
         let chair = match proof {

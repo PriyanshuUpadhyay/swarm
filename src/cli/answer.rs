@@ -59,13 +59,20 @@ pub(crate) fn answer(
         if let Some(raw) = &answers_json {
             let batch: swarm::question::QuestionBatchAnswer = serde_json::from_str(raw)
                 .map_err(|error| format!("swarm: invalid answers JSON: {error}"))?;
-            return swarm::question::answer_request(root, &session, agent_id, req_id, &batch);
+            return swarm::question::answer_request(
+                connection, root, &session, agent_id, req_id, &batch,
+            );
         }
+
         if let Some(text) = &text {
-            return swarm::question::answer_single_text(root, &session, agent_id, req_id, text);
+            return swarm::question::answer_single_text(
+                connection, root, &session, agent_id, req_id, text,
+            );
         }
         let choice = choice.ok_or("swarm: give a choice, --text, or --answers")?;
-        return swarm::question::answer_single_choice(root, &session, agent_id, req_id, choice);
+        return swarm::question::answer_single_choice(
+            connection, root, &session, agent_id, req_id, choice,
+        );
     }
 
     if answers_json.is_some() {

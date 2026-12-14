@@ -338,6 +338,11 @@ pub(super) async fn execute_continue_timed(
             remember_started_model(app, old).await;
             return Ok(resumed);
         }
+        let original = if body.recovery.is_some() {
+            Some(carry::current_log_stamp(app, old).await?)
+        } else {
+            None
+        };
         let first = tokio::select! {
             biased;
             _ = cancelled.changed() => return Err(error(StatusCode::CONFLICT, "model switch cancelled")),
@@ -359,8 +364,10 @@ pub(super) async fn execute_continue_timed(
                     let pane = swarm::store::require_pane(&read_connection(&app.root)?,session,"orchestrator")?;
                     fallback::wait_ready(app, &next, "orchestrator", &pane).await?;
                     failure.check_chair(app, &chair_agent(app, &call).await?)?;
-                    delivery.args.extend(["--handoff-pane".into(), pane]);
-                    failure.retire(app).await?;
+                    if original != Some(carry::current_log_stamp(app, old).await?) {
+                        return Err(error(StatusCode::CONFLICT,"The transcript changed during recovery. Check it before resuming."));
+                    }
+                    delivery.args.extend(["--handoff-pane".into(), pane, "--handoff-source".into(), old.clone()]);
                 }
 
                 continue_phase(app, &body, "delivering")?;

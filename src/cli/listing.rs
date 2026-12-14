@@ -286,7 +286,8 @@ fn collect_agents(
 
         let swarm_question = (alive != Some(false))
             .then(|| swarm_questions.remove(&row.id))
-            .flatten();
+            .flatten()
+            .filter(|request| request.pane == row.pane);
         if let Some(request) = &swarm_question {
             screen = Some(AgentState::waiting(Some(WaitKind::Question)));
             prompt = Some(swarm::question::to_prompt(request));

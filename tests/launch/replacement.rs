@@ -29,11 +29,11 @@ fn failed_profile_worker(name: &str) -> (Home, String, rusqlite::Connection, i64
 
     std::fs::write(
         home.join(".swarm/adapters/fake.conf"),
-        "self = printf chair\n\
+        "self = if test \"$SWARM_AGENT_ID\" = seat; then printf pane-next; else printf chair; fi\n\
          spawn = if test -f \"$HOME/spawned\"; then printf pane-next; else touch \"$HOME/spawned\"; printf pane-old; fi; printf 'spawn\\n' >> \"$HOME/adapter-events\"\n\
-         ring = true\n\
+         ring = if test -f \"$HOME/exit-on-ring\"; then SWARM_AGENT_ID=seat \"$SWARM_EXE\" exited && printf 'exited\\n' >> \"$HOME/adapter-events\"; fi; true\n\
          list = printf 'chair pane-old pane-next'\n\
-         close = printf 'close:%s\\n' \"$SWARM_PANE\" >> \"$HOME/adapter-events\"\n\
+         close = printf 'close:%s\\n' \"$SWARM_PANE\" >> \"$HOME/adapter-events\"; test ! -f \"$HOME/fail-close\"\n\
          capture = cat \"$HOME/screen\"\n\
          screen = cat \"$HOME/screen\"\n",
     )
@@ -85,6 +85,8 @@ fn replace_failed_worker(home: &Path, session: &str, at: i64) -> Output {
         "pane-old",
         "--failed-at",
         &timestamp,
+        "--failed-seq",
+        "-1",
         "--failed-detail-sha256",
         &digest,
     ];
@@ -130,6 +132,84 @@ fn a_failed_profile_worker_reuses_its_id_on_the_next_runner() {
         script.contains("'agy' '--model' 'gemini-3-pro'"),
         "{script}"
     );
+}
+
+#[test]
+fn a_message_in_the_failure_second_prevents_replacement() {
+    let (home, session, connection, at) = failed_profile_worker("replace-newer-message");
+    connection
+        .execute(
+            "INSERT INTO message(session_id,seq,sender_id,recipient_id,kind,body_path,created_at)
+             VALUES(?1,0,'orchestrator','seat','ask','0.txt',?2)",
+            (&session, at),
+        )
+        .unwrap();
+
+    let output = replace_failed_worker(&home, &session, at);
+    assert!(!output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        std::fs::read_to_string(home.join("adapter-events")).unwrap(),
+        "spawn\n"
+    );
+}
+
+#[test]
+fn replacement_keeps_an_unsent_draft_in_the_original_pane() {
+    let (home, session, _connection, at) = failed_profile_worker("replace-draft");
+    std::fs::write(home.join("screen"), "───────\nkeep this draft\n───────\n").unwrap();
+
+    let output = replace_failed_worker(&home, &session, at);
+    assert!(!output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        std::fs::read_to_string(home.join("adapter-events")).unwrap(),
+        "spawn\n"
+    );
+}
+
+#[test]
+fn a_staged_exit_preserves_the_original_worker() {
+    let (home, session, connection, at) = failed_profile_worker("replace-early-exit");
+    std::fs::write(home.join("exit-on-ring"), "").unwrap();
+    let script = home.join(format!(".swarm/runs/{session}/seat.sh"));
+    let before = std::fs::read(&script).unwrap();
+
+    let output = replace_failed_worker(&home, &session, at);
+    assert!(!output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        swarm::store::require_pane(&connection, &session, "seat").unwrap(),
+        "pane-old"
+    );
+    assert_eq!(std::fs::read(&script).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(home.join("adapter-events")).unwrap(),
+        "spawn\nspawn\nexited\nclose:pane-next\n"
+    );
+}
+
+#[test]
+fn a_close_error_stops_the_automatic_handoff() {
+    let (home, session, _connection, at) = failed_profile_worker("replace-close-error");
+    std::fs::write(home.join("fail-close"), "").unwrap();
+
+    let output = replace_failed_worker(&home, &session, at);
+    assert!(!output.status.success(), "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(home.join("adapter-events")).unwrap(),
+        "spawn\nspawn\nclose:pane-old\n"
+    );
+
+    let old = swarm(
+        &home,
+        &[
+            ("SWARM_ADAPTER", "fake"),
+            ("SWARM_SESSION_ID", &session),
+            ("SWARM_AGENT_ID", "seat"),
+            ("SWARM_PTY_PANE", "pane-old"),
+        ],
+        &["inbox"],
+    );
+    assert!(!old.status.success(), "the old pane still owns the inbox");
 }
 
 #[test]

@@ -148,9 +148,9 @@ impl Command {
             }
             Commands { provider: Some(provider), .. } => print_json(&swarm::commands::list(provider, &Default::default(), &env::current_dir()?, swarm::profiles::native::deadline(15))),
             Commands { agent_id, provider: None, .. } => pane_commands(&open_store()?, &agent_id.ok_or("swarm: commands needs an agent id")?),
-            Type { agent_id, handoff_pane, flow_followup } => {
+            Type { agent_id, handoff_pane, handoff_source, flow_followup } => {
                 let (root, mut connection) = open_bus()?;
-                type_into(&root, &mut connection, &agent_id, handoff_pane.as_deref(), flow_followup)
+                type_into(&root, &mut connection, &agent_id, handoff_pane.as_deref(), handoff_source.as_deref(), flow_followup)
             }
             Answer { agent_id, prompt_id, choice, text, answers } => {
                 let (root, mut connection) = open_bus()?;
@@ -163,8 +163,12 @@ impl Command {
             Interrupt { agent_id } => {
                 let (root, connection) = open_bus()?;
                 let session = session_id()?;
-                let _ = swarm::question::cancel_for_agent(&root, &session, &agent_id);
                 let pane = swarm::store::require_pane(&connection, &session, &agent_id)?;
+                if in_agent_pane() {
+                    let (_, caller) = identity()?;
+                    worker_mail(&connection, &session, &caller)?.commit()?;
+                }
+                swarm::question::cancel_for_pane(&root, &session, &agent_id, &pane)?;
                 swarm::adapter::load(&root, &adapter_name())?.run("interrupt", &[("pane", &pane)])?;
                 Ok(())
             }
@@ -233,6 +237,8 @@ impl Command {
             Exited => {
                 let (root, mut connection) = open_bus()?;
                 let (session_id, agent_id) = identity()?;
+                let pane = own_pane()?;
+                crate::cli::record_staged_exit(&root, &session_id, &agent_id, &pane)?;
                 // A `run` pane can end before swarm stores it. This runs inside that pane, so the
                 // adapter's `self` names it. An id the session does not hold stays an error.
                 let row = swarm::store::agents(&connection, &session_id)?
@@ -244,7 +250,6 @@ impl Command {
                     return Ok(());
                 }
 
-                let pane = own_pane()?;
                 if row.pane.as_ref().is_some_and(|id| *id != pane) {
                     return Ok(());
                 }
@@ -290,7 +295,10 @@ impl Command {
                 if let Some(hint) = start_hint(&connection, &session_id, &agent_id) {
                     eprintln!("{hint}");
                 }
-                for m in swarm::store::inbox(&connection, &session_id, &agent_id)? {
+                let tx = worker_mail(&connection, &session_id, &agent_id)?;
+                let pending = swarm::store::inbox(&tx, &session_id, &agent_id)?;
+                tx.commit()?;
+                for m in pending {
                     println!("{} {} {} {}", m.seq, m.sender_id, m.kind, m.body_path);
                 }
                 Ok(())

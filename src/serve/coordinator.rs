@@ -54,7 +54,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
                     let mut value =
                         coordinator_snapshot(&app.root, &connection, &listings, &mut last_listings);
                     running.mark(&mut value);
-                    failures.schedule(&app, &value, &listings);
+                    failures.schedule(&app, &connection, &value, &listings);
 
                     let mut hub = app.hub.lock().unwrap();
                     if hub.agents != value {

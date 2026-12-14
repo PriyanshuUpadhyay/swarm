@@ -77,7 +77,12 @@ pub(super) fn stored_log(
         (
             row.log,
             row.provider.and_then(|name| name.known()),
-            Some(crate::pi_worker_id(root, session, agent)),
+            Some(crate::pi_worker_id(
+                root,
+                session,
+                agent,
+                row.pane.as_deref().unwrap_or_default(),
+            )),
         )
     };
 

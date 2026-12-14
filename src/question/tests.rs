@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn replacing_a_pane_retires_its_questions_even_while_the_caller_lives() {
+    use crate::store;
+
+    let root = crate::paths::scratch("question-replacement").unwrap();
+    let db = store::open(&root.join("swarm.db")).unwrap();
+    let session = store::create_session(&db, store::TalkMode::Lane, &root, None, None).unwrap();
+    let agent = "worker";
+    store::add_agent(&db, &session, agent, "code").unwrap();
+    let ask = |pane: &str| {
+        let items = parse_questions_args(&json!({"question":"Ready?", "choices":["Yes"]})).unwrap();
+        add_request(&db, &root, &session, agent, Some(pane.into()), items)
+    };
+
+    // The first pane can ask before spawn returns. An answer can race retirement, too.
+    let old = ask("%1").unwrap();
+    store::set_pane(&db, &session, agent, "%1").unwrap();
+    assert_eq!(active_by_agent(&root, &session).unwrap()[agent].id, old.id);
+    let answered = ask("%1").unwrap();
+    answer_single_text(&db, &root, &session, agent, &answered.id, "private").unwrap();
+
+    store::set_pane(&db, &session, agent, "%2").unwrap();
+    assert!(active_by_agent(&root, &session).unwrap().is_empty());
+    assert!(answer_single_choice(&db, &root, &session, agent, &old.id, 0).is_err());
+    assert!(poll_request(&db, &root, &session, &old).is_err());
+    assert!(poll_request(&db, &root, &session, &answered).is_err());
+
+    let current = ask("%2").unwrap();
+    assert!(ask("%1").is_err());
+    cancel_for_pane(&root, &session, agent, "%1").unwrap();
+    assert_eq!(
+        active_by_agent(&root, &session).unwrap()[agent].id,
+        current.id
+    );
+    answer_single_choice(&db, &root, &session, agent, &current.id, 0).unwrap();
+    assert!(matches!(
+        poll_request(&db, &root, &session, &current).unwrap(),
+        QuestionPoll::Answered(_)
+    ));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn parses_multi_question_mcq_free_text_and_shorthand() {
     let args = json!({
         "questions": [

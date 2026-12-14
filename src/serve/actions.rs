@@ -104,7 +104,7 @@ pub(super) enum Action {
     New(NewChat),
     Resume(ResumeChat),
     Continue(ContinueChat),
-    Recover(fallback::Failure),
+    Recover(fallback::Failure, i64),
     Archived,
     Choices(choices::ChoiceWrite),
     RefreshView,
@@ -209,7 +209,7 @@ impl Action {
     pub(super) fn policy(&self) -> (Option<&str>, bool) {
         match self {
             Self::Send(body) => (Some(&body.session), true),
-            Self::Recover(failure) => (Some(&failure.session), true),
+            Self::Recover(failure, _) => (Some(&failure.session), true),
             Self::Continue(body) => (Some(&body.old_session), true),
             Self::Resume(body) => (Some(&body.session), true),
             Self::Interrupt(body) | Self::Close(body) | Self::PullBack(body) => {

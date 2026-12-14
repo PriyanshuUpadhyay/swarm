@@ -1,5 +1,6 @@
 //! Reuse a failed profile worker's row, never its provider session.
 
+use super::staged::StagedPane;
 use super::*;
 use rusqlite::OptionalExtension;
 use std::fs;
@@ -7,15 +8,17 @@ use std::path::Path;
 use swarm::adapter::Adapter;
 use swarm::config::{Profile, Runner};
 
-pub(crate) fn pi_worker_id(root: &Path, session: &str, agent: &str) -> String {
-    if valid_session_id(session).is_ok()
-        && swarm::bus::valid_agent_id(agent)
-        && let Ok(id) = std::fs::read_to_string(root.join(format!("runs/{session}/{agent}.pi-id")))
-        && let Ok(id) = valid_session_id(&id)
-    {
-        return id;
-    }
-    format!("{session}-{agent}")
+/// The first message in a session has sequence 0. An empty inbox must not match it.
+pub(crate) fn worker_message_seq(
+    db: &rusqlite::Connection,
+    session: &str,
+    agent: &str,
+) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT COALESCE(MAX(seq), -1) FROM message WHERE session_id = ?1 AND recipient_id = ?2",
+        (session, agent),
+        |row| row.get(0),
+    )
 }
 
 /// The app can only request a provider/model/effort tuple, not choose between permission sets.
@@ -39,6 +42,7 @@ pub(crate) fn replacement_runner(
 pub(crate) struct FailedTurn {
     pub(crate) pane: String,
     pub(crate) at: i64,
+    pub(crate) seq: i64,
     pub(crate) detail_sha256: Option<String>,
 }
 
@@ -49,6 +53,7 @@ pub(crate) struct FailedPane<'a> {
     row: swarm::store::AgentRow,
     provider: Provider,
     live_limit: bool,
+    seq: i64,
     // Only one replacement may prepare this seat's script and ACP files at a time.
     _lease: std::fs::File,
     pub(super) deadline: std::time::Instant,
@@ -131,6 +136,8 @@ impl<'a> FailedPane<'a> {
             row,
             provider,
             live_limit,
+            seq: turn.seq,
+
             _lease: lease,
             deadline,
             host: None,
@@ -192,7 +199,9 @@ impl<'a> FailedPane<'a> {
         if archived {
             return Err("swarm: cannot replace a worker in an archived session".into());
         }
-        if newer {
+        // State and send times have one-second precision. Also compare the sequence
+        // observed by serve, including in the same transaction as the swap.
+        if newer || worker_message_seq(db, self.session, &row.id)? != self.seq {
             return Err("swarm: worker received a newer message before replacement".into());
         }
         if !current {
@@ -275,11 +284,27 @@ impl<'a> FailedPane<'a> {
             && screen == AgentState::Working
             && limit.is_some();
 
-        if prompt.is_some()
-            || queue.is_some_and(|queue| !queue.is_empty())
-            || !(terminal_warning || matches!(screen, AgentState::Failed(_) | AgentState::Idle))
-        {
+        if prompt.is_some() {
+            return Err("swarm: worker is waiting for an answer".into());
+        }
+        if queue.is_some_and(|queue| !queue.is_empty()) {
+            return Err("swarm: worker has queued messages".into());
+        }
+        if !(terminal_warning || matches!(screen, AgentState::Failed(_) | AgentState::Idle)) {
             return Err("swarm: the failed worker is no longer idle".into());
+        }
+
+        // ACP workers have no terminal composer. Never close a native pane on a draft.
+        if pty_host::acp_status(&self.route.pane).is_none() {
+            let rows = adapter
+                .capture_within(
+                    &[("pane", &self.route.pane)],
+                    std::time::Duration::from_secs(2),
+                )
+                .ok_or("swarm: cannot read the failed worker's input box")?;
+            if !crate::cli::empty_input(self.provider, &rows) {
+                return Err("swarm: replacement requires an empty worker input box".into());
+            }
         }
         Ok(())
     }
@@ -288,9 +313,20 @@ impl<'a> FailedPane<'a> {
         &self,
         db: &rusqlite::Connection,
         adapter: &Adapter,
-        pane: &str,
+        staged: &StagedPane<'_>,
         launch: swarm::store::LaunchMetadata<'_>,
     ) -> CliResult {
+        let pane = staged.pane;
+        let (session, agent) = (self.session, &self.row.id);
+
+        // The feed can accept a report as soon as the new row becomes visible.
+        if launch.runner.provider == Provider::Pi {
+            let path = pane_marker(self.root, session, agent, pane, "pi-id");
+            swarm::paths::write_atomic(&path, &self.launch_id)?;
+        }
+        crate::cli::hold_handoff(self.root, session, agent, pane)?;
+        let guard = staged.guard_install()?;
+
         // Compare and swap the whole generation under one writer. No adapter or file work here.
         let tx =
             rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
@@ -306,6 +342,7 @@ impl<'a> FailedPane<'a> {
 
         swarm::store::set_launch_metadata(&tx, self.session, &self.row.id, &self.row.role, launch)?;
         tx.commit()?;
+        drop(guard);
         swarm::hud::signal_changed();
         Ok(())
     }
@@ -314,13 +351,13 @@ impl<'a> FailedPane<'a> {
         &self,
         db: &rusqlite::Connection,
         adapter: &Adapter,
-        pane: &str,
+        staged: &StagedPane<'_>,
         launch: swarm::store::LaunchMetadata<'_>,
         command: Option<impl FnOnce() -> CliResult<String>>,
     ) -> CliResult {
         let Some(command) = command else {
             // ACP completes its handshake in spawn, without a shell command.
-            return self.install(db, adapter, pane, launch);
+            return self.install(db, adapter, staged, launch);
         };
 
         // The shell can source the script after ring returns. Keep its stable path and
@@ -336,9 +373,9 @@ impl<'a> FailedPane<'a> {
 
         let installed = (|| {
             // Only the launch command goes here. Serve sends the handoff after readiness.
-            ring_launch(adapter, pane, &command()?)?;
-            self.verify_pane(adapter, Some(pane))?;
-            self.install(db, adapter, pane, launch)
+            ring_launch(adapter, staged.pane, &command()?)?;
+            self.verify_pane(adapter, Some(staged.pane))?;
+            self.install(db, adapter, staged, launch)
         })();
 
         if installed.is_err() {
@@ -369,12 +406,13 @@ impl<'a> FailedPane<'a> {
             return Err("swarm: adapter did not create a new worker pane".into());
         }
 
-        let provider = launch.runner.provider;
+        let (session, agent) = (self.session, &self.row.id);
         let prepared = (|| -> CliResult<_> {
+            let staged = StagedPane::begin(self.root, session, agent, &pane)?;
             self.verify_pane(adapter, Some(&pane))?;
             self.verify_store(db, adapter)?;
             self.verify_ownership(db, adapter, &pane)?;
-            self.start_and_install(db, adapter, &pane, launch, command)
+            self.start_and_install(db, adapter, &staged, launch, command)
         })();
 
         // The committed row determines which pane may still report or receive work.
@@ -384,20 +422,21 @@ impl<'a> FailedPane<'a> {
             &pane
         };
 
-        if let Err(error) = self
+        let closed = self
             .verify_ownership(db, adapter, retired)
-            .and_then(|()| adapter.run("close", &[("pane", retired)]))
-        {
-            eprintln!("swarm: could not close unused pane {retired}: {error}");
+            .and_then(|()| adapter.run("close", &[("pane", retired)]));
+        if let Err(error) = prepared {
+            if let Err(close_error) = closed {
+                eprintln!("swarm: could not close staged pane {retired}: {close_error}");
+            }
+            return Err(error);
         }
-        prepared?;
 
-        let (session, agent) = (self.session, &self.row.id);
+        // The new pane owns the row. Keep its handoff on hold if retirement failed.
         clear_live_files(self.root, session, agent);
-        if provider == Provider::Pi {
-            let path = self.root.join(format!("runs/{session}/{agent}.pi-id"));
-            swarm::paths::write_atomic(&path, &self.launch_id)?;
-        }
+        closed.map_err(|error| {
+            format!("swarm: could not close old pane {retired}; handoff stopped: {error}")
+        })?;
         Ok(pane)
     }
 }

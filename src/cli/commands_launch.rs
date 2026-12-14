@@ -49,6 +49,7 @@ pub(crate) fn launch(
         role,
         replace_failed_pane,
         failed_at,
+        failed_seq,
         failed_detail_sha256,
         provider: mut requested_provider,
         model,
@@ -147,9 +148,11 @@ pub(crate) fn launch(
         if !matches!(account, AccountPick::Auto) {
             return Err("swarm: a replacement requires automatic account selection".into());
         }
+
         let turn = FailedTurn {
             pane,
             at: failed_at.ok_or("swarm: replacement needs --failed-at")?,
+            seq: failed_seq.ok_or("swarm: replacement needs --failed-seq")?,
             detail_sha256: failed_detail_sha256,
         };
         Some(FailedPane::check(

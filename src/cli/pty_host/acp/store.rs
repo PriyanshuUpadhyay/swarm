@@ -14,6 +14,11 @@ pub(super) fn clear_exited_pane(ctx: &StoreCtx) {
     if ctx.session.is_empty() || ctx.agent.is_empty() {
         return;
     }
+    if let Err(err) = crate::cli::record_staged_exit(&ctx.root, &ctx.session, &ctx.agent, &ctx.pane)
+    {
+        eprintln!("swarm: cannot record staged ACP exit: {err}");
+    }
+
     let db = ctx.root.join("swarm.db");
     if !db.is_file() {
         return;

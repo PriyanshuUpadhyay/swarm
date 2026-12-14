@@ -22,6 +22,27 @@ pub(crate) struct Bus<'a> {
     adapter: CliResult<Cow<'a, Adapter>>,
 }
 
+/// Read or acknowledge only while this pane still owns its inbox.
+pub(crate) fn worker_mail<'a>(
+    db: &'a rusqlite::Connection,
+    session: &str,
+    agent: &str,
+) -> CliResult<rusqlite::Transaction<'a>> {
+    let origin = (agent != "orchestrator")
+        .then(super::hooks::report_pane)
+        .flatten();
+    if agent != "orchestrator" && origin.is_none() && in_agent_pane() {
+        return Err("swarm: cannot verify the worker pane".into());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(pane) = origin
+        && !swarm::store::pane_matches(&tx, session, agent, Some(&pane), true)?
+    {
+        return Err("swarm: this pane no longer owns the worker inbox".into());
+    }
+    Ok(tx)
+}
+
 impl<'a> Bus<'a> {
     pub(crate) fn new(
         conn: &'a mut Connection,
@@ -85,9 +106,15 @@ impl<'a> Bus<'a> {
             .pane
             .clone()
             .ok_or_else(|| format!("swarm: {recipient} has no pane; nothing would ring it"))?;
-        let seq = swarm::store::send_message(
-            connection, root, session_id, sender, &recipient, &kind, body,
-        )?;
+        // Sweeps also deliver notices on behalf of other agents, not from their panes.
+        let tx = if std::env::var("SWARM_AGENT_ID").as_deref() == Ok(sender) {
+            worker_mail(connection, session_id, sender)?
+        } else {
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?
+        };
+        let seq =
+            swarm::store::insert_message(&tx, root, session_id, sender, &recipient, &kind, body)?;
+        tx.commit()?;
         self.ring_stored(&recipient, &pane, seq, proof);
         Ok(seq)
     }
@@ -95,6 +122,9 @@ impl<'a> Bus<'a> {
     /// Ring a stored message unless the recipient already has a rung unread one.
     pub(crate) fn ring_stored(&self, recipient: &str, pane: &str, seq: i64, proof: Proof) {
         let (connection, session_id) = (&*self.conn, self.session);
+        if handoff_held(self.root, session_id, recipient, pane) {
+            return;
+        }
         // The message is stored now, so a failed ring mark only warns: the row stays unrung, a later
         // re-ring rings it, and a caller such as `report` does not send it a second time.
         let mark = || -> CliResult<Option<i64>> {
@@ -119,8 +149,11 @@ impl<'a> Bus<'a> {
 
     pub(crate) fn ack(&self, agent_id: &str, seq: i64) -> CliResult {
         let (connection, session_id) = (&*self.conn, self.session);
-        swarm::store::ack(connection, session_id, seq, agent_id)?;
+        let tx = worker_mail(connection, session_id, agent_id)?;
+        swarm::store::ack(&tx, session_id, seq, agent_id)?;
+        tx.commit()?;
         if let Some(pane) = swarm::store::pane_of(connection, session_id, agent_id)?
+            && !handoff_held(self.root, session_id, agent_id, &pane)
             && swarm::store::has_unrung_unread(connection, session_id, agent_id)?
         {
             let rung_at = unix_now()?;

@@ -114,6 +114,7 @@ pub(crate) fn type_into(
     connection: &mut rusqlite::Connection,
     agent_id: &str,
     handoff_pane: Option<&str>,
+    handoff_source: Option<&str>,
     flow_followup: bool,
 ) -> CliResult {
     let ready_by = Instant::now() + RING_READY_TIMEOUT;
@@ -139,14 +140,29 @@ pub(crate) fn type_into(
     }
 
     if let Some(expected) = handoff_pane {
-        if pane != expected
-            || swarm::question::active_by_agent(root, &session_id)?.contains_key(agent_id)
-        {
-            return Err("swarm: handoff pane changed or has an owner question".into());
+        if pane != expected {
+            return Err("swarm: handoff pane changed".into());
+        }
+        if swarm::question::active_by_agent(root, &session_id)?.contains_key(agent_id) {
+            return Err("swarm: answer the pending owner question before handoff".into());
         }
         let provider = swarm::store::provider_of(connection, &session_id, agent_id)?
             .ok_or("swarm: unknown handoff provider")?;
         require_empty_composer(&adapter, &pane, provider)?;
+        if let Some(source) = handoff_source {
+            let old = valid_session_id(source)?;
+            if agent_id != "orchestrator" || old == session_id {
+                return Err("swarm: invalid chair handoff source".into());
+            }
+
+            // All no-send checks passed. A timeout during ring cannot prove that Enter failed.
+            let path = root.join(format!("runs/{old}/orchestrator.profile.json"));
+            let route: ProfileRoute = serde_json::from_slice(&std::fs::read(&path)?)?;
+            if swarm::store::require_pane(connection, &old, agent_id)? != route.pane {
+                return Err("swarm: the source chair changed before handoff".into());
+            }
+            std::fs::remove_file(path)?;
+        }
     }
 
     // Marked before typing, which takes a second or more, so the row turns at once.
@@ -184,7 +200,38 @@ pub(crate) fn type_into(
     if typed.is_err() {
         swarm::store::mark_sent(connection, &session_id, agent_id, None)?;
     }
+    if typed.is_ok()
+        && handoff_held(root, &session_id, agent_id, &pane)
+        && let Err(err) = std::fs::remove_file(handoff_path(root, &session_id, agent_id, &pane))
+    {
+        eprintln!("swarm: could not release the handoff hold: {err}");
+    }
     typed
+}
+
+fn handoff_path(
+    root: &std::path::Path,
+    session: &str,
+    agent: &str,
+    pane: &str,
+) -> std::path::PathBuf {
+    crate::cli::pane_marker(root, session, agent, pane, "pending")
+}
+
+pub(crate) fn hold_handoff(
+    root: &std::path::Path,
+    session: &str,
+    agent: &str,
+    pane: &str,
+) -> CliResult {
+    swarm::paths::write_atomic(&handoff_path(root, session, agent, pane), "handoff")?;
+    Ok(())
+}
+
+pub(crate) fn handoff_held(root: &std::path::Path, session: &str, agent: &str, pane: &str) -> bool {
+    handoff_path(root, session, agent, pane)
+        .try_exists()
+        .unwrap_or(true)
 }
 
 fn require_empty_composer(
@@ -192,11 +239,19 @@ fn require_empty_composer(
     pane: &str,
     provider: Provider,
 ) -> CliResult {
-    let Some(((AgentState::Idle | AgentState::Done { .. }, None, queue), None)) =
+    let ((state, prompt, queue), limit) =
         read_listing_screen(adapter, pane, Some(provider), None, None)
-    else {
-        return Err("swarm: handoff requires an idle pane without a question".into());
-    };
+            .ok_or("swarm: cannot read the handoff pane")?;
+    if prompt.is_some() {
+        return Err("swarm: handoff paused for a question".into());
+    }
+    if limit.is_some() {
+        return Err("swarm: handoff runner has reached its usage limit".into());
+    }
+    if !matches!(state, AgentState::Idle | AgentState::Done { .. }) {
+        return Err("swarm: handoff runner is not idle".into());
+    }
+
     if queue.is_some_and(|items| !items.is_empty()) {
         return Err("swarm: queued messages are waiting; handoff not sent".into());
     }
@@ -214,7 +269,7 @@ fn require_empty_composer(
 }
 
 // A fresh native CLI can draw a hint in the empty box and status below it.
-fn empty_input(provider: Provider, rows: &str) -> bool {
+pub(crate) fn empty_input(provider: Provider, rows: &str) -> bool {
     let Some(text) = swarm::screen::composer(provider, rows) else {
         return false;
     };

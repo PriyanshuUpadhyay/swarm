@@ -37,6 +37,22 @@ export class AppStream {
       this.app.notes.continueNotes(links);
     }
 
+    // Hidden columns have no subscription and miss a replacement's reset frame.
+    if (previous) {
+      for (const chat of this.app.chats.values()) {
+        if (chat.agent === "chair") continue;
+        const pane = (snapshot: Snapshot) => Object.hasOwn(snapshot.agents, chat.sessionId)
+          ? snapshot.agents[chat.sessionId].find((a) => a.id === chat.agent)?.pane
+          : undefined;
+        if (pane(snap) && pane(previous) !== pane(snap)) {
+          this.app.pending.delete(chat.key);
+          this.app.readers.delete(chat.id);
+          this.app.reading.newChat(chat.sessionId, chat.agent);
+          this.app.sentKeys = "";
+        }
+      }
+    }
+
     this.app.life?.reconcileRunPicks(snap);
     // A card stays busy until its question goes; the same question shown again is a new ask.
     for (const [id, input] of this.app.inputs)
