@@ -100,6 +100,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
         drop(app);
         let mut last = None;
         let mut gate = BumpGate::default();
+
         loop {
             let Some(app) = weak.upgrade() else {
                 break;
@@ -107,6 +108,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
             if app.stopped.load(Ordering::Relaxed) {
                 break;
             }
+
             let mut changed = false;
             match connection.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0)) {
                 Ok(version) => {
@@ -115,9 +117,11 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
                 }
                 Err(err) => eprintln!("swarm serve: data_version: {err}"),
             }
+
             if gate.take(changed, std::time::Instant::now()) {
                 app.hub.lock().unwrap().bump();
             }
+
             drop(app);
             std::thread::sleep(Duration::from_millis(200));
         }

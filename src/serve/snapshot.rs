@@ -34,12 +34,14 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         let is_archived = row.archived_at.is_some();
         let cwd = row.cwd.clone();
         let chair_log = chair_log(&row, is_archived);
+
         if row.chair_log.as_deref().is_none_or(str::is_empty)
             && let (Some(log), Some(provider), Some(id)) =
                 (&chair_log, &row.chair_provider, &row.chair_id)
         {
             found.push((row.id.clone(), provider.clone(), id.clone(), log.clone()));
         }
+
         let session = swarm::bus::Session {
             id: row.id,
             talk_mode: row.talk_mode,
@@ -57,6 +59,7 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
             archived_at_s: row.archived_at,
         };
         let mut session = serde_json::to_value(session)?;
+
         let mut directories = app.directories.lock().unwrap();
         let (project, workspace) = directories.entry(cwd.clone()).or_insert_with(|| {
             let git = |flag: &str| {
@@ -78,6 +81,7 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         });
         session["project"] = json!(project);
         session["workspace"] = json!(workspace);
+
         if is_archived {
             archived.push(session);
         } else {
@@ -101,12 +105,20 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
 }
 
 /// Stores the chair logs this snapshot found by id, so later snapshots read them from the row
-/// and skip the provider's log folders. A failed write only costs the next snapshot a search.
+/// and skip the provider's log folders. All go in one transaction, as after an upgrade one
+/// snapshot finds a log for each live chat. A failed write only costs the next snapshot a search.
 fn store_found_logs(root: &Path, found: &[(String, String, String, String)]) {
-    let stored = swarm::store::open(&root.join("swarm.db")).and_then(|db| {
-        found.iter().try_for_each(|(session, provider, id, log)| {
-            swarm::store::store_found_chair_log(&db, session, (provider, id), Path::new(log))
-        })
+    let stored = swarm::store::open(&root.join("swarm.db")).and_then(|mut db| {
+        let transaction = db.transaction()?;
+        for (session, provider, id, log) in found {
+            swarm::store::store_found_chair_log(
+                &transaction,
+                session,
+                (provider, id),
+                Path::new(log),
+            )?;
+        }
+        Ok(transaction.commit()?)
     });
     if let Err(err) = stored {
         eprintln!("swarm serve: could not store a chair log: {err}");
