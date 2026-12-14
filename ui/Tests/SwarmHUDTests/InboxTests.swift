@@ -96,6 +96,13 @@ import Testing
     #expect(playsSound(inbox, new: popupItems(new, swarmInFront: true)))
 }
 
+@MainActor
+@Test func hudDoesNotJoinFullScreenWindows() {
+    let behavior = AppDelegate().collectionBehavior
+    #expect(!behavior.contains(.fullScreenAuxiliary))
+    #expect(behavior.contains(.canJoinAllSpaces))
+}
+
 @Test func focusStateCombinesControlCenterAndNotificationsWithoutFalseHides() {
     // "When Active" (18 or unset) reflects the Focus status item; "Always Show" (2) and "Don't Show" (8) are unknown.
     #expect(DoNotDisturbState.controlCenterActive(focusModesSetting: 18, statusItemVisible: true) == true)

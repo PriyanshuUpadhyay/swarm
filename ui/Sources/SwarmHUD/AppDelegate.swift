@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // The exact set is re-asserted after unlock and during wedge recovery (AppDelegateRecovery.swift).
     let collectionBehavior: NSWindow.CollectionBehavior = [
-        .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
+        .canJoinAllSpaces, .fullScreenNone, .stationary, .ignoresCycle,
     ]
     /// Hover opens the card only once the cursor rests this long, so a cursor that passes the notch
     /// on its way to the menu bar or a tab does not open it.
@@ -49,7 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// macOS Focus / Do Not Disturb tracking (AppDelegateFocus.swift).
     var focus = DoNotDisturbState()
     var focusTimer: Timer?
-    var hiddenForFocus = false
+    var presentationObserver: NSKeyValueObservation?
+    var hudHidden = false
+    var shouldHideHUD: Bool {
+        focus.isActive || NSApp.currentSystemPresentationOptions.contains(.fullScreen)
+    }
     private var phaseTimer: Timer?
     private var clickThrough: Bool?
 
@@ -81,9 +85,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MainActor.assumeIsolated { self.schedulePhaseChange() }
             }
         }
+        presentationObserver = NSApp.observe(\.currentSystemPresentationOptions) { [weak self] _, _ in
+            Task { @MainActor in self?.syncHUDVisibility() }
+        }
         startFocusMonitor()
-        if focus.isActive {
-            hiddenForFocus = true
+        if shouldHideHUD {
+            hudHidden = true
             setClickThrough(true)
         } else {
             panel.orderFrontRegardless()
@@ -137,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.toggleFromKeyboard = { [weak self] in self?.toggleFromKeyboard() }
         model.closeHUD = { [weak self] in self?.closeFromClick() }
         model.swarmInFront = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "io.github.priyanshuupadhyay.swarm" }
+        model.isFullScreen = { NSApp.currentSystemPresentationOptions.contains(.fullScreen) }
         model.isDoNotDisturb = { [weak self] in self?.refreshFocus() ?? false }
 
         // The popup takes no focus, so VoiceOver hears its new line as an announcement.
@@ -210,7 +218,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func unlocked() {
         // A new unlock earns new tries, so a slow wake that used them all does not hide the HUD for good.
         wedgeRecoveries = 0
-        guard !refreshFocus() else { return }
+        refreshFocus()
+        guard !shouldHideHUD else { return }
         reassertCollectionBehavior()
         scheduleVisibilityCheck()
     }
@@ -247,7 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// a popup only on the notch row, which is as wide as the closed wings, not the wider popup.
     private func hoverMayOpen() -> Bool {
         let cursor = NSEvent.mouseLocation
-        guard panel.isVisible, !focus.isActive, !model.isOpen, !hoverHeld, hoverRectInScreen().contains(cursor) else { return false }
+        guard panel.isVisible, !shouldHideHUD, !model.isOpen, !hoverHeld, hoverRectInScreen().contains(cursor) else { return false }
         guard model.popup != nil else { return true }
         let visible = visibleRectInScreen()
         return cursor.y >= visible.maxY - model.notch.height && abs(cursor.x - visible.midX) <= model.closedSize.width / 2
@@ -311,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setOpen(_ open: Bool) {
-        if open, focus.isActive { return }
+        if open, shouldHideHUD { return }
         guard model.isOpen != open else { return }
         pendingOpen?.cancel(); pendingOpen = nil
         model.isOpen = open
@@ -327,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // next keys would come here, not to their app; ordering it out and in hands it back.
             if panel.isKeyWindow {
                 panel.orderOut(nil)
-                if !focus.isActive { panel.orderFrontRegardless() }
+                if !shouldHideHUD { panel.orderFrontRegardless() }
             }
         }
         mouseMoved()
@@ -352,7 +361,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func toggleFromKeyboard() {
-        guard !refreshFocus() else { return }
+        refreshFocus()
+        guard !shouldHideHUD else { return }
         if keyOpen { closeFromKeyboard(); return }
         pendingClose?.cancel(); pendingClose = nil
         keyOpen = true

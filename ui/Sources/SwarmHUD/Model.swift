@@ -72,6 +72,7 @@ final class UsageModel {
     @ObservationIgnored var swarmInFront: (() -> Bool)?
     /// Set by the app delegate: a macOS Focus mode (such as Do Not Disturb) is active.
     @ObservationIgnored var isDoNotDisturb: (() -> Bool)?
+    @ObservationIgnored var isFullScreen: (() -> Bool)?
     /// ⌃⌥⇧⌘U was registered; another app may hold it.
     var hotKeyReady = false
     /// A theme the owner pinned from the menu; nil follows the clock.
@@ -222,7 +223,7 @@ final class UsageModel {
         if playsSound(inbox, new: new, doNotDisturb: dnd) { chime?() }
         if inbox != self.inbox { self.inbox = inbox }
 
-        if dnd {
+        if dnd || isFullScreen?() == true {
             popup = nil
             return
         }

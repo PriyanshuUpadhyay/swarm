@@ -41,13 +41,13 @@ extension AppDelegate {
 
     @objc private func focusEnabledNotification() {
         focus.updateNotification(true)
-        syncFocusVisibility()
+        syncHUDVisibility()
     }
 
     @objc private func focusDisabledNotification() {
         focus.updateNotification(false)
         focus.updateControlCenter(readControlCenterFocus())
-        syncFocusVisibility()
+        syncHUDVisibility()
         // Control Center may flush its preference slightly after the distributed notification.
         DispatchQueue.main.asyncAfter(deadline: .now() + focusRecheckDelay) { [weak self] in
             _ = self?.refreshFocus()
@@ -62,23 +62,24 @@ extension AppDelegate {
     @discardableResult
     func refreshFocus() -> Bool {
         focus.updateControlCenter(readControlCenterFocus())
-        syncFocusVisibility()
+        syncHUDVisibility()
         return focus.isActive
     }
 
-    func syncFocusVisibility() {
-        if focus.isActive {
-            if !hiddenForFocus || (panel != nil && panel.isVisible) {
-                hiddenForFocus = true
-                hideForFocus()
+    // A Space change hides the panel but only Focus silences the chime.
+    func syncHUDVisibility() {
+        if shouldHideHUD {
+            if !hudHidden || (panel != nil && panel.isVisible) {
+                hudHidden = true
+                hideHUD()
             }
-        } else if hiddenForFocus {
-            hiddenForFocus = false
-            showAfterFocus()
+        } else if hudHidden {
+            hudHidden = false
+            showHUD()
         }
     }
 
-    private func hideForFocus() {
+    private func hideHUD() {
         cancelRest()
         pendingClose?.cancel(); pendingClose = nil
         pendingVisibilityCheck?.cancel(); pendingVisibilityCheck = nil
@@ -90,7 +91,7 @@ extension AppDelegate {
         panel.orderOut(nil)
     }
 
-    private func showAfterFocus() {
+    private func showHUD() {
         wedgeRecoveries = 0
         reposition()
         reassertCollectionBehavior()

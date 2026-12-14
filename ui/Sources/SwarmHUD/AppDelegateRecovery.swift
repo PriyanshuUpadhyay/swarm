@@ -29,7 +29,7 @@ extension AppDelegate {
     }
 
     private func recover(rebuild: Bool) {
-        guard !focus.isActive, wedgeRecoveries < maxWedgeRecoveries else { return }
+        guard !shouldHideHUD, wedgeRecoveries < maxWedgeRecoveries else { return }
         wedgeRecoveries += 1
         if rebuild {
             let frame = panel.frame
@@ -42,7 +42,7 @@ extension AppDelegate {
         }
         panel.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + visibilityCheckDelay) { [weak self] in
-            guard let self, !self.focus.isActive, self.panel.isVisible else { return }
+            guard let self, !self.shouldHideHUD, self.panel.isVisible else { return }
             if self.panelIsOnScreen() { self.wedgeRecoveries = 0 } else { self.recover(rebuild: !rebuild) }
         }
     }
