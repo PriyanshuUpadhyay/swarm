@@ -144,8 +144,9 @@ It needs no other tool.
 - Settings › Accounts in the web UI shows each account's limits. `swarm setup hud` starts the
   notch usage HUD at login, a small helper app that shows the same meters (ADR 0087).
   The HUD hides while an app is in full screen. To hide it and silence its alerts during Do Not
-  Disturb, go to System Settings › Focus › Do Not Disturb › Add Filter. Select Swarm Usage HUD,
-  turn on **Hide Swarm HUD**, and save. Repeat for other Focus modes as needed.
+  Disturb, go to System Settings › Focus › Do Not Disturb › Add Filter. Select SwarmHUD,
+  set **Hide Swarm HUD**, and save. Repeat for other Focus modes as needed. Remove the filter
+  to stop hiding the HUD for that Focus. macOS can supply an off value even when the filter is active.
 
 AGY has no account source yet.
 

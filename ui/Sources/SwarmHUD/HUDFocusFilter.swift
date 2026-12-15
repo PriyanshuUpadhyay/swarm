@@ -7,11 +7,14 @@ struct HUDFocusFilter: SetFocusFilterIntent {
         "Hide the HUD and silence its alerts while this Focus is on."
     )
 
-    @Parameter(title: "Hide Swarm HUD", default: false)
-    var hideHUD: Bool
+    // macOS supplies false even for an active filter. A default would also turn absence into false.
+    @Parameter(title: "Hide Swarm HUD")
+    var hideHUD: Bool?
+
+    private var isConfigured: Bool { hideHUD != nil }
 
     var displayRepresentation: DisplayRepresentation {
-        hideHUD ? "Hide Swarm HUD" : "Use default behavior"
+        isConfigured ? "Hide Swarm HUD" : "Use default behavior"
     }
 
     @MainActor private static var onChange: (@MainActor (Bool) -> Void)?
@@ -38,7 +41,7 @@ struct HUDFocusFilter: SetFocusFilterIntent {
         guard readTask == nil else { return }
         readTask = Task {
             do {
-                let value = try await Self.current.hideHUD
+                let value = try await Self.current.isConfigured
                 guard !Task.isCancelled else { return }
                 publish(value)
             } catch {
@@ -61,7 +64,7 @@ struct HUDFocusFilter: SetFocusFilterIntent {
         // A read started before this change must not overwrite the new value.
         Self.readTask?.cancel()
         Self.readTask = nil
-        Self.publish(hideHUD)
+        Self.publish(isConfigured)
         return .result()
     }
 }

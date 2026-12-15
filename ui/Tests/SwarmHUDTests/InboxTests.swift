@@ -137,8 +137,11 @@ import Testing
     #expect(delegate.shouldHideHUD)
     #expect(delegate.focus.isActive)
 
+    // macOS can supply false for a configured filter. Only an absent parameter ends it.
     filter.hideHUD = false
     _ = try await filter.perform()
+    #expect(delegate.shouldHideHUD)
+    _ = try await HUDFocusFilter().perform()
     #expect(!delegate.shouldHideHUD)
 }
 
