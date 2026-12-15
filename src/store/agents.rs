@@ -242,7 +242,7 @@ pub struct AgentRow {
     pub state_source: Option<Source>,
     /// When the owner last sent it a prompt (`mark_sent`).
     pub sent_at: Option<i64>,
-    /// The chat log its provider's hooks reported; kept after the agent ends.
+    /// The agent's reported or discovered chat log; kept after the agent ends.
     pub log: Option<String>,
     pub profile: Option<String>,
     pub runner: Option<String>,
@@ -335,6 +335,23 @@ pub fn set_launch_metadata(
         ),
     )?;
     Ok(())
+}
+
+/// Discovery runs outside the write lock. A replacement pane or a newer report wins.
+pub fn fill_pi_worker_log(
+    connection: &Connection,
+    session: &str,
+    agent: &str,
+    pane: &str,
+    log: &Path,
+) -> rusqlite::Result<bool> {
+    let changed = connection.execute(
+        "UPDATE agent SET log = ?4
+         WHERE session_id = ?1 AND id = ?2 AND pane_id = ?3 AND provider = 'pi'
+           AND (log IS NULL OR log = '')",
+        (session, agent, pane, log.to_string_lossy()),
+    )?;
+    Ok(changed == 1)
 }
 
 /// Record the chat log a provider hook reported for an agent.

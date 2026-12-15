@@ -276,7 +276,7 @@ fn collect_agents(
 
     let mut chair_row_idle = false;
     let mut agents = Vec::new();
-    for (((mut row, alive), (screen, _)), provider) in
+    for (((mut row, alive), (screen, fresh)), provider) in
         rows.into_iter().zip(alive).zip(screens).zip(providers)
     {
         let (mut screen, mut prompt, queue, usage_limit) = match screen {
@@ -420,6 +420,23 @@ fn collect_agents(
             && !prompt.id.starts_with(swarm::question::PROMPT_ID_PREFIX)
         {
             tag_permission_prompt(root, session_id, &row.id, prompt)?;
+        }
+
+        // Pi can write a transcript without sending a status report. Probe on fresh
+        // screen reads only, and save the first match so later listings skip the scan.
+        if fresh
+            && !for_switch
+            && provider == Some(Provider::Pi)
+            && chair.as_ref() != Some(&row.id)
+            && row.log.as_deref().is_none_or(str::is_empty)
+            && let Some(pane) = row.pane.as_deref()
+            && let Some(path) = worker_log_path(root, session_id, &row)
+        {
+            match swarm::store::fill_pi_worker_log(connection, session_id, &row.id, pane, &path) {
+                Ok(true) => row.log = Some(path.to_string_lossy().into_owned()),
+                Ok(false) => {}
+                Err(error) => eprintln!("swarm: {error}"),
+            }
         }
 
         let mut agent = swarm::bus::Agent::from_store(row, alive);
