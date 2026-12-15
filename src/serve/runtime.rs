@@ -84,6 +84,14 @@ pub(super) fn start(
         let mut interrupt =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
         start_coordinator(&app, action_queue);
+
+        if app.ui {
+            let sync_app = Arc::clone(&app);
+            tokio::task::spawn_blocking(move || {
+                flow::sync_installed_bridge_on_startup(&sync_app);
+            });
+        }
+
         let listener = tokio::net::TcpListener::from_std(listener)?;
 
         let ping_app = Arc::downgrade(&app);

@@ -183,9 +183,7 @@ fn workspace_row(cfg: &FlowConfig, config_err: Option<&str>) -> (bool, Value) {
         );
     }
 
-    let ws_ok = !cfg.swarm.project_cwd.trim().is_empty()
-        && Path::new(&cfg.swarm.project_cwd).is_dir()
-        && !cfg.github.repo.trim().is_empty();
+    let ws_ok = cfg.has_workspace() && Path::new(&cfg.swarm.project_cwd).is_dir();
 
     if ws_ok {
         let detail = format!(

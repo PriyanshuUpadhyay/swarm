@@ -6,14 +6,15 @@ use super::config::{
     validate_project_name, validate_repo, validate_role, validate_safe_path,
 };
 use super::install::{
-    BRIDGE_LABEL, LISTENER_LABEL, ensure_keychain_secret, install_launch_agent,
-    install_listener_agent, launch_agents_dir, logs_dir, prepare_upgrade, uninstall_launch_agent,
-    uninstall_legacy_agents, write_bridge_files, write_listener_script, write_prompts,
+    BRIDGE_LABEL, LISTENER_LABEL, bridge_program_args, clear_reload_pending,
+    ensure_keychain_secret, install_launch_agent, install_listener_agent, launch_agents_dir,
+    logs_dir, prepare_upgrade, uninstall_launch_agent, uninstall_legacy_agents, write_bridge_files,
+    write_listener_script, write_prompts, write_reload_pending,
 };
 use super::probe::probe_gh_user;
 use super::{FlowEnv, GithubInput, StepError};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) struct SlackInput {
     pub(super) enabled: bool,
@@ -37,7 +38,7 @@ fn sync_listener_if_installed(env: &FlowEnv, cfg: &FlowConfig) -> Result<(), Ste
     }
 
     let agents_dir = launch_agents_dir(&env.home);
-    let listener_plist = agents_dir.join(format!("{LISTENER_LABEL}.plist"));
+    let listener_plist = swarm::hud::plist_path_for(&agents_dir, LISTENER_LABEL);
     if cfg.slack.enabled && !project.is_empty() && listener_plist.is_file() {
         install_listener_agent(&env.home, &listener_sh)?;
     } else if !cfg.slack.enabled && listener_plist.is_file() {
@@ -287,7 +288,7 @@ pub(super) fn apply_bridge_install(
     env: &FlowEnv,
     cfg: &mut FlowConfig,
 ) -> Result<Value, StepError> {
-    if cfg.swarm.project_cwd.trim().is_empty() || cfg.github.repo.trim().is_empty() {
+    if !cfg.has_workspace() {
         return Err(StepError::BadRequest(
             "Save the Workspace & roles step before installing the bridge.".into(),
         ));
@@ -304,6 +305,48 @@ pub(super) fn apply_bridge_install(
     }
 
     prepare_upgrade(env)?;
+
+    let agents_dir = launch_agents_dir(&env.home);
+    let listener_sh = refresh_bridge_assets(env, cfg, || {
+        if !env.probe_system {
+            return Ok(());
+        }
+        ensure_keychain_secret(&cfg.webhook_secret_keychain_service)?;
+        uninstall_legacy_agents(&agents_dir);
+        install_launch_agent(
+            &agents_dir,
+            &logs_dir(&env.home),
+            BRIDGE_LABEL,
+            &bridge_program_args(&env.bridge_dir),
+            "flow-composio-bridge",
+        )
+    })?;
+
+    if !env.probe_system {
+        return Ok(json!({
+            "notice": "Wrote bridge files, config.json, and prompt templates (LaunchAgents skipped in test mode)."
+        }));
+    }
+
+    let notice = if cfg.slack.enabled
+        && let Some(sh) = listener_sh.as_deref()
+    {
+        install_listener_agent(&env.home, sh)?;
+        "Installed and started flow-composio-bridge and flow-composio-listener."
+    } else {
+        let _ = uninstall_launch_agent(&agents_dir, LISTENER_LABEL);
+        "Installed and started flow-composio-bridge (Slack listener disabled)."
+    };
+
+    Ok(json!({ "notice": notice }))
+}
+
+pub(super) fn refresh_bridge_assets(
+    env: &FlowEnv,
+    cfg: &FlowConfig,
+    install_bridge: impl FnOnce() -> Result<(), StepError>,
+) -> Result<Option<PathBuf>, StepError> {
+    write_reload_pending(&env.bridge_dir)?;
     write_bridge_files(&env.bridge_dir)?;
     let _ = write_prompts(&env.bridge_dir.join("prompts"), false)?;
     save_config(&env.bridge_dir, cfg)?;
@@ -318,44 +361,7 @@ pub(super) fn apply_bridge_install(
         None
     };
 
-    if !env.probe_system {
-        return Ok(json!({
-            "notice": "Wrote bridge files, config.json, and prompt templates (LaunchAgents skipped in test mode)."
-        }));
-    }
-
-    ensure_keychain_secret(&cfg.webhook_secret_keychain_service)?;
-    let agents_dir = launch_agents_dir(&env.home);
-    let logs = logs_dir(&env.home);
-    uninstall_legacy_agents(&agents_dir);
-
-    install_launch_agent(
-        &agents_dir,
-        &logs,
-        BRIDGE_LABEL,
-        &[
-            "/usr/bin/python3".into(),
-            env.bridge_dir
-                .join("bridge.py")
-                .to_string_lossy()
-                .into_owned(),
-            env.bridge_dir
-                .join("config.json")
-                .to_string_lossy()
-                .into_owned(),
-        ],
-        "flow-composio-bridge",
-    )?;
-
-    let notice = if cfg.slack.enabled
-        && let Some(sh) = listener_sh.as_deref()
-    {
-        install_listener_agent(&env.home, sh)?;
-        "Installed and started flow-composio-bridge and flow-composio-listener."
-    } else {
-        let _ = uninstall_launch_agent(&agents_dir, LISTENER_LABEL);
-        "Installed and started flow-composio-bridge (Slack listener disabled)."
-    };
-
-    Ok(json!({ "notice": notice }))
+    install_bridge()?;
+    clear_reload_pending(&env.bridge_dir);
+    Ok(listener_sh)
 }

@@ -1,5 +1,8 @@
 //! `swarm hud`: the LaunchAgent that starts the notch usage HUD at login (ADR 0087).
 
+mod jobs;
+pub use jobs::{kickstart_restart, loaded_job_args};
+
 use crate::process::{Limit, Outcome, run};
 use std::path::{Path, PathBuf};
 
@@ -175,9 +178,13 @@ pub fn launch_agent_plist(
     )
 }
 
+/// A LaunchAgent plist path inside `agents_dir`.
+pub fn plist_path_for(agents_dir: &Path, label: &str) -> PathBuf {
+    agents_dir.join(format!("{label}.plist"))
+}
+
 pub fn plist_path(home: &Path) -> PathBuf {
-    home.join("Library/LaunchAgents")
-        .join(format!("{LABEL}.plist"))
+    plist_path_for(&home.join("Library/LaunchAgents"), LABEL)
 }
 
 /// `launchctl print` names a loaded job's state on a line such as `state = running`.
@@ -259,7 +266,7 @@ fn launchctl(args: &[&str]) -> std::io::Result<std::process::Output> {
 /// Boot out `label` from the current user's GUI launchd domain and wait until it is gone.
 /// Returns `true` only when `launchctl print` confirms the job is no longer loaded.
 pub fn bootout_wait(label: &str) -> bool {
-    let target = format!("{}/{label}", domain());
+    let target = service_target_for(label);
     let _ = launchctl(&["bootout", &target]);
 
     for _ in 0..30 {
@@ -272,15 +279,22 @@ pub fn bootout_wait(label: &str) -> bool {
     false
 }
 
-fn bootstrap(path: &Path) -> Result<(), String> {
-    match launchctl(&["bootstrap", &domain(), &path.to_string_lossy()]) {
+fn launchctl_ok(verb: &str, args: &[&str]) -> Result<(), String> {
+    match launchctl(args) {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => {
             let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            Err(format!("swarm: launchctl bootstrap failed: {reason}"))
+            Err(format!("swarm: launchctl {verb} failed: {reason}"))
         }
-        Err(error) => Err(format!("swarm: launchctl bootstrap failed: {error}")),
+        Err(error) => Err(format!("swarm: launchctl {verb} failed: {error}")),
     }
+}
+
+fn bootstrap(path: &Path) -> Result<(), String> {
+    launchctl_ok(
+        "bootstrap",
+        &["bootstrap", &domain(), &path.to_string_lossy()],
+    )
 }
 
 /// Replace and bootstrap a LaunchAgent plist in the current user's GUI launchd domain.
@@ -291,9 +305,14 @@ pub fn bootstrap_plist(label: &str, path: &Path) -> Result<(), String> {
     bootstrap(path)
 }
 
+/// A LaunchAgent's launchctl service target, `gui/<uid>/<label>`.
+pub fn service_target_for(label: &str) -> String {
+    format!("{}/{label}", domain())
+}
+
 /// The login item's launchctl service target, `gui/<uid>/<label>`.
 pub fn service_target() -> String {
-    format!("{}/{LABEL}", domain())
+    service_target_for(LABEL)
 }
 
 /// Start the installed login item now, as a login would.

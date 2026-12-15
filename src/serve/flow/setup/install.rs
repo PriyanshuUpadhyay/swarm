@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub(super) const BRIDGE_LABEL: &str = "io.github.priyanshuupadhyay.swarm.flow-composio-bridge";
 pub(in crate::serve::flow) const LISTENER_LABEL: &str =
     "io.github.priyanshuupadhyay.swarm.flow-composio-listener";
+pub(super) const RELOAD_PENDING_FILE: &str = ".bridge-reload-pending";
 const LAUNCHD_THROTTLE_SECS: u64 = 30;
 
 /// Legacy Paperclip Flow LaunchAgent labels removed when installing or uninstalling Swarm Flow.
@@ -113,6 +114,17 @@ pub(super) fn launch_agents_dir(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents")
 }
 
+pub(super) fn bridge_program_args(bridge_dir: &Path) -> [String; 3] {
+    [
+        "/usr/bin/python3".into(),
+        bridge_dir.join("bridge.py").to_string_lossy().into_owned(),
+        bridge_dir
+            .join("config.json")
+            .to_string_lossy()
+            .into_owned(),
+    ]
+}
+
 pub(super) fn logs_dir(home: &Path) -> PathBuf {
     home.join("Library/Logs/swarm-flow")
 }
@@ -147,7 +159,7 @@ fn legacy_queue_busy(path: &Path) -> rusqlite::Result<bool> {
     Ok(pending || !super::super::legacy::unresolved(&db, 1)?.is_empty())
 }
 
-fn require_drained(dir: &Path) -> Result<(), StepError> {
+pub(super) fn require_drained(dir: &Path) -> Result<(), StepError> {
     let path = dir.join("state.sqlite");
     let exists = path
         .try_exists()
@@ -167,7 +179,7 @@ fn require_drained(dir: &Path) -> Result<(), StepError> {
 
 pub(super) fn prepare_upgrade(env: &super::FlowEnv) -> Result<(), StepError> {
     require_drained(&env.bridge_dir)?;
-    let plist = launch_agents_dir(&env.home).join(format!("{BRIDGE_LABEL}.plist"));
+    let plist = swarm::hud::plist_path_for(&launch_agents_dir(&env.home), BRIDGE_LABEL);
     if !env.probe_system || !plist.exists() || !env.bridge_dir.join("flow_lead.py").exists() {
         return Ok(());
     }
@@ -192,9 +204,8 @@ pub(super) fn write_bridge_files(dir: &Path) -> Result<(), StepError> {
 
     for (name, content, mode) in BRIDGE_FILES {
         let path = dir.join(name);
-        std::fs::write(&path, content)
+        swarm::paths::write_atomic_mode(&path, content, mode)
             .map_err(|e| StepError::Failed(format!("Could not write {name}: {e}")))?;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
     }
 
     for name in OBSOLETE_BRIDGE_FILES {
@@ -207,17 +218,41 @@ pub(super) fn write_bridge_files(dir: &Path) -> Result<(), StepError> {
     Ok(())
 }
 
-pub(super) fn bridge_assets_current(dir: &Path) -> bool {
-    if OBSOLETE_BRIDGE_FILES
+pub(super) fn write_reload_pending(dir: &Path) -> Result<(), StepError> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| StepError::Failed(format!("Could not create Flow dir: {e}")))?;
+    swarm::paths::write_atomic_mode(&dir.join(RELOAD_PENDING_FILE), "pending\n", 0o600)
+        .map_err(|e| StepError::Failed(format!("Could not write reload marker: {e}")))
+}
+
+pub(super) fn clear_reload_pending(dir: &Path) {
+    if let Err(err) = std::fs::remove_file(dir.join(RELOAD_PENDING_FILE))
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("swarm ui: could not remove flow reload marker: {err}");
+    }
+}
+
+pub(super) fn has_obsolete_bridge_files(dir: &Path) -> bool {
+    OBSOLETE_BRIDGE_FILES
         .iter()
-        .any(|name| dir.join(name).exists())
+        .any(|name| std::fs::symlink_metadata(dir.join(name)).is_ok())
+}
+
+pub(super) fn bridge_assets_current(dir: &Path) -> bool {
+    if has_obsolete_bridge_files(dir)
+        || std::fs::symlink_metadata(dir.join(RELOAD_PENDING_FILE)).is_ok()
     {
         return false;
     }
+
     BRIDGE_FILES.iter().all(|(name, expected, _)| {
-        std::fs::read_to_string(dir.join(name))
-            .map(|actual| actual == *expected)
-            .unwrap_or(false)
+        let path = dir.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            return false;
+        };
+        meta.file_type().is_file()
+            && std::fs::read_to_string(&path).is_ok_and(|actual| actual == *expected)
     })
 }
 
@@ -284,7 +319,7 @@ pub(super) fn install_launch_agent(
     std::fs::create_dir_all(logs_dir)
         .map_err(|e| StepError::Failed(format!("Could not create logs dir: {e}")))?;
 
-    let plist = agents_dir.join(format!("{label}.plist"));
+    let plist = swarm::hud::plist_path_for(agents_dir, label);
     let log_path = logs_dir.join(format!("{log_name}.log"));
     let xml = swarm::hud::launch_agent_plist(label, program_args, &log_path, LAUNCHD_THROTTLE_SECS);
     swarm::paths::write_atomic(&plist, &xml)
@@ -305,13 +340,13 @@ pub(super) fn install_listener_agent(home: &Path, listener_sh: &Path) -> Result<
 
 pub(super) fn uninstall_launch_agent(agents_dir: &Path, label: &str) -> bool {
     let unloaded = swarm::hud::bootout_wait(label);
-    let _ = std::fs::remove_file(agents_dir.join(format!("{label}.plist")));
+    let _ = std::fs::remove_file(swarm::hud::plist_path_for(agents_dir, label));
     unloaded
 }
 
 pub(super) fn uninstall_legacy_agents(agents_dir: &Path) {
     for label in LEGACY_LABELS {
         let _ = swarm::hud::bootout_wait(label);
-        let _ = std::fs::remove_file(agents_dir.join(format!("{label}.plist")));
+        let _ = std::fs::remove_file(swarm::hud::plist_path_for(agents_dir, label));
     }
 }

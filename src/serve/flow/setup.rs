@@ -5,6 +5,8 @@ mod install;
 mod probe;
 mod rows;
 mod steps;
+#[cfg(test)]
+mod tests;
 
 use super::super::*;
 use std::sync::Mutex;
@@ -21,9 +23,13 @@ use config::{
     RolesConfig, default_api_url, default_build_role, default_chat_role,
     default_max_concurrent_chats, default_pr_debounce_secs, default_true, save_config,
 };
+#[cfg(test)]
+use install::RELOAD_PENDING_FILE;
 use install::{
-    BRIDGE_LABEL, LISTENER_LABEL, PROMPT_FILES, launch_agents_dir, uninstall_launch_agent,
-    uninstall_legacy_agents, write_prompts,
+    BRIDGE_LABEL, LISTENER_LABEL, PROMPT_FILES, bridge_assets_current, bridge_program_args,
+    clear_reload_pending, has_obsolete_bridge_files, launch_agents_dir, require_drained,
+    uninstall_launch_agent, uninstall_legacy_agents, write_bridge_files, write_prompts,
+    write_reload_pending,
 };
 use probe::autodetect_slack;
 use steps::{
@@ -175,13 +181,17 @@ fn load_or_init_config(env: &FlowEnv) -> Result<FlowConfig, StepError> {
     Ok(cfg)
 }
 
+fn lock_setup() -> std::sync::MutexGuard<'static, ()> {
+    SETUP_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn with_config_lock(
     env: &FlowEnv,
     f: impl FnOnce(&mut FlowConfig) -> Result<Value, StepError>,
 ) -> Result<Value, StepError> {
-    let _guard = SETUP_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock_setup();
     let mut cfg = load_or_init_config(env)?;
     f(&mut cfg)
 }
@@ -326,4 +336,51 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
             Ok(json!({ "notice": notice }))
         }),
     }
+}
+
+/// Syncs an already-loaded Flow bridge when on-disk assets differ from this build's bundle.
+pub(super) fn sync_installed_bridge_with(
+    env: &FlowEnv,
+    inspect_loaded: impl FnOnce(&str) -> Result<Option<Vec<String>>, String>,
+    reload: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<bool, String> {
+    let _guard = lock_setup();
+
+    let Some(loaded_args) = inspect_loaded(BRIDGE_LABEL)? else {
+        return Ok(false);
+    };
+    if loaded_args != bridge_program_args(&env.bridge_dir) {
+        return Ok(false);
+    }
+
+    let Some(cfg) = load_config(&env.bridge_dir)? else {
+        return Ok(false);
+    };
+    if !cfg.has_workspace()
+        || has_obsolete_bridge_files(&env.bridge_dir)
+        || bridge_assets_current(&env.bridge_dir)
+    {
+        return Ok(false);
+    }
+
+    let step_msg = |err| match err {
+        StepError::BadRequest(msg) | StepError::Failed(msg) => msg,
+    };
+    require_drained(&env.bridge_dir).map_err(step_msg)?;
+    write_reload_pending(&env.bridge_dir).map_err(step_msg)?;
+    write_bridge_files(&env.bridge_dir).map_err(step_msg)?;
+    reload(BRIDGE_LABEL)?;
+    clear_reload_pending(&env.bridge_dir);
+    Ok(true)
+}
+
+pub(super) fn sync_installed_bridge(env: &FlowEnv) -> Result<bool, String> {
+    if !cfg!(target_os = "macos") || !env.probe_system {
+        return Ok(false);
+    }
+    sync_installed_bridge_with(
+        env,
+        swarm::hud::loaded_job_args,
+        swarm::hud::kickstart_restart,
+    )
 }

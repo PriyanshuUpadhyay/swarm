@@ -296,6 +296,19 @@ pub(super) async fn resume(
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not resume Flow"))?
 }
 
+pub(super) fn sync_installed_bridge_on_startup(app: &App) {
+    let env = setup::FlowEnv::for_app(app);
+    match setup::sync_installed_bridge(&env) {
+        Ok(true) => {
+            eprintln!("swarm ui: synced flow-composio-bridge and triggered LaunchAgent reload");
+        }
+        Ok(false) => {}
+        Err(msg) => {
+            eprintln!("swarm ui: could not auto-update flow-composio-bridge: {msg}");
+        }
+    }
+}
+
 pub(super) async fn setup_read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let env = setup::FlowEnv::for_app(&app);
