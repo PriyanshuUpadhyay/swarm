@@ -1,8 +1,7 @@
 # Whole-change seat
 
-The `whole` seat reads the change as one piece, the way a human reviewer does. The other seats
-answer one rule on one unit, so no one of them asks whether the change does what it says, or
-whether a value still holds after it leaves the file. This seat owns no rule ID. It runs on
+The `whole` seat reads the change as one piece, the way a human reviewer does. It checks
+whether the change does what it says and whether a value still holds after it leaves the file. This seat owns no rule ID. It runs on
 `review.deep`, in every check run, and writes `02-review-whole.md`.
 
 Example. A change moves old orders to an archive table and keeps the order ID in the invoice row.

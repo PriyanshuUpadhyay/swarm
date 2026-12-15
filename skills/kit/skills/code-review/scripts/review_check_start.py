@@ -241,8 +241,9 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
             ids.append("REF")
         checklist[u["id"]] = {"rules": ids, "tool": tool, "refs": refs}
     seats = seat_map(checklist, catalog)
-    # references/whole.md: one seat reads the change as a whole and owns no rule ID
-    seats["whole"] = {"units": [u["id"] for u in units], "checks": 0, "route": "review.deep"}
+    seats["whole"] = {"units": list(checklist), "checks": 0, "route": "review.deep"}
+    if any(Path(u["file"]).suffix.lower() not in {".md", ".rst", ".txt"} for u in units):
+        seats["simplify"] = {"units": list(checklist), "checks": 0, "route": "review.check"}
     (d / "checklist.json").write_text(json.dumps(checklist | {"seats": seats}, indent=2) + "\n", encoding="utf-8")
     listed = {i for c in checklist.values() for i in c["rules"]}
     # Seats read rule text here, so they do not pay for the lens files' Source citations.

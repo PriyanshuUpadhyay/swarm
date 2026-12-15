@@ -271,9 +271,10 @@ def verdict(name, only=None):
         print(*(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", p) for p in problems or [f"{only}: rows ok"]), sep="\n")
         return 1 if problems else 0
 
-    whole = d / "02-review-whole.md"
-    if "whole" in seats and not (whole.exists() and re.search(r"^Intent: \S", whole.read_text(encoding="utf-8"), re.M)):
-        problems.append("seat whole: 02-review-whole.md needs an `Intent:` line; see references/whole.md")
+    for seat, label in (("whole", "Intent"), ("simplify", "Simplify")):
+        report = d / f"02-review-{seat}.md"
+        if seat in seats and not (report.is_file() and re.search(rf"^{label}: \S", report.read_text(encoding="utf-8"), re.M)):
+            problems.append(f"seat {seat}: {report.name} needs a nonempty `{label}:` line; see references/{seat}.md")
 
     missing = {uid: [r for r in checklist[uid]["rules"] if r not in done[uid]] for uid in units}
     if seats:

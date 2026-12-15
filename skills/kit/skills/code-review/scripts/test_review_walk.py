@@ -167,6 +167,7 @@ def test_four_checks_on_main():
             (review / "02-review.md").write_text(
                 f"| {unit['id']} | - | value.py:2 | `return {n}` | pass | | the caller accepts this value |\n")
             (review / "02-review-whole.md").write_text("Status: done x\nUses: 01-units@x\n\nIntent: change the value\n")
+            (review / "02-review-simplify.md").write_text("Status: done x\nUses: 01-units@x\n\nSimplify: no larger simplification found\n")
             with redirect_stdout(io.StringIO()):
                 assert rc.verdict(review.name) == 0
         assert sh("git", "branch", "--show-current") == "main"

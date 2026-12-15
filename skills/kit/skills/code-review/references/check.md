@@ -176,7 +176,11 @@ only that file's rows (cells, IDs, quotes, and proofs), and fixes each row that 
 | lang | `review.check` | the IDs from `lens-<name>.md` | `02-review-lang.md` |
 | repo | `review.check` | the IDs from the repo's rules file | `02-review-repo.md` |
 | refs | `review.deep` | `REF`, and any finding it meets | `02-review-refs.md` |
+| simplify | `review.check` | none; rule `-` on any unit | `02-review-simplify.md` |
 | whole | `review.deep` | none; rule `-` on any unit | `02-review-whole.md` |
+
+Give `simplify` [simplify.md](simplify.md) and the full frozen diff. Include its best supported
+cut in the review even when the verdict is `APPROVE`.
 
 The `whole` seat follows [whole.md](whole.md). It reads `intent.md`, which `start` writes from
 `--intent FILE` and the commit messages, states what the change does and why, and then attacks
