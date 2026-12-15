@@ -82,12 +82,16 @@ fn a_pi_chair_is_named_at_launch_and_gets_the_host_contract() {
     let own = home.join(".swarm/pi");
     let voice_gate = own.join("swarm-voice-gate.ts");
     let reminder = own.join("swarm-parallel-reminder.ts");
-    for path in [&bridge, &guard, &hint, &freehand, &voice_gate, &reminder] {
+    for path in [&bridge, &guard, &hint, &freehand, &voice_gate] {
         assert!(
             script.contains(&format!("'--extension' '{}'", path.display())),
             "{script}"
         );
     }
+    assert!(
+        !script.contains(&format!("'--extension' '{}'", reminder.display())),
+        "{script}"
+    );
     assert!(script.contains("'--swarm-live'"), "{script}");
 
     for name in ["builtin:mcp", "builtin:codemode"] {
@@ -101,7 +105,7 @@ fn a_pi_chair_is_named_at_launch_and_gets_the_host_contract() {
         2,
         "{script}"
     );
-    assert_eq!(script.matches("'--extension'").count(), 9, "{script}");
+    assert_eq!(script.matches("'--extension'").count(), 8, "{script}");
 
     // This adapter's spawn line names no `$SWARM_FEED`, so pi runs bare.
     assert!(!script.contains("'pty'"), "{script}");

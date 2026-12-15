@@ -246,7 +246,7 @@ enum PiSource {
 }
 
 /// Every Pi extension file that a launch writes, with when a Pi loads it.
-const PI_EXTENSIONS: [(&str, PiSource, PiLoad); 4] = [
+const PI_EXTENSIONS: [(&str, PiSource, PiLoad); 3] = [
     (
         "swarm-subagents.ts",
         PiSource::Static(include_str!("bus/pi_subagents.ts")),
@@ -260,11 +260,6 @@ const PI_EXTENSIONS: [(&str, PiSource, PiLoad); 4] = [
     (
         "swarm-voice-gate.ts",
         PiSource::Static(include_str!("bus/pi_voice_gate.ts")),
-        PiLoad::PaneOnly,
-    ),
-    (
-        "swarm-parallel-reminder.ts",
-        PiSource::Static(include_str!("bus/pi_parallel_reminder.ts")),
         PiLoad::PaneOnly,
     ),
 ];

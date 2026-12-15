@@ -53,6 +53,18 @@ mod tests {
             "{}\n"
         );
         assert_eq!(render("claude", context("claude", env(&[])).as_deref()), "");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&render(
+                "agy",
+                context("agy", env(&[])).as_deref()
+            ))
+            .unwrap(),
+            serde_json::json!({"injectSteps": []})
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&render("agy", Some("hello"))).unwrap(),
+            serde_json::json!({"injectSteps": [{"systemMessage": {"systemMessage": "hello"}}]})
+        );
     }
 
     /// ADR 0177: a chair asks the owner through Swarm's `ask_user_question` tool, so swarm sees
