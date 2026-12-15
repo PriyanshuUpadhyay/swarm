@@ -26,6 +26,9 @@
   overflow-x: clip;
 }
 .pane {
+  /* Anchor absolute children such as the screen-reader timer here. Otherwise offscreen
+     panes can make the panel outside the strip scroll sideways too. */
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
