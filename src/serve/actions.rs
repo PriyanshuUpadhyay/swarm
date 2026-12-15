@@ -148,20 +148,45 @@ pub(super) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, 
     serde_json::from_value(value).map_err(|err| error(StatusCode::BAD_REQUEST, &err.to_string()))
 }
 
+// A bridge that predates sendUnconfirmed can replay an existing batch or mark a new
+// one delivered. Check support before queueing work, not after dispatch.
+fn require_send_capability(
+    action: &Action,
+    headers: &axum::http::HeaderMap,
+) -> Result<(), ApiError> {
+    let sends = matches!(action, Action::Send(_))
+        || matches!(action, Action::New(chat) if matches!(chat.place, Some(Place::Issue { .. }))
+            || chat.prompt.as_deref().is_some_and(|p| !p.trim().is_empty()));
+    if sends
+        && headers
+            .get("x-swarm-send-unconfirmed")
+            .is_none_or(|v| v != "1")
+    {
+        return Err(error(
+            StatusCode::PRECONDITION_REQUIRED,
+            "Update the app or Flow bridge before sending. Clients must support X-Swarm-Send-Unconfirmed: 1.",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn post_action<T: serde::de::DeserializeOwned>(
     make: impl Fn(T) -> Action + Clone + Send + Sync + 'static,
     object_only: bool,
 ) -> MethodRouter<App> {
-    post(move |State(app): State<App>, Body(body): Body<Value>| {
-        let make = make.clone();
-        async move {
-            if object_only && !body.is_object() {
-                return Err(error(StatusCode::BAD_REQUEST, "JSON object required"));
+    post(
+        move |State(app): State<App>, headers: axum::http::HeaderMap, Body(body): Body<Value>| {
+            let make = make.clone();
+            async move {
+                if object_only && !body.is_object() {
+                    return Err(error(StatusCode::BAD_REQUEST, "JSON object required"));
+                }
+                let action = make(decode(body)?);
+                require_send_capability(&action, &headers)?;
+                enqueue_action(&app, action).await.map(Json)
             }
-            let action = make(decode(body)?);
-            enqueue_action(&app, action).await.map(Json)
-        }
-    })
+        },
+    )
 }
 
 pub(super) fn post_chat<T: serde::de::DeserializeOwned + 'static>(

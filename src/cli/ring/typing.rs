@@ -150,10 +150,10 @@ fn type_in_box(
     provider: Option<Provider>,
     check: impl Fn(&str) -> CliResult,
 ) -> CliResult {
-    let read = || capture_rows(adapter, pane);
     let (input, rows) = provider
         .map(|p| wait_for_input_box(p, adapter, pane))
         .unwrap_or((InputBox::Delayed, String::new()));
+
     let started = match input {
         InputBox::HookReview => {
             return Err("swarm: not sent. Answer the Codex hook review, then resend.".into());
@@ -170,10 +170,11 @@ fn type_in_box(
 
     if provider == Some(Provider::Pi) {
         let checked = || {
-            let rows = read();
+            let rows = capture_rows(adapter, pane);
             check(&rows)?;
             Ok(rows)
         };
+
         // A ring that pi kept unsent is swarm's own text, so Enter sends it before the owner's.
         let rows = send_held_ring(adapter, root, pane, checked()?, &checked)?;
         // pi puts its queued messages back in its box on a stop, and the text would join them. An
@@ -184,14 +185,32 @@ fn type_in_box(
     } else {
         check(&rows)?;
     }
+
     adapter.run("ring", &[("pane", pane), ("text", text)])?;
     let Some(provider) = provider.filter(|_| !started && adapter.key.is_some()) else {
         return Ok(());
     };
+    retry_enter(adapter, pane, text, provider, check)
+}
 
+fn retry_enter(
+    adapter: &swarm::adapter::Adapter,
+    pane: &str,
+    text: &str,
+    provider: Provider,
+    check: impl Fn(&str) -> CliResult,
+) -> CliResult {
+    let enter = || adapter.run("key", &[("pane", pane), ("key", "Enter")]);
     for _ in 0..RING_ENTER_RETRIES {
+        // Test adapters redraw synchronously when the verb runs.
+        #[cfg(not(test))]
         std::thread::sleep(RING_POLL);
-        let rows = read();
+        let rows = capture_rows(adapter, pane);
+
+        // A missing or blank capture is not evidence that the draft left the box.
+        if provider == Provider::Codex && rows.trim().is_empty() {
+            return Err(crate::SendUnconfirmed.into());
+        }
         if !swarm::screen::holds(provider, &rows, text) {
             break;
         }
@@ -203,14 +222,14 @@ fn type_in_box(
             if !codex_retry_safe(screen.as_deref(), text) {
                 return Err(crate::SendUnconfirmed.into());
             }
-        } else {
-            check(&rows).map_err(|error| {
-                format!(
-                    "{error}. The input box still holds the text. Check it before sending again."
-                )
-            })?;
+            enter().map_err(|_| crate::SendUnconfirmed)?;
+            continue;
         }
-        adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
+
+        check(&rows).map_err(|error| {
+            format!("{error}. The input box still holds the text. Check it before sending again.")
+        })?;
+        enter()?;
     }
     Ok(())
 }

@@ -316,6 +316,7 @@ impl Start {
                     done["sendUnconfirmed"] = json!(true);
                     return Ok(done);
                 }
+
                 Err(err) => {
                     let text = failure(&err);
                     self.frame(Step::Send, "failed", json!({"error": text}));

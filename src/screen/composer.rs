@@ -31,8 +31,8 @@ pub fn claude_composer(rows: &str) -> Option<String> {
     Some(text.join(" ").strip_prefix('❯')?.trim().to_string())
 }
 
-/// The text in Codex's composer: the last `›` row and the rows under it, joined. Codex draws the
-/// composer under every turn. The pattern comes from Codex's source, not a real capture (todo.md).
+/// Codex draws `›` in the first column under every turn. An indented `›` on a wrapped row
+/// belongs to the input, so join it with the text after the last unindented marker.
 /// None until it is drawn or while a question uses `›` as its choice cursor, even when the
 /// pane clips the first choice and `prompt` cannot read the menu.
 pub fn codex_composer(rows: &str) -> Option<String> {
@@ -40,9 +40,7 @@ pub fn codex_composer(rows: &str) -> Option<String> {
         return None;
     }
     let lines: Vec<&str> = rows.trim_end().lines().collect();
-    let top = lines
-        .iter()
-        .rposition(|line| line.trim_start().starts_with('›'))?;
+    let top = lines.iter().rposition(|line| line.starts_with('›'))?;
     let text: Vec<&str> = lines[top..].iter().map(|line| line.trim()).collect();
     Some(text.join(" ").trim_start_matches('›').trim().to_string())
 }
@@ -83,11 +81,11 @@ fn codex_input_rows(screen: &str) -> &str {
 /// Unlike holds, require the entire last input, not a substring such as a menu digit.
 /// Compare row by row so a wrap can split a word without losing spaces inside a row.
 fn codex_draft_matches(rows: &str, mut text: &str) -> bool {
-    for row in rows.lines().rev().map(str::trim) {
+    for row in rows.lines().rev() {
         if let Some(first) = row.strip_prefix('›') {
             return !first.trim().is_empty() && first.trim() == text.trim();
         }
-        let Some(rest) = text.trim_end().strip_suffix(row) else {
+        let Some(rest) = text.trim_end().strip_suffix(row.trim()) else {
             return false;
         };
         text = rest;

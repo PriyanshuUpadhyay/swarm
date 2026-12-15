@@ -29,6 +29,7 @@ RESUME_TIMEOUT_SECS = 65
 SUBPROCESS_TIMEOUT_SECS = 30
 MAX_LINEAR_PAGES = 10
 
+SEND_PATH = "/api/chat/send"
 REPLY_PREFIX = "[Flow]"
 SKIP_MARKER = "ACTION: SKIP"
 SOURCE_GITHUB_PR = "github_pr"
@@ -258,6 +259,24 @@ def _composio_data(res: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+class SendUnconfirmed(RuntimeError):
+    """The prompt may have reached the chat. Do not replay it automatically."""
+
+
+def _swarm_http_error(method: str, path: str, exc: urllib.error.HTTPError) -> RuntimeError:
+    raw = exc.read()
+    detail = raw.decode("utf-8", errors="replace")[:300]
+    message = f"swarm {method} {path} returned HTTP {exc.code}: {detail}"
+    if method == "POST" and path == SEND_PATH and exc.code == 409:
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return RuntimeError(message)
+        if isinstance(body, dict) and body.get("sendUnconfirmed") is True:
+            return SendUnconfirmed(message)
+    return RuntimeError(message)
+
+
 class SwarmClient:
     def __init__(self, base_url: str, token_path: str) -> None:
         self.base_url = base_url.rstrip("/")
@@ -275,7 +294,7 @@ class SwarmClient:
     ) -> Any:
         token = self._read_token()
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {"Authorization": f"Bearer {token}", "X-Swarm-Send-Unconfirmed": "1"}
         if data is not None:
             headers["Content-Type"] = "application/json"
 
@@ -291,8 +310,7 @@ class SwarmClient:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-            raise RuntimeError(f"swarm {method} {path} returned HTTP {exc.code}: {detail}") from exc
+            raise _swarm_http_error(method, path, exc) from exc
 
     def begin_chat(
         self,
@@ -346,7 +364,7 @@ class SwarmClient:
         payload = {"session": session_id, "agent": "orchestrator", "text": text}
         if flow_followup:
             payload["flow_followup"] = True
-        self._req("POST", "/api/chat/send", payload, timeout=SEND_TIMEOUT_SECS)
+        self._req("POST", SEND_PATH, payload, timeout=SEND_TIMEOUT_SECS)
 
     def resume_chat(self, session_id: str, *, flow_archived: bool = False) -> dict[str, Any]:
         # Omitting flow_archived selects a manual restart, even for the persistent Lead.

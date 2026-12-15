@@ -44,6 +44,20 @@ function unconfirmedSend() {
 }
 
 describe("unconfirmed chat sends", () => {
+  it.each([
+    { path: "/api/chat/new", body: { prompt: "Fix it" }, expected: "1" },
+    { path: "/api/chat/send", body: { text: "Check tests" }, expected: "1" },
+    { path: "https://example.org/api/chat/send", body: { text: "Check tests" }, expected: null },
+  ])("scopes the unconfirmed send capability on POST $path", async ({ path, body, expected }) => {
+    const headers: (string | null)[] = [];
+    const api = new Api("test", (_, init) => {
+      headers.push(new Headers(init?.headers).get("X-Swarm-Send-Unconfirmed"));
+      return Promise.resolve(jsonResponse({}));
+    });
+    await api.post(path, body);
+    expect(headers).toEqual([expected]);
+  });
+
   it("warns and holds queued text when the first prompt is unconfirmed", async () => {
     const attempts: string[] = [];
     const { app, notices } = makeApp((text) => {

@@ -11,7 +11,7 @@ fn send_exit_fixture(code: i32) -> Fixture {
 case "$1" in
   session) echo '{session}' ;;
   launch) echo fixture-pane ;;
-  type) read -r prompt; echo 'Dispatch unconfirmed' >&2; exit {code} ;;
+  type|answer) read -r prompt; echo 'Dispatch unconfirmed' >&2; exit {code} ;;
 esac
 "#
     );
@@ -31,6 +31,41 @@ async fn send_unconfirmed_depends_on_the_exit_code_not_the_message() {
         assert_eq!(err.status, StatusCode::CONFLICT);
         assert_eq!(err.body.0, expected);
     }
+}
+
+#[tokio::test]
+async fn a_typed_answer_preserves_an_unconfirmed_dispatch() {
+    let fixture = send_exit_fixture(3);
+    let body = json!({
+        "session": fixture.session, "agent": "chair", "prompt_id": "question", "text": "yes"
+    });
+    let err = call_action(&fixture, "/api/chat/answer", body)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    assert!(err.send_unconfirmed());
+}
+
+#[tokio::test]
+async fn old_clients_cannot_dispatch_work_they_might_replay() {
+    let fixture = action_fixture();
+    let send = json!({"session": fixture.session, "agent": "chair", "text": "Fix it"});
+    let start = json!({"cwd": env!("CARGO_MANIFEST_DIR"), "prompt": "Fix it"});
+    let issue = json!({"cwd": "/repo", "place": {"kind": "issue", "number": 1}});
+
+    for (route, body) in [
+        ("/api/chat/send", send),
+        ("/api/chat/new", start),
+        ("/api/chat/new", issue),
+    ] {
+        for header in [None, Some("0")] {
+            let err = post_with_capability(&fixture.app, route, body.clone(), header)
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::PRECONDITION_REQUIRED);
+        }
+    }
+    assert!(action_calls(&fixture).is_empty());
 }
 
 #[tokio::test]

@@ -121,7 +121,11 @@ impl Drop for ActionProcessGroup {
 
 fn cli_error(call: &CliCall, output: &std::process::Output) -> ApiError {
     let unconfirmed = output.status.code() == Some(crate::SEND_UNCONFIRMED_EXIT)
-        && call.args.first().is_some_and(|arg| arg == "type");
+        && matches!(
+            call.args.first().map(String::as_str),
+            Some("type" | "answer")
+        );
+
     let message = failure_text(output);
     let message = match (message.is_empty(), unconfirmed) {
         (true, true) => crate::SendUnconfirmed.to_string(),

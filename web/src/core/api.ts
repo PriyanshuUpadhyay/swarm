@@ -210,10 +210,11 @@ export function forgetToken(saved?: Saved) {
 function apiError(text: string, res: Response): ApiError {
   try {
     const { error, carry, sendUnconfirmed } = JSON.parse(text);
+    const actualCarry = carry === "file" ? "file" : undefined;
     if (res.status === 409 && sendUnconfirmed === true && typeof error === "string") {
-      return new SendUnconfirmed(res.status, error || "Send unconfirmed. Check the chat before sending again.");
+      return new SendUnconfirmed(res.status, error || "Send unconfirmed. Check the chat before sending again.", actualCarry);
     }
-    return new ApiError(res.status, String(error ?? text), carry === "file" ? "file" : undefined);
+    return new ApiError(res.status, String(error ?? text), actualCarry);
   } catch {
     return new ApiError(res.status, text || `${res.status} ${res.statusText}`);
   }
@@ -339,10 +340,13 @@ export class Api {
   /** A POST with a JSON body and reply. A failure throws the server's `error` text as the message.
    *  A `signal` can end the wait, for example `AbortSignal.timeout`. */
   async post<T>(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    const headers = this.headers({ "Content-Type": "application/json" });
+    // A new chat can send an issue's text even without a prompt in the request.
+    if (path === "/api/chat/send" || path === "/api/chat/new") headers["X-Swarm-Send-Unconfirmed"] = "1";
     const res = await this.fetch(path, {
       method: "POST",
       signal,
-      headers: this.headers({ "Content-Type": "application/json" }),
+      headers,
       body: JSON.stringify(body),
     });
     const text = await res.text();

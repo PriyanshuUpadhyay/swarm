@@ -6,6 +6,9 @@ mod cases {
     use super::*;
     use crate::cli::test_support::*;
 
+    const QUESTION: &str =
+        "  Which branch should I use?\n\n  enter to submit answer · esc to cancel\n";
+
     fn codex_later_ring(screen: &str, capture: &str) -> (Option<RingResult>, bool) {
         let verbs = "screen = cat '{screen}.visible'\nring = echo ring > '{screen}.rings'";
         let (root, mut conn, session) = ring_session("codex-later", Some("codex"), verbs, capture);
@@ -46,7 +49,7 @@ mod cases {
             format!("{wrapped}\n\n{footer}"),
             tail.replacen("  2.", "› 2.", 1),
             "  \n".to_owned(),
-            "  Which branch should I use?\n\n  enter to submit answer · esc to cancel\n".to_owned(),
+            QUESTION.to_owned(),
             format!("{held}\n› A different message"),
         ]
     }
@@ -85,6 +88,23 @@ mod cases {
     }
 
     #[test]
+    fn codex_ring_holds_when_a_question_appears_after_preflight() {
+        let idle = include_str!("../../../tests/fixtures/screens/codex-idle.txt");
+        let verbs = "screen = cat '{screen}.visible'; cp '{screen}.question' '{screen}.visible'\n\
+                     ring = echo ring > '{screen}.rings'; false";
+        let (root, mut conn, session) = ring_session("codex-redraw", Some("codex"), verbs, idle);
+        std::fs::write(root.join("screen.visible"), idle).unwrap();
+        std::fs::write(root.join("screen.question"), QUESTION).unwrap();
+
+        let bus = Bus::named(&mut conn, &root, "fake", &session);
+        let result = bus.ring_pane(CODER, "%2", Proof::Wait);
+        let typed = root.join("screen.rings").exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(!typed, "a ring typed into the new question");
+        assert_eq!(result.unwrap(), Some(RingResult::Held));
+    }
+
+    #[test]
     fn codex_rings_check_for_a_safe_input_before_listing() {
         let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
         let dialog = format!("$ codex\n{hooks}");
@@ -99,6 +119,7 @@ mod cases {
         assert_eq!(codex_failed_capture(trust, hooks, Proof::Later), held);
 
         let idle = include_str!("../../../tests/fixtures/screens/codex-idle.txt");
+        assert_eq!(codex_later_ring(idle, QUESTION), held);
         let history = format!("{dialog}\n{idle}");
         assert_eq!(codex_later_ring(idle, &history), (None, true));
         let delivered = (Some(RingResult::Delivered(Delivery::Screen)), true);

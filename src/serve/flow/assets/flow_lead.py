@@ -12,6 +12,7 @@ from flow_clients import (
     BLOCKED_AGENT_STATES,
     SOURCE_SLACK_MONITOR,
     WORKING_AGENT_STATES,
+    SendUnconfirmed,
     chair_of,
     render_template,
     truncate_text,
@@ -315,6 +316,9 @@ def _pump_lead_queue_locked(bridge: Bridge, now_unix_secs: float | None) -> int:
 
     try:
         bridge.swarm.send_message(lead_sid, batch_text)
+        status = "delivered"
+    except SendUnconfirmed:
+        status = "send_unconfirmed"
     except Exception:
         _release_claimed_on_error(
             bridge, claimed_ids, "lead:send", claim_ts, f"send to Flow Lead chat {lead_sid} failed"
@@ -323,8 +327,11 @@ def _pump_lead_queue_locked(bridge: Bridge, now_unix_secs: float | None) -> int:
 
     bridge.clear_failure("lead:send")
     bridge.store.mark_lead_events_status(
-        claimed_ids, "delivered", claim_ts, expected_status="starting"
+        claimed_ids, status, claim_ts, expected_status="starting"
     )
+    if status == "send_unconfirmed":
+        LOG.warning("Flow Lead batch unconfirmed. Check session %s before retrying.", lead_sid)
+        return 0
     LOG.info("delivered %d trigger(s) to Flow Lead chat %s", len(claimed), lead_sid)
     return len(claimed)
 

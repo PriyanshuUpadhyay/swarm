@@ -161,17 +161,22 @@ mod cases {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Codex draws its box after the first screen read. After dispatch, capture still
-    // shows the typed text, but the visible screen may already have changed.
-    fn delayed_codex_send(visible: &str) -> (CliResult, String) {
+    // Codex draws its box after the first screen read. After dispatch, the visible
+    // screen may disagree with the capture or be the only available reading.
+    fn delayed_codex_send(
+        visible: &str,
+        configure: impl FnOnce(&mut swarm::adapter::Adapter),
+    ) -> (CliResult, String) {
         let verbs = "screen = if [ -f '{screen}.log' ]; then cat '{screen}.visible'; \
                      else cat '{screen}'; echo '›' > '{screen}'; fi\n\
                      ring = echo ring >> '{screen}.log'; echo \"› $SWARM_TEXT\" > '{screen}'\n\
-                     key = echo \"$SWARM_KEY\" >> '{screen}.log'; : > '{screen}'";
+                     key = echo \"$SWARM_KEY\" >> '{screen}.log'; echo '›' > '{screen}'";
         let (dir, conn, session) = ring_session("type-codex", Some("codex"), verbs, "$ codex\n");
         std::fs::write(dir.join("screen.visible"), visible).unwrap();
         let mut adapter = swarm::adapter::load(&dir, "fake").unwrap();
         adapter.deadline = Some(std::time::Instant::now() + PANE_READ_TIMEOUT);
+        configure(&mut adapter);
+
         let result = type_text(&conn, &adapter, &dir, &session, CODER, "%2", "hi");
         let log = std::fs::read_to_string(dir.join("screen.log")).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
@@ -181,12 +186,30 @@ mod cases {
     #[test]
     fn delayed_codex_send_reports_uncertainty_instead_of_answering_a_hook_review() {
         let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
-        let (sent, log) = delayed_codex_send("› hi\n");
+        let (sent, log) = delayed_codex_send("› hi\n", |_| {});
         sent.unwrap();
         assert_eq!(log, "ring\nEnter\n");
-        let (result, log) = delayed_codex_send(hooks);
+        let (result, log) = delayed_codex_send(hooks, |_| {});
         assert_eq!(log, "ring\n");
         assert!(result.unwrap_err().to_string().contains("send unconfirmed"));
+    }
+
+    #[test]
+    fn delayed_codex_send_is_unconfirmed_when_capture_fails_or_is_blank() {
+        for capture in ["exit 1", "echo ' '"] {
+            let (result, log) = delayed_codex_send("› hi\n", |a| a.capture = capture.into());
+            assert_eq!(log, "ring\n");
+            assert!(result.unwrap_err().is::<crate::SendUnconfirmed>());
+        }
+    }
+
+    #[test]
+    fn delayed_codex_send_is_unconfirmed_when_enter_reports_an_error() {
+        let (result, log) = delayed_codex_send("› hi\n", |adapter| {
+            adapter.key.as_mut().unwrap().push_str("; exit 1");
+        });
+        assert_eq!(log, "ring\nEnter\n");
+        assert!(result.unwrap_err().is::<crate::SendUnconfirmed>());
     }
 
     /// A starting AGY pane draws its `─` / `>` / `─` box after startup, holds the first prompt

@@ -4,11 +4,13 @@ import { App } from "./app";
 
 describe("model switch progress", () => {
   it.each([
-    ["stream", "file"], ["HTTP", "file"], ["neither", "summary"],
+    ["stream", "file"], ["HTTP", "file"], ["unconfirmed HTTP", "file"], ["neither", "summary"],
   ])("shows the actual transfer on failure when %s reports a file", async (source, carry) => {
-    const error = "Start failed";
-    const body = { error, carry: source === "HTTP" ? "file" : undefined };
-    const { life } = new App(new Api("test", () => Promise.resolve(Response.json(body, { status: 500 }))));
+    const sendUnconfirmed = source === "unconfirmed HTTP" ? true : undefined;
+    const error = sendUnconfirmed ? "Send unconfirmed" : "Start failed";
+    const body = { error, carry: source.endsWith("HTTP") ? "file" : undefined, sendUnconfirmed };
+    const status = sendUnconfirmed ? 409 : 500;
+    const { life } = new App(new Api("test", () => Promise.resolve(Response.json(body, { status }))));
     const switching = life.switchModel("old", "codex", "gpt-5", null, null, "summary");
     const { attempt } = life.state.handoffs.old;
     if (source === "stream") {

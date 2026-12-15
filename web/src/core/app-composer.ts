@@ -255,7 +255,7 @@ export class AppComposer {
       this.update(sessionId, idle);
       return true;
     } catch (err) {
-      if (busy.busy === "send" && err instanceof SendUnconfirmed) {
+      if ((busy.busy === "send" || busy.answering) && err instanceof SendUnconfirmed) {
         this.update(sessionId, idle);
         this.app.notice(err.message, true);
         return "unconfirmed";
@@ -387,8 +387,8 @@ export class AppComposer {
       () => this.app.api.action("/api/chat/answer", { ...this.target(sessionId), prompt_id: prompt.id, ...body }),
       () => void this.answer(sessionId, prompt, answer),
     );
-    // The card stays busy until the next snapshot drops this prompt.
-    if (!ok) this.update(sessionId, { answering: null });
+    // Keep a possibly sent answer locked until the prompt goes away.
+    if (ok === false) this.update(sessionId, { answering: null });
   }
 
   dismissBanner(sessionId: string) {

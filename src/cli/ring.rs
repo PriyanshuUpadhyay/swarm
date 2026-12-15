@@ -322,23 +322,28 @@ fn waits_on_question(
     let rows = read();
     let screen = screen_of(adapter, &[("pane", pane)], &rows).unwrap_or_else(|| rows.clone());
 
-    if provider == Some(Provider::Codex)
-        && ((proof == Proof::Later && rows.trim().is_empty() && screen.trim().is_empty())
-            || codex_question(&rows, &screen).is_some())
-    {
-        return true;
-    }
-
     // A dialog can appear after capture. Its visible rows can prove a wait even when
     // the older history cannot supply the missing top of the question.
+    let blocked = if provider == Some(Provider::Codex) {
+        (proof == Proof::Later && rows.trim().is_empty() && screen.trim().is_empty())
+            || codex_question(&rows, &screen).is_some()
+    } else {
+        pane_waiting(provider, &screen)
+    };
+
+    blocked
+        || swarm::screen::question_open(
+            provider,
+            &screen,
+            || Some(rows.clone()),
+            log.as_deref().map(std::path::Path::new),
+        )
+}
+
+fn pane_waiting(provider: Option<Provider>, rows: &str) -> bool {
     matches!(
-        swarm::screen::read_pane(provider, &screen),
+        swarm::screen::read_pane(provider, rows),
         Some(AgentState::Waiting { .. })
-    ) || swarm::screen::question_open(
-        provider,
-        &screen,
-        || Some(rows.clone()),
-        log.as_deref().map(std::path::Path::new),
     )
 }
 
@@ -358,12 +363,12 @@ fn codex_question(rows: &str, screen: &str) -> Option<InputBox> {
     {
         return Some(InputBox::HookReview);
     }
-    if swarm::screen::codex_question_open(screen)
-        || (rows != screen && swarm::screen::codex_question_open(rows))
-    {
-        return Some(InputBox::Question);
-    }
-    None
+
+    // A free-text question can be Waiting without any selectable choices.
+    let question = |frame: &str| {
+        swarm::screen::codex_question_open(frame) || pane_waiting(Some(Provider::Codex), frame)
+    };
+    (question(screen) || (rows != screen && question(rows))).then_some(InputBox::Question)
 }
 
 /// A dialog can replace the held text between capture and screen. For adapters without

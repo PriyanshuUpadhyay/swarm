@@ -384,6 +384,7 @@ pub(super) async fn execute_continue_timed(
                 }
                 pending.keep();
             }
+
             run_cli(app, call.args(&["session", "continue", session, old]), None).await?;
             pending.keep();
             remember_started_model(app, session).await;
