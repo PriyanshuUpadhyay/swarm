@@ -226,13 +226,15 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
         info = diff[u["file"]]
         src = d / "head" / u["file"]
         body = src.read_text(encoding="utf-8", errors="replace").splitlines()[max(u["range"][0] - 1, 0):u["range"][1]] if src.exists() else []
-        text = "\n".join(body + info["removed"])  # removed code counts, so a rule about what was dropped still fires
+
+        removed = [line for _, line in info["removed"]]
+        text = "\n".join(body + removed)  # removed code counts, so a rule about what was dropped still fires
         added = [info["new"][n] for n in u["lines"]]
         matched = [r for r in catalog if glob_match(u["file"], r["files"]) and (r["applies"] is None or r["applies"].search(
             "\n".join(added) if r["scope"] == "added" else text))]
         tool = [r["id"] for r in matched if r["check"] and all(tool_owned(cfg, c, u["file"]) for c in r["check"])]
         ids = [r["id"] for r in matched if r["id"] not in tool]
-        symbols = {m.group(1) for line in added + info["removed"] for m in [DEFINES.search(line)] if m}
+        symbols = {m.group(1) for line in added + removed for m in [DEFINES.search(line)] if m}
         if not u["symbol"].startswith(("hunk ", "deleted ")):
             symbols.add(u["symbol"])
         own = {f"{u['file']}:{n}" for n in range(u["range"][0], u["range"][1] + 1)}

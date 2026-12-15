@@ -71,9 +71,35 @@ def main():
     assert rc.verdict(run.name) == 1, "other seats cannot cover a partial simplicity review"
     assert f"seat simplify: {g}" in (run / "03-verdict.md").read_text()
 
-    report.write_text("Simplify: one call\n" + "".join(
-        f"| {uid} | - | pane.swift:3 | `b()` | note | inline b | a already has the value |\n" for uid in checklist))
-    assert rc.verdict(run.name, report.name) == 1, "one note cannot cover unrelated files"
+
+def test_simplify_note_binding():
+    """A simplify note binds to its own unit: no other file, no other function, no code removed from another function."""
+    with scratch_repo():
+        base = commit({"m.py": "def f():\n    return 1\n\n\ndef g():\n    old = 3\n    return 3\n",
+                       "o.py": "def h():\n    return 1\n", "end.txt": "keep\nremove\n"}, "base")
+        head = commit({"m.py": "def f():\n    return 2\n\n\ndef g():\n    return 4\n",
+                       "o.py": "def h():\n    return 20\n", "end.txt": "keep\n"}, "change")
+        rc.start(f"{base}..{head}")
+        run = next(Path("tmp/review-check").iterdir())
+        units = json.loads((run / "units.json").read_text())
+        ids = {u["symbol"]: u["id"] for u in units}
+        end = next(u["id"] for u in units if u["file"] == "end.txt")
+        f = ids["f"]
+
+        def lint(loc, quote):
+            report = run / "02-review-simplify.md"
+            report.write_text("Simplify: one call\n"
+                f"| {end} | - | x | `remove` | pass | | deletion at end of file |\n"
+                f"| {ids['g']} | - | x | `return 4` | pass | | one direct operation |\n"
+                f"| {ids['h']} | - | x | `return 20` | pass | | one direct operation |\n"
+                f"| {f} | - | {loc} | `{quote}` | note | inline it | one caller |\n")
+            return rc.verdict(run.name, report.name)
+
+        assert lint("m.py:2", "return 2") == 0
+        assert lint("m.py:2", "return 1") == 0, "removed from f"
+        assert lint("o.py:2", "return 20") == 1, "same line in another file"
+        assert lint("m.py:6", "return 4") == 1, "added in g"
+        assert lint("m.py:2", "old = 3") == 1, "removed from g"
 
 
 def test_limits():
@@ -192,6 +218,7 @@ if __name__ == "__main__":
         test_cli_encoding()
         test_superseded_run()
         test_whole_seat()
+        test_simplify_note_binding()
         test_answers()
         test_defect_ask()
         test_refuted_fix()

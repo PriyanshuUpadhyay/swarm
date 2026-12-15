@@ -70,7 +70,7 @@ def local_patch():
 
 
 def parse_diff(patch):
-    """{path: {"new": {line: text}, "added": set, "removed": [text], "hunks": [(start, end, removes)]}}.
+    """{path: {"new": {line: text}, "added": set, "removed": [(new-side anchor, text)], "hunks": [(start, end, removes)]}}.
     A deleted file is keyed by its old path and has no new side."""
     files, cur, old, n = {}, None, None, 0
     for line in patch.splitlines():
@@ -84,14 +84,17 @@ def parse_diff(patch):
             m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
             n = int(m.group(1))
             files[cur]["hunks"].append([n, n + max(int(m.group(2) or 1), 1) - 1, False])
+
         elif cur and files[cur]["hunks"] and line[:1] in ("+", " "):
             files[cur]["new"][n] = line[1:]
             if line[0] == "+":
                 files[cur]["added"].add(n)
             n += 1
         elif cur and files[cur]["hunks"] and line[:1] == "-":
-            files[cur]["removed"].append(line[1:])
-            files[cur]["hunks"][-1][2] = True
+            # At EOF the next line is past the hunk. Keep the deletion in its last unit.
+            hunk = files[cur]["hunks"][-1]
+            files[cur]["removed"].append((min(n, hunk[1]), line[1:]))
+            hunk[2] = True
     return files
 
 

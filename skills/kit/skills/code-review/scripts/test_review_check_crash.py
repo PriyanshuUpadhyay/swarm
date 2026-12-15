@@ -22,6 +22,13 @@ def test_crash_note():
                      "the test code has no case these rules name |",
                      f"| {uid} | - | util.py:{line} | `{quote}` | note | {problem} | stored value \"March\" |")
 
+            review("restore the comment about the crash rule")
+            assert rc.verdict(run.name) == 0
+            assert "0 fix, 0 ask, 1 note" in (run / "03-verdict.md").read_text(), "advice about the crash rule is not a crash"
+            review("the crash rule misses input that crashes on None")
+            assert rc.verdict(run.name) == 0
+            assert "1 fix, 0 ask, 0 note" in (run / "03-verdict.md").read_text(), "a report that input crashes is a fix"
+
             review("potential issue, not confirmed: int() crashes with a ValueError traceback")
             assert rc.verdict(run.name) == 0
             verdict = (run / "03-verdict.md").read_text()

@@ -3,7 +3,7 @@ import hashlib, json, re
 from pathlib import Path
 
 
-CRASH = re.compile(r"\b(crash(es|ed)?|traceback|panics?|uncaught|non-zero exit|exits? [1-9]\d*)\b", re.I)
+CRASH = re.compile(r"\b(crash(es|ed|(?!\s+rules?\b))|traceback|panics?|uncaught|non-zero exit|exits? [1-9]\d*)\b", re.I)
 # A crash word right after a denial, or after one of a few linking words ("cannot crash", "no longer crashes",
 # "does not raise a traceback"), names no crash. A denial of another thing ("no guard crashes") does not count.
 DENIED = re.compile(r"\b(cannot|can't|never|no|not|won't|doesn't|without)\s+((longer|possibly|even|ever|raise|throw|cause)\s+)?"
@@ -141,6 +141,7 @@ def verdict(name, only=None):
         if len(cells) != 7:
             problems.append(f"{src}: a row has {len(cells)} cells, not 7: {' | '.join(cells)}")
             continue
+
         uid, rule, loc, quote, kind, problem, proof = cells
         quote, kind = quote.strip("`"), kind.lower()
         ids = {r.strip().strip("`") for r in rule.split(",")} - {"-", ""}
@@ -151,6 +152,7 @@ def verdict(name, only=None):
         if kind in ("fix", "ask", "note") and len(ids) > 1:
             problems.append(f"{uid}: a {kind} row names one rule, or `-` for a finding that no rule owns")
             continue
+
         unknown = ids - set(checklist[uid]["rules"]) - set(checklist[uid].get("tool", []))
         for rule_id in sorted(unknown):
             problems.append(f"{uid}: {rule_id} is not in this unit's checklist")
@@ -177,32 +179,38 @@ def verdict(name, only=None):
         if proof.lower().strip(". ") in GENERIC:
             problems.append(f"{uid} {rule}: a {kind} needs a proof that names the case, the input, or why the rule cannot apply")
             continue
-        path = loc.split(":")[0].strip("`")
-        if kind in ("pass", "n/a"):  # a quote from the unit, or from code the diff removed in that file
+
+        passing = kind in ("pass", "n/a")
+        path = u["file"] if passing else loc.split(":")[0].strip("`")
+        lo, hi = u["range"]
+        simplify = src == "02-review-simplify.md"
+        if simplify and path != u["file"]:
+            problems.append(f"{uid}: cite this unit and put other files in the proof")
+            continue
+        info = diff.get(path, {})
+        removed = [line for n, line in info.get("removed", []) if not simplify or info["deleted"] or lo <= n <= hi]
+
+        if passing:
             head_file = d / "head" / u["file"]
             head = head_file.read_text(encoding="utf-8").splitlines() if head_file.exists() else []
-            scope = head[max(u["range"][0] - 1, 0):u["range"][1]] + diff[u["file"]]["removed"]
+            scope = head[max(lo - 1, 0):hi] + removed
         else:  # the quote must be at the line the row names, or in code the diff removed from that file
             at = re.search(r":(\d+)(?:-(\d+))?", loc)
-            new = diff.get(path, {}).get("new", {})
+            new = info.get("new", {})
             numbers = [n for n in range(int(at.group(1)), int(at.group(2) or at.group(1)) + 1) if n in new] if at else []
-            if src == "02-review-simplify.md":
-                if path != u["file"]:
-                    problems.append(f"{uid}: cite this unit and put other files in the proof")
-                    continue
-                numbers = [n for n in numbers if u["range"][0] <= n <= u["range"][1]]
+            if simplify:
+                numbers = [n for n in numbers if lo <= n <= hi]
             new_lines = [new[n] for n in numbers]
 
-            # A crash on an added line counts even if the reviewer called it a note (trial 5).
-            made = [new[n] for n in numbers if n in diff.get(path, {}).get("added", ())]
-            if kind == "note" and crashes(problem) and any(quote in line for line in made):
-                kind = "fix"
-            # A TASTE- row is the owner's rule, so its break on added code is a fix (eval round 5: seats kept
-            # filing a hand-synced key list as a note after check.md said fix).
-            if kind == "note" and any(i.startswith("TASTE-") for i in ids) and any(quote in line for line in made):
-                kind = "fix"
+            # Context lines are older code. Moved lines still count: moving a line can remove its guard.
+            made = [new[n] for n in numbers if n in info.get("added", ())]
+            # A broken TASTE rule is an owner requirement, not an optional suggestion (eval round 5).
+            if kind == "note" and any(quote in line for line in made):
+                if crashes(problem) or any(i.startswith("TASTE-") for i in ids):
+                    kind = "fix"
 
-            # Refute before matching answers: the owner can close a refuted fix with a plain answer.
+            # Refute before matching answers: the owner can close a refuted fix with a plain answer,
+            # even when its wording would otherwise require proof of an older defect (owner, 2026-12-03).
             why = disproved.get((path, quote)) if kind == "fix" else None
             if why:
                 kind = "ask"
@@ -211,13 +219,14 @@ def verdict(name, only=None):
                                           and any(alt[1] == source.strip() for source in new_lines)
                                           and (closes(kind, "" if why else problem, alt[2])
                                                or (why and closes("fix", problem, alt[2])))), None))] if kind in ("ask", "fix") else []
-            scope = new_lines + diff.get(path, {}).get("removed", [])
+            scope = new_lines + removed
+
         if not any(quote in line for line in scope):
-            where = "in the unit" if kind in ("pass", "n/a") else f"at {loc.strip('`')} or in code removed from {path}"
+            where = "in the unit" if passing else f"at {loc.strip('`')} or in code removed from {path}"
             problems.append(f"{uid}: quote not found {where}: {quote!r}")
             continue
 
-        if src == "02-review-simplify.md":
+        if simplify:
             simplified.add(uid)
         seen.add(uid)
         done[uid] |= ids
@@ -279,6 +288,7 @@ def verdict(name, only=None):
     if "simplify" in seats and only in (None, "02-review-simplify.md"):
         problems += [f"seat simplify: {uid}: no row" for uid in seats["simplify"]["units"] if uid not in simplified]
     if only:
+        # Seat lint returns before verdict so a bad quote goes back to the seat that wrote it.
         if not linted:
             problems.append(f"{only}: no row starts with | u<n> |, so nothing was checked")
         print(*(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", p) for p in problems or [f"{only}: rows ok"]), sep="\n")
