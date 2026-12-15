@@ -28,6 +28,10 @@ def globs_of(text):
 
 
 
+EXCEPTIONS_HEADING = "## Exceptions (do not flag)"
+EXCEPTIONS_SECTION = re.compile(r"(?ims)^##\s+Exceptions\s*\(do not flag\)\s*$(.*?)(?=^#{1,2}\s|\Z)")
+
+
 def load_rules(files, repo_files=()):
     """[{id, text, files, applies, source, aspect}] from rule lines; the owner's files, named by the caller, get the repo seat."""
     from review_check import RULE, globs_of
@@ -35,19 +39,16 @@ def load_rules(files, repo_files=()):
     for f in files:
         aspect = "repo" if f in repo_files else "lens" if f.name == "lens.md" else "lang"
         default = ["**/*"]
-        in_exceptions = False
-        for line in f.read_text(encoding="utf-8").splitlines():
-            if re.match(r"^##\s+", line):
-                in_exceptions = bool(re.match(r"^##\s+Exceptions\b", line, re.I))
-                continue
-            if in_exceptions:
-                continue
+        text_body = EXCEPTIONS_SECTION.sub("", f.read_text(encoding="utf-8"))
+
+        for line in text_body.splitlines():
             head = re.match(r"^Files: `([^`]+)`", line)
             if head:
                 default = globs_of(head.group(1))
             m = RULE.match(line)
             if not m:
                 continue
+
             globs = re.search(r"Files: `([^`]+)`", m.group(2))
             applies = re.search(r"Applies: `([^`]+)`", m.group(2))
             check = re.search(r"Check: `([^`]+)`", m.group(2))
@@ -62,20 +63,9 @@ def load_rules(files, repo_files=()):
 
 
 def exceptions_of(files):
-    """Collect any `## Exceptions...` sections from repo/taste rule files so every seat sees them in rules.md."""
-    chunks = []
-    for f in files:
-        in_exceptions = False
-        lines = []
-        for line in f.read_text(encoding="utf-8").splitlines():
-            if re.match(r"^##\s+", line):
-                in_exceptions = bool(re.match(r"^##\s+Exceptions\b", line, re.I))
-                continue
-            if in_exceptions:
-                lines.append(line)
-        body = "\n".join(lines).strip()
-        if body:
-            chunks.append(body)
+    """Collect `## Exceptions (do not flag)` sections from repo/taste rule files so every seat sees them in rules.md."""
+    chunks = [body for f in files for m in EXCEPTIONS_SECTION.finditer(f.read_text(encoding="utf-8"))
+              if (body := m.group(1).strip())]
     return "\n\n".join(chunks)
 
 
