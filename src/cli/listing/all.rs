@@ -2,6 +2,19 @@
 
 use super::*;
 
+impl ListingCache {
+    pub(super) fn pi_log(&mut self, id: String) -> Option<String> {
+        let (at, path) = self.pi_logs.entry(id).or_insert_with_key(|id| {
+            let path = pi_chair_log(id).map(|p| p.to_string_lossy().into_owned());
+            (std::time::Instant::now(), path)
+        });
+        if path.is_some() {
+            *at = std::time::Instant::now();
+        }
+        path.clone()
+    }
+}
+
 pub(crate) fn all_agent_listings(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
@@ -9,6 +22,9 @@ pub(crate) fn all_agent_listings(
 ) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
     all_agent_listings_kept(connection, root, budget, &mut ListingCache::default())
 }
+
+/// Two normal coordinator ticks. Rapid wakeups must not each scan all Pi sessions.
+const PI_LOG_RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `all_agent_listings` for a caller that lists again and again, so an idle pane keeps its last
 /// screen read in `cache`.
@@ -20,6 +36,15 @@ pub(crate) fn all_agent_listings_kept(
 ) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
     let mut listings = std::collections::BTreeMap::new();
     let deadline = std::time::Instant::now() + budget;
+
+    // Expire misses and inactive panes. Only a hit refreshes its timestamp.
+    cache.pi_logs.retain(|_, (at, path)| {
+        at.elapsed() < PI_LOG_RECHECK
+            && path
+                .as_deref()
+                .is_none_or(|p| std::path::Path::new(p).is_file())
+    });
+
     let mut sessions = Vec::new();
 
     for session in swarm::store::sessions(connection)? {

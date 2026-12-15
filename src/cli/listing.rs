@@ -75,6 +75,8 @@ pub(crate) struct ListingCache {
     /// Each pane's last screen read, by (adapter, pane, provider): the unix second before the
     /// read started, and what it read.
     screens: std::collections::HashMap<(String, String, Option<Provider>), (i64, ListingScreen)>,
+    /// Pi session id to last use (last probe for misses) and path. The replacement guard owns the stored log.
+    pi_logs: std::collections::HashMap<String, (std::time::Instant, Option<String>)>,
     /// When each adapter's `list` last failed. It runs again after LIST_RETRY.
     failed_lists: std::collections::HashMap<String, std::time::Instant>,
 }
@@ -276,7 +278,7 @@ fn collect_agents(
 
     let mut chair_row_idle = false;
     let mut agents = Vec::new();
-    for (((mut row, alive), (screen, fresh)), provider) in
+    for (((mut row, alive), (screen, _)), provider) in
         rows.into_iter().zip(alive).zip(screens).zip(providers)
     {
         let (mut screen, mut prompt, queue, usage_limit) = match screen {
@@ -422,21 +424,16 @@ fn collect_agents(
             tag_permission_prompt(root, session_id, &row.id, prompt)?;
         }
 
-        // Pi can write a transcript without sending a status report. Probe on fresh
-        // screen reads only, and save the first match so later listings skip the scan.
-        if fresh
+        // A Pi worker can write its transcript without reporting a log. Keep discovery
+        // out of the database: a concurrent replacement compares the stored row.
+        if alive == Some(true)
             && !for_switch
             && provider == Some(Provider::Pi)
             && chair.as_ref() != Some(&row.id)
             && row.log.as_deref().is_none_or(str::is_empty)
             && let Some(pane) = row.pane.as_deref()
-            && let Some(path) = worker_log_path(root, session_id, &row)
         {
-            match swarm::store::fill_pi_worker_log(connection, session_id, &row.id, pane, &path) {
-                Ok(true) => row.log = Some(path.to_string_lossy().into_owned()),
-                Ok(false) => {}
-                Err(error) => eprintln!("swarm: {error}"),
-            }
+            row.log = cache.pi_log(pi_worker_id(root, session_id, &row.id, pane));
         }
 
         let mut agent = swarm::bus::Agent::from_store(row, alive);

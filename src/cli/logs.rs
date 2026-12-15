@@ -50,7 +50,7 @@ pub(crate) fn pi_chair_log(id: &str) -> Option<std::path::PathBuf> {
     if let Some(file) = env::var_os("PI_SESSION_FILE").map(std::path::PathBuf::from)
         && named(&file)
     {
-        return Some(file);
+        return std::path::absolute(file).ok();
     }
     let agent = env::var_os("PI_CODING_AGENT_DIR")
         .map(std::path::PathBuf::from)
@@ -65,6 +65,7 @@ pub(crate) fn pi_chair_log(id: &str) -> Option<std::path::PathBuf> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .find(|path| named(path))
+        .and_then(|path| std::path::absolute(path).ok())
 }
 
 /// The app reads a live chat's log from its session row, and a pi chair's file is known when
