@@ -34,12 +34,12 @@ def rows(run, *lines):
     seats = json.loads((run / "checklist.json").read_text(encoding="utf-8"))["seats"]
     if "whole" in seats:
         (run / "02-review-whole.md").write_text("Status: done x\nUses: 01-units@x\n\nIntent: a test change\n")
-    if "simplify" in seats:
-        (run / "02-review-simplify.md").write_text("Status: done x\nUses: 01-units@x\n\nSimplify: no larger simplification found\n")
+    simplify = {}
 
     for line in lines:
         cells = [cell.strip() for cell in line.split("|")[1:-1]]
         uid, rules = cells[:2]
+        simplify.setdefault(uid, f"| {uid} | - | x | {cells[3]} | pass | | one direct operation |\n")
         owned = checklist[uid].get("owners", {})
         groups = {}
         for rule in rules.split(","):
@@ -49,6 +49,8 @@ def rows(run, *lines):
         for name, ids in groups.items():
             files.setdefault(name, []).append("| " + " | ".join([uid, ", ".join(ids), *cells[2:]]) + " |")
 
+    if "simplify" in seats:
+        (run / "02-review-simplify.md").write_text("Simplify: direct operations\n" + "".join(simplify.values()))
     for name, values in files.items():
         (run / name).write_text("Status: done x\nUses: 01-units@x\n\n" + "".join(l + "\n" for l in values))
 

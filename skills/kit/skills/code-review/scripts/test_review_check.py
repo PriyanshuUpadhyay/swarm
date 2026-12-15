@@ -61,9 +61,15 @@ def main():
     rows(run, all_rules(s, "b()"), all_rules(g, "def guard"), all_rules(h, "return 2"),
          f"| {h} | REF | util.py:2 | `return 2` | fix | helper now returns 2 | app.py:2 expects 1 |")
     assert rc.verdict(run.name) == 0
+
     lines = (run / "03-verdict.md").read_text().splitlines()
     assert lines[0].startswith("Status: done ") and lines[2].startswith("Verdict: REQUEST CHANGES (3 of 3 units"), lines
     assert lines[2].endswith("build: none)"), lines[2]
+
+    report = run / "02-review-simplify.md"
+    report.write_text(f"Simplify: one call\n| {s} | - | x | `b()` | pass | | b follows a |\n")
+    assert rc.verdict(run.name) == 1, "other seats cannot cover a partial simplicity review"
+    assert f"seat simplify: {g}" in (run / "03-verdict.md").read_text()
 
 
 def test_limits():

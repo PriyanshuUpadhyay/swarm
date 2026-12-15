@@ -240,11 +240,14 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
         if refs:
             ids.append("REF")
         checklist[u["id"]] = {"rules": ids, "tool": tool, "refs": refs}
+
     seats = seat_map(checklist, catalog)
+    # Both design seats read the entire diff and own no rule IDs.
     seats["whole"] = {"units": list(checklist), "checks": 0, "route": "review.deep"}
     if any(Path(u["file"]).suffix.lower() not in {".md", ".rst", ".txt"} for u in units):
         seats["simplify"] = {"units": list(checklist), "checks": 0, "route": "review.check"}
     (d / "checklist.json").write_text(json.dumps(checklist | {"seats": seats}, indent=2) + "\n", encoding="utf-8")
+
     listed = {i for c in checklist.values() for i in c["rules"]}
     # Seats read rule text here, so they do not pay for the lens files' Source citations.
     (d / "rules.md").write_text("".join(f"- `{r['id']}` {r['text']}\n" for r in catalog if r["id"] in listed),
