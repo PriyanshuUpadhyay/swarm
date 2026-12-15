@@ -139,6 +139,7 @@ pub fn codex_question_open(rows: &str) -> bool {
     prompt(rows).is_some()
         || codex_hook_review_open(rows)
         || codex_choice_open(rows, TRUST_FOOTER, 2, TRUST_LAST_CHOICE)
+        || codex_choice_open(rows, "enter continue · esc quit", 2, "Quit")
 }
 
 /// The prompt a pane's screen shows: at least two choices with only blank rows between the last

@@ -35,7 +35,23 @@ mod cases {
         (result, typed)
     }
 
-    fn codex_retry_steps(menu: &str, proof: Proof) -> [RingStep; 3] {
+    fn codex_retry_screens(held: &str) -> [String; 6] {
+        let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
+        let (_, tail) = hooks.split_once("› 1. Review hooks\n").unwrap();
+        let codex = include_str!("../../../tests/fixtures/screens/codex-queued.txt");
+        let (_, footer) = codex.rsplit_once("\n\n").unwrap();
+        let wrapped = held.replace(" Run swarm ack", "\n  Run swarm ack");
+        [
+            held.to_owned(),
+            format!("{wrapped}\n\n{footer}"),
+            tail.replacen("  2.", "› 2.", 1),
+            "  \n".to_owned(),
+            "  Which branch should I use?\n\n  enter to submit answer · esc to cancel\n".to_owned(),
+            format!("{held}\n› A different message"),
+        ]
+    }
+
+    fn codex_retry_steps(proof: Proof) -> [RingStep; 6] {
         let verbs = "screen = cat '{screen}.visible'\nring = true\nkey = true";
         let (root, mut conn, session) = ring_session("codex-retry", Some("codex"), verbs, "");
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
@@ -43,27 +59,28 @@ mod cases {
         let held = format!("› {}", ring_text(&root));
         std::fs::write(root.join("screen"), &held).unwrap();
 
-        let retry = |screen: &str| {
+        let steps = codex_retry_screens(&held).map(|screen| {
             std::fs::write(root.join("screen.visible"), screen).unwrap();
-            let provider = Some(Provider::Codex);
-            bus.settle_one(&adapter, CODER, Some("%2"), provider, 0, proof)
+            bus.settle_one(&adapter, CODER, Some("%2"), Some(Provider::Codex), 0, proof)
                 .unwrap()
-        };
-        let steps = [retry(&held), retry(menu), retry("  \n")];
+        });
         std::fs::remove_dir_all(root).unwrap();
         steps
     }
 
     #[test]
-    fn codex_retries_a_held_ring_unless_the_screen_now_shows_a_question() {
-        let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
-        let (_, tail) = hooks.split_once("› 1. Review hooks\n").unwrap();
-        let menu = tail.replacen("  2.", "› 2.", 1);
+    fn codex_retries_a_ring_only_while_the_visible_input_still_holds_it() {
         for proof in [Proof::Wait, Proof::Later] {
-            let [held, question, blank] = codex_retry_steps(&menu, proof);
+            let [held, wrapped, menu, blank, asking, other] = codex_retry_steps(proof);
             assert!(matches!(held, RingStep::Held), "{proof:?}: held ring");
-            assert!(matches!(question, RingStep::Read(None)), "{proof:?}: menu");
+            assert!(matches!(wrapped, RingStep::Held), "{proof:?}: wrapped ring");
+            assert!(matches!(menu, RingStep::Read(None)), "{proof:?}: menu");
             assert!(matches!(blank, RingStep::Read(None)), "{proof:?}: blank");
+            assert!(
+                matches!(asking, RingStep::Read(None)),
+                "{proof:?}: question"
+            );
+            assert!(matches!(other, RingStep::Read(None)), "{proof:?}: new text");
         }
     }
 

@@ -200,8 +200,10 @@ fn type_in_box(
         })?;
         if provider == Provider::Codex {
             let screen = screen_of(adapter, &[("pane", pane)], &rows);
-            if !codex_retry_safe(screen.as_deref()) {
-                return Err("swarm: send unconfirmed. Check Codex before resending.".into());
+            if !codex_retry_safe(screen.as_deref(), text) {
+                // The first Enter may have sent the text. An error makes Flow send it again.
+                eprintln!("swarm: send unconfirmed. Check Codex before resending.");
+                break;
             }
         }
         adapter.run("key", &[("pane", pane), ("key", "Enter")])?;

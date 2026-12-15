@@ -181,8 +181,9 @@ impl Bus<'_> {
         } else {
             (String::new(), Some(String::new()))
         };
-        if provider.is_some_and(|p| swarm::screen::holds(p, &rows, &ring_text(self.root))) {
-            if provider == Some(Provider::Codex) && !codex_retry_safe(screen.as_deref()) {
+        let text = ring_text(self.root);
+        if provider.is_some_and(|p| swarm::screen::holds(p, &rows, &text)) {
+            if provider == Some(Provider::Codex) && !codex_retry_safe(screen.as_deref(), &text) {
                 return Ok(RingStep::Read(None));
             }
             return Ok(RingStep::Held);
@@ -363,10 +364,10 @@ fn codex_question(rows: &str, screen: &str) -> Option<InputBox> {
     None
 }
 
-/// A dialog can replace the held text between capture and screen. A failed or blank
-/// screen cannot rule that out; screen_of uses the capture for adapters without a screen verb.
-fn codex_retry_safe(screen: Option<&str>) -> bool {
-    screen.is_some_and(|s| !s.trim().is_empty() && !swarm::screen::codex_question_open(s))
+/// A dialog can replace the held text between capture and screen. For adapters without
+/// a screen verb, screen_of supplies the capture instead.
+fn codex_retry_safe(screen: Option<&str>, text: &str) -> bool {
+    screen.is_some_and(|rows| swarm::screen::codex_holds_draft(rows, text))
 }
 
 fn capture_rows(adapter: &swarm::adapter::Adapter, pane: &str) -> String {

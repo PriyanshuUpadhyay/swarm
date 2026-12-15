@@ -161,6 +161,31 @@ mod cases {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Codex draws its box after the first screen read. After dispatch, capture still
+    // shows the typed text, but the visible screen may already have changed.
+    fn delayed_codex_send(visible: &str) -> String {
+        let verbs = "screen = if [ -f '{screen}.log' ]; then cat '{screen}.visible'; \
+                     else cat '{screen}'; echo '›' > '{screen}'; fi\n\
+                     ring = echo ring >> '{screen}.log'; echo \"› $SWARM_TEXT\" > '{screen}'\n\
+                     key = echo \"$SWARM_KEY\" >> '{screen}.log'; : > '{screen}'";
+        let (dir, conn, session) = ring_session("type-codex", Some("codex"), verbs, "$ codex\n");
+        std::fs::write(dir.join("screen.visible"), visible).unwrap();
+        let mut adapter = swarm::adapter::load(&dir, "fake").unwrap();
+        adapter.deadline = Some(std::time::Instant::now() + PANE_READ_TIMEOUT);
+        let result = type_text(&conn, &adapter, &dir, &session, CODER, "%2", "hi");
+        let log = std::fs::read_to_string(dir.join("screen.log")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        result.unwrap();
+        log
+    }
+
+    #[test]
+    fn delayed_codex_send_stops_at_a_hook_review_without_reporting_failure() {
+        let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
+        assert_eq!(delayed_codex_send("› hi\n"), "ring\nEnter\n");
+        assert_eq!(delayed_codex_send(hooks), "ring\n");
+    }
+
     /// A starting AGY pane draws its `─` / `>` / `─` box after startup, holds the first prompt
     /// unsent until Enter, and clears the box once submitted.
     #[test]

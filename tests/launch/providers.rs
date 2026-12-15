@@ -155,23 +155,28 @@ fn check_hook_frames(home: &Path, rows: &str, send: &impl Fn() -> Output) {
     }
 }
 
-#[test]
-fn a_first_message_cannot_answer_clipped_codex_folder_trust() {
+fn check_clipped_codex_trust(tail: &str) {
     let home = scratch("type-codex-trust");
     let env = codex_chair_recording_keys(&home);
     let app = env.each_ref().map(|(key, value)| (*key, value.as_str()));
     let send = || swarm_input(&home, &app, &["type", "orchestrator"], Some("1"));
     let keys = || std::fs::read_to_string(home.join("keys")).unwrap();
-    let tail = "› 2. Back to Agent Command Center\n\nenter continue · esc back";
     std::fs::write(home.join("history"), "").unwrap();
     std::fs::write(home.join("screen"), tail).unwrap();
-    assert_eq!((send().status.success(), keys()), (false, String::new()));
+    let sent = send().status.success();
+    assert_eq!((sent, keys()), (false, String::new()), "{tail}");
 
     let composer = format!("{tail}\n› Ask");
     std::fs::write(home.join("history"), &composer).unwrap();
     std::fs::write(home.join("screen"), &composer).unwrap();
     assert!(send().status.success());
     assert_eq!(keys(), "1\nEnter\n");
+}
+
+#[test]
+fn a_first_message_cannot_answer_clipped_codex_folder_trust() {
+    check_clipped_codex_trust("› 2. Back to Agent Command Center\n\nenter continue · esc back");
+    check_clipped_codex_trust("› 2. Quit\n\nenter continue · esc quit");
 }
 
 #[test]
