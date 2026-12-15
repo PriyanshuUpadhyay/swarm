@@ -82,6 +82,7 @@ pub(crate) fn all_agent_listings_kept(
         {
             continue;
         }
+
         *panes = adapter_named(name).and_then(|mut adapter| {
             adapter.session_id = Some(first.id.clone());
             let now = std::time::Instant::now();
@@ -90,6 +91,7 @@ pub(crate) fn all_agent_listings_kept(
             let result = adapter.run("list", &[]);
             pane_list_result(&adapter, result).map_err(|error| error.to_string())
         });
+
         if matches!(panes, Ok(None)) {
             cache
                 .failed_lists

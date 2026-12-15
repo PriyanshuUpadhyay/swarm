@@ -73,7 +73,7 @@ fn require_flow_chair(
 
     loop {
         match flow_chair(adapter, session, pane, provider)? {
-            FlowChair::Ready => break,
+            FlowChair::Ready { .. } => break,
             FlowChair::Missing | FlowChair::Unverified => {
                 return Err("swarm: cannot verify the running chair".into());
             }

@@ -8,6 +8,9 @@ const ARCHIVED_HOST_KEEP_S: i64 = 60 * 60;
 /// A chat whose folder is gone keeps its host this long. A chair that runs `swarm task drop` on
 /// its own worktree removes its folder mid-turn, and this gives it time to report the drop.
 const GONE_FOLDER_KEEP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// The word in each `list` row of a host that runs this check. A host started by an older binary
+/// does not, and keeps its chair however long the chat was archived.
+pub(crate) const ENDS_STALE: &str = "ends-stale";
 
 /// Whether a chat no longer needs its host: its folder has been gone longer than
 /// [`GONE_FOLDER_KEEP`], as after `swarm task drop`, or it was archived more than
@@ -57,6 +60,9 @@ impl StaleCheck {
             return false;
         }
         self.checked = std::time::Instant::now();
+        // The clock is read before the row. Flow's unarchive allows only a short margin past its
+        // own clock, and a slow folder stat below must not push this one later than that.
+        let now = swarm::now() as i64;
 
         let Ok(Some((cwd, archived_at))) = read_chat(session) else {
             return false;
@@ -70,7 +76,7 @@ impl StaleCheck {
         chat_is_stale(
             self.gone_since.map(|since| since.elapsed()),
             archived_at,
-            swarm::now() as i64,
+            now,
         )
     }
 }

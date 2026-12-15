@@ -396,10 +396,11 @@ async fn flow_resume_does_not_reuse_a_hosted_chair_whose_host_is_ending() {
     let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
     let hosted = format!("pty:{}:1", fixture.session);
     swarm::store::set_pane(&db, &fixture.session, "orchestrator", &hosted).unwrap();
-    let config = format!(
-        "list = echo \"{hosted} - activity=0 chair=pty\"\nscreen = printf '────\\n❯\\n────\\n'\n"
-    );
-    std::fs::write(fixture.app.root.join("adapters/tmux-swarm.conf"), config).unwrap();
+    let host_lists = |row: &str| {
+        let config =
+            format!("list = echo \"{hosted} {row}\"\nscreen = printf '────\\n❯\\n────\\n'\n");
+        std::fs::write(fixture.app.root.join("adapters/tmux-swarm.conf"), config).unwrap();
+    };
     let archive = |age: i64| {
         let at = swarm::now() as i64 - age;
         db.execute("UPDATE session SET archived_at = ?1", [at])
@@ -421,6 +422,7 @@ async fn flow_resume_does_not_reuse_a_hosted_chair_whose_host_is_ending() {
     };
 
     // Its headless host ends a chat archived over an hour ago, so the chair may be hanging up.
+    host_lists("- activity=0 ends-stale chair=pty");
     let at = archive(2 * 60 * 60);
     assert_eq!(resume().await.unwrap_err().status, StatusCode::CONFLICT);
     assert_eq!(archive_time(), Some(at));
@@ -428,6 +430,12 @@ async fn flow_resume_does_not_reuse_a_hosted_chair_whose_host_is_ending() {
 
     // A recently archived chair is reused.
     archive(60);
+    assert_eq!(resume().await.unwrap()["pane"], hosted);
+    assert_eq!(archive_time(), None);
+
+    // A host from an older binary never ends the chair, so waiting would not help.
+    host_lists("- activity=0 chair=pty");
+    archive(2 * 60 * 60);
     assert_eq!(resume().await.unwrap()["pane"], hosted);
     assert_eq!(archive_time(), None);
 }

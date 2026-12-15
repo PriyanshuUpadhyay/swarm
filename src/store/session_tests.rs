@@ -152,5 +152,9 @@ mod tests {
         set_chair(&connection, &session, Some(("agy", c))).unwrap();
         store_found_chair_log(&connection, &session, ("agy", b), Path::new(&log(b))).unwrap();
         assert_eq!(chair(), (Some(c.into()), None));
+
+        // Nor a log found for the same id under another provider.
+        store_found_chair_log(&connection, &session, ("claude", c), Path::new(&log(c))).unwrap();
+        assert_eq!(chair(), (Some(c.into()), None));
     }
 }

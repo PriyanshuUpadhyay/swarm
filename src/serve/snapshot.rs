@@ -33,6 +33,7 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         let is_archived = row.archived_at.is_some();
         let cwd = row.cwd.clone();
         let chair_log = chair_log(&row, is_archived);
+
         if let (Some(log), Some(provider), Some(chair_id)) =
             (&chair_log, &row.chair_provider, &row.chair_id)
             && row.chair_log.as_deref().is_none_or(str::is_empty)
@@ -40,6 +41,7 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
             let chair = (provider.clone(), chair_id.clone());
             found.insert(row.id.clone(), (chair, log.clone()));
         }
+
         let session = swarm::bus::Session {
             id: row.id,
             talk_mode: row.talk_mode,
@@ -57,6 +59,7 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
             archived_at_s: row.archived_at,
         };
         let mut session = serde_json::to_value(session)?;
+
         let mut directories = app.directories.lock().unwrap();
         let (project, workspace) = directories.entry(cwd.clone()).or_insert_with(|| {
             let git = |flag: &str| {
@@ -78,6 +81,7 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         });
         session["project"] = json!(project);
         session["workspace"] = json!(workspace);
+
         if is_archived {
             archived.push(session);
         } else {

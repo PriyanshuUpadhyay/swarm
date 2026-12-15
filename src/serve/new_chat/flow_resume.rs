@@ -56,7 +56,7 @@ fn prepare(root: &Path, id: &str, expected: bool, deadline: Instant) -> Result<T
     if checked_target(&tx, id, expected)? != saved {
         return Err(error(StatusCode::CONFLICT, "The chat's target changed."));
     }
-    match live {
+    let ends_stale = match live {
         FlowChair::Missing => return Ok(Target::Launch(chat_call(&saved.cwd, Some(id)))),
         FlowChair::Starting | FlowChair::Unverified => {
             return Err(error(
@@ -64,18 +64,18 @@ fn prepare(root: &Path, id: &str, expected: bool, deadline: Instant) -> Result<T
                 "Cannot verify the running chair.",
             ));
         }
-        FlowChair::Ready => {}
-    }
+        FlowChair::Ready { ends_stale } => ends_stale,
+    };
 
     if expected {
         remaining(deadline)?;
-        // The chat's headless host ends a chat archived this long, and may be hanging up the chair
-        // now. The host reads with no lock, so it can still read the archive until this unarchive
+
+        // A host that ends stale chats ends one archived this long, and may be hanging up the
+        // chair now. It reads with no lock, so it can still read the archive until this unarchive
         // commits; the margin covers that time. Once the host is gone, the pane is missing and
-        // resume launches a new chair.
-        let hosted = pane.starts_with(&format!("pty:{id}:"));
+        // resume launches a new chair. A host with no such check keeps the chair, so it is reused.
         let soon = swarm::now() as i64 + UNARCHIVE_MARGIN_S;
-        if hosted
+        if ends_stale
             && saved
                 .archived_at
                 .is_some_and(|at| archived_too_long(at, soon))
@@ -85,6 +85,7 @@ fn prepare(root: &Path, id: &str, expected: bool, deadline: Instant) -> Result<T
                 "The archived chair is closing. Try again in a minute.",
             ));
         }
+
         tx.execute("UPDATE session SET archived_at = NULL WHERE id = ?1", [id])?;
     }
     tx.commit()?;

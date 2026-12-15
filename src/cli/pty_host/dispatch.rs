@@ -2,7 +2,9 @@
 
 use super::pane::spawn;
 use super::screen::{capture, key_bytes, screen};
-use super::{Child, Children, MAX_REQUEST, REQUEST_TIMEOUT, Request, acp, attach, hang_up, lock};
+use super::{
+    Child, Children, ENDS_STALE, MAX_REQUEST, REQUEST_TIMEOUT, Request, acp, attach, hang_up, lock,
+};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -93,7 +95,8 @@ fn handle(
                         Child::Acp(acp) if acp.ready_chair(session) => " chair=idle-acp",
                         Child::Pty(_) | Child::Acp(_) => "",
                     };
-                    format!("pty:{session}:{n} - activity={active}{chair}\n")
+                    // The chair marker stays the last word.
+                    format!("pty:{session}:{n} - activity={active} {ENDS_STALE}{chair}\n")
                 })
                 .collect());
         }

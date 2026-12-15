@@ -13,7 +13,10 @@ pub(crate) enum FlowChair {
     Missing,
     Unverified,
     Starting,
-    Ready,
+    /// `ends_stale`: the chair's host ends a stale chat, so it may be hanging up the chair.
+    Ready {
+        ends_stale: bool,
+    },
 }
 
 /// A tmux restart can reuse a pane number. A PTY can outlive a failed launch with
@@ -41,6 +44,7 @@ pub(crate) fn flow_chair(
 
     let command = row.next().unwrap_or_default();
     let marker = row.next_back().unwrap_or_default();
+    let ends_stale = row.any(|word| word == crate::cli::pty_host::ENDS_STALE);
     let hosted = pane.starts_with(&format!("pty:{session}:"));
 
     if pane.starts_with('%') {
@@ -53,7 +57,7 @@ pub(crate) fn flow_chair(
     } else if hosted {
         // Older hosts marked busy chairs as chair=acp and cannot guard the write.
         if marker == "chair=idle-acp" && provider == Provider::Agy {
-            return Ok(Ready);
+            return Ok(Ready { ends_stale });
         }
 
         if marker != "chair=pty" {
@@ -78,7 +82,7 @@ pub(crate) fn flow_chair(
     {
         return Ok(Unverified);
     }
-    Ok(Ready)
+    Ok(Ready { ends_stale })
 }
 
 /// Type the owner's `text` into `agent_id`'s `pane`, for `swarm type`. A CLI that is still
