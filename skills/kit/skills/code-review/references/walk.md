@@ -75,15 +75,16 @@ ready step. Each step file's line 1 is `Status: open | done <rev> | skipped <rea
 3. **Check.** Run check mode on `<Base>..<Head>` from `01-scope.md`, or `local` for a local
    target, with `--parent-loop review-walk:<run>`, where `<run>` is this walk run's folder name.
    In a new round, add `--patch <run>/since-view.patch`, which holds what changed since
-   view and the whole diff of each file new to you. For a GitHub PR target, also inspect prior
-   review threads marked resolved on GitHub; if the current code still has the issue a resolved
-   thread named (and did not legitimately solve it another way), pass it to the review as an open
-   finding. Follow check mode to its verdict. Line 3 of
+   view and the whole diff of each file new to you. Follow check mode to its verdict. Line 3 of
    `03-check.md` is line 3 of its `03-verdict.md`, and line 4 is `Run: <its run folder>`, relative
    to the repo root. An `INCOMPLETE` or `STALE` verdict keeps this step open. `status` prints a problem when
    the map skips a file or names one twice, or when line 3 does not match a done check run
    of this head.
-4. **Comments.** Take the `fix`, `ask`, and `note` rows of the check run. Apply the kit block
+4. **Comments.** Take the `fix`, `ask`, and `note` rows of the check run. For a GitHub PR target,
+   also check prior review threads marked resolved on GitHub (via `gh api`); if the current code in
+   the PR's full diff still exhibits an issue a resolved thread named and did not solve it another
+   way, add a draft comment for it in `comments.json` even if that file was unchanged since your
+   last view. Apply the kit block
    `blocks/voice-review/SKILL.md` for wording, repeated findings, and comment placement. Write
    `comments.json` as a list of `{path, body, first, last}`, where `first` and `last` are exact
    quotes from the new side and a file-level comment has no `first`. A row that quotes a removed

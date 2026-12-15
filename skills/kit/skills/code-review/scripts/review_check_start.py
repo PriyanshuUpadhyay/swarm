@@ -49,7 +49,7 @@ OPTIONS = {"--patch": "FILE", "--parent-loop": "KEY", "--continue": "FILE", "--i
 
 
 def start_locked(target, *opts, ledger_home, ledger_writable):
-    from review_check import DEFINES, PLAIN, ROUND_CAP, ci_of, family, git, glob_match, home, lint_config, load_rules, local_patch, parse_diff, references, repo_name, review_io, revision, seat_map, stale_verdict, tool_owned, units_of
+    from review_check import DEFINES, PLAIN, ROUND_CAP, ci_of, exceptions_of, family, git, glob_match, home, lint_config, load_rules, local_patch, parse_diff, references, repo_name, review_io, revision, seat_map, stale_verdict, tool_owned, units_of
     options = {}
     while opts:
         if opts == ("--patch",):
@@ -252,8 +252,11 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
 
     listed = {i for c in checklist.values() for i in c["rules"]}
     # Seats read rule text here, so they do not pay for the lens files' Source citations.
-    (d / "rules.md").write_text("".join(f"- `{r['id']}` {r['text']}\n" for r in catalog if r["id"] in listed),
-                                encoding="utf-8")
+    rules_body = "".join(f"- `{r['id']}` {r['text']}\n" for r in catalog if r["id"] in listed)
+    exceptions = exceptions_of(owner)
+    if exceptions:
+        rules_body += ("\n" if rules_body else "") + "## Exceptions (do not flag)\n\n" + exceptions + "\n"
+    (d / "rules.md").write_text(rules_body, encoding="utf-8")
     owned = sum(len(c["tool"]) for c in checklist.values())
     body = [f"Target: {target}", f"Base: {base}", f"Head: {head or 'working tree'}",
             f"Rules: {rules if rules.exists() else 'none'}", "",

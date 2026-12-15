@@ -35,7 +35,13 @@ def load_rules(files, repo_files=()):
     for f in files:
         aspect = "repo" if f in repo_files else "lens" if f.name == "lens.md" else "lang"
         default = ["**/*"]
+        in_exceptions = False
         for line in f.read_text(encoding="utf-8").splitlines():
+            if re.match(r"^##\s+", line):
+                in_exceptions = bool(re.match(r"^##\s+Exceptions\b", line, re.I))
+                continue
+            if in_exceptions:
+                continue
             head = re.match(r"^Files: `([^`]+)`", line)
             if head:
                 default = globs_of(head.group(1))
@@ -53,6 +59,24 @@ def load_rules(files, repo_files=()):
                           "check": [c.strip() for c in check.group(1).split(",")] if check else [],
                           "scope": scope.group(1) if scope else None})
     return rules
+
+
+def exceptions_of(files):
+    """Collect any `## Exceptions...` sections from repo/taste rule files so every seat sees them in rules.md."""
+    chunks = []
+    for f in files:
+        in_exceptions = False
+        lines = []
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if re.match(r"^##\s+", line):
+                in_exceptions = bool(re.match(r"^##\s+Exceptions\b", line, re.I))
+                continue
+            if in_exceptions:
+                lines.append(line)
+        body = "\n".join(lines).strip()
+        if body:
+            chunks.append(body)
+    return "\n\n".join(chunks)
 
 
 

@@ -10,6 +10,7 @@ from test_review_check_support import *
 from test_review_check_loop_snapshots import *
 from test_review_check_loop_ledger import *
 from test_review_check_catalog import *
+from test_review_check_exceptions import *
 from test_review_check_build_timeout import *
 from test_review_check_test_gate import *
 from test_review_check_answers import *
@@ -234,6 +235,7 @@ if __name__ == "__main__":
         main()
         test_build_gate()
         test_repo_rules_origin()
+        test_repo_exceptions_and_schema_c9()
         test_seat_gaps()
         test_frozen_build()
         test_parsed_test_build_gate()

@@ -37,7 +37,8 @@ LLM review rule only when static checks cannot express it.
 
 A repo rules file may also include an `## Exceptions (do not flag)` section listing intentional
 patterns and known non-defects (such as deliberate coordinator classes, permanent compatibility
-branches, or expected external-PR CI skips) so seats do not repeat known false positives.
+branches, or expected external-PR CI skips). `start` skips rule parsing inside that section and
+copies it into `rules.md` so every seat avoids known false positives.
 
 A rules file may have one line ``CI: `<check name>` runs `<command>`; config `<lint config>` ``.
 `<check name>` is the GitHub check that `build` reads, `<command>` is what `build --run` runs from
