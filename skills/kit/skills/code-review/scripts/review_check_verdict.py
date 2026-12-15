@@ -179,17 +179,21 @@ def verdict(name, only=None):
             continue
         path = loc.split(":")[0].strip("`")
         if kind in ("pass", "n/a"):  # a quote from the unit, or from code the diff removed in that file
-            file = d / "head" / u["file"]
-            head = file.read_text(encoding="utf-8").splitlines() if file.exists() else []
+            head_file = d / "head" / u["file"]
+            head = head_file.read_text(encoding="utf-8").splitlines() if head_file.exists() else []
             scope = head[max(u["range"][0] - 1, 0):u["range"][1]] + diff[u["file"]]["removed"]
         else:  # the quote must be at the line the row names, or in code the diff removed from that file
             at = re.search(r":(\d+)(?:-(\d+))?", loc)
             new = diff.get(path, {}).get("new", {})
             numbers = [n for n in range(int(at.group(1)), int(at.group(2) or at.group(1)) + 1) if n in new] if at else []
+            if src == "02-review-simplify.md":
+                if path != u["file"]:
+                    problems.append(f"{uid}: cite this unit and put other files in the proof")
+                    continue
+                numbers = [n for n in numbers if u["range"][0] <= n <= u["range"][1]]
             new_lines = [new[n] for n in numbers]
-            # A crash on code the change added is a defect the change made, whatever kind the seat chose
-            # (trial 5: a crash on a bad stored date stayed a note). A limit: answer still closes it. A context line
-            # is older code. An indented or moved line still counts, because removing a guard also moves its line.
+
+            # A crash on an added line counts even if the reviewer called it a note (trial 5).
             made = [new[n] for n in numbers if n in diff.get(path, {}).get("added", ())]
             if kind == "note" and crashes(problem) and any(quote in line for line in made):
                 kind = "fix"
@@ -197,9 +201,8 @@ def verdict(name, only=None):
             # filing a hand-synced key list as a note after check.md said fix).
             if kind == "note" and any(i.startswith("TASTE-") for i in ids) and any(quote in line for line in made):
                 kind = "fix"
-            # A second, fresh seat that disproves a fix turns it into an ask, so the owner decides; it never drops it.
-            # Decide this before answers match, so a plain answer can close the refuted row. A refuted row is the
-            # owner's call whatever its wording, so an older-defect wording asks for no proof (owner, 2026-12-03).
+
+            # Refute before matching answers: the owner can close a refuted fix with a plain answer.
             why = disproved.get((path, quote)) if kind == "fix" else None
             if why:
                 kind = "ask"

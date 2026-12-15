@@ -133,11 +133,12 @@ def test_whole_seat():
         assert "seat simplify: 02-review-simplify.md" in verdict.read_text()
 
         whole.write_text("Intent: raise the value\n")
-        simplify.write_text("Simplify:\n")
+        note = f"| {uid} | - | value.py:1 | `value = 2` | note | inline the constant | one caller reads value |\n"
+        simplify.write_text("Simplify:\n" + note)
         assert rc.verdict(run.name) == 1
-        assert "seat simplify:" in verdict.read_text()
+        assert "needs a nonempty `Simplify:`" in verdict.read_text()
 
-        simplify.write_text(f"Simplify: one caller\n| {uid} | - | value.py:1 | `value = 2` | note | inline the constant | one caller reads value |\n")
+        simplify.write_text("Simplify: one caller\n" + note)
         assert rc.verdict(run.name) == 0
         assert "Verdict: APPROVE" in verdict.read_text() and "inline the constant" in verdict.read_text()
 

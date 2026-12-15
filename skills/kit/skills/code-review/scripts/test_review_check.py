@@ -71,6 +71,10 @@ def main():
     assert rc.verdict(run.name) == 1, "other seats cannot cover a partial simplicity review"
     assert f"seat simplify: {g}" in (run / "03-verdict.md").read_text()
 
+    report.write_text("Simplify: one call\n" + "".join(
+        f"| {uid} | - | pane.swift:3 | `b()` | note | inline b | a already has the value |\n" for uid in checklist))
+    assert rc.verdict(run.name, report.name) == 1, "one note cannot cover unrelated files"
+
 
 def test_limits():
     """Only limit: answers on the same whole new line close fix rows; asks still block start."""

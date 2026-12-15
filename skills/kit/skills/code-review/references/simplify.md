@@ -15,7 +15,8 @@ Review the design across files before individual branches. Do not edit the code.
    Do not turn independent flags into a list of every combination.
 
 Write `02-review-simplify.md`. On line 4, write `Simplify: <best cut or why the design is needed>`.
-Use [check.md](check.md) rows with rule `-`. Put the biggest saving first. For each proposal, name
+Use [check.md](check.md) rows with rule `-`. Quote the assigned unit. Cite other files in the proof.
+Put the biggest saving first. For each proposal, name
 what to delete, sketch the replacement, estimate branches and lines before → after, and trace a
 caller or edge case that shows why behavior stays the same. Use `pass` with concrete proof for
 units with no safe cut. A smaller design is a `note`, not a reason to block approval. The target
