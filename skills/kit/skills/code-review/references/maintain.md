@@ -30,8 +30,14 @@ before you add a `Check:`. Type-aware oxlint rules also need `oxlint-tsgolint` o
 `~/.review-check/rules/<repo>.md` holds what the team of that repo cares about, from its own past
 reviews. `<repo>` is the folder name above the git common dir. It stays out of this public skill,
 because it names internal code. Check mode owns the format and the upkeep of those files. A rule
-that the repo's own docs already state points to that doc and is not copied. Add a rule when a
-review raises the same point on a third PR.
+that the repo's own docs already state points to that doc and is not copied. When a review raises
+the same point on a third PR, first check whether a deterministic lint rule, type constraint, or
+compile-time assertion (with a `Check:` fixture when supported) can enforce it permanently; add an
+LLM review rule only when static checks cannot express it.
+
+A repo rules file may also include an `## Exceptions (do not flag)` section listing intentional
+patterns and known non-defects (such as deliberate coordinator classes, permanent compatibility
+branches, or expected external-PR CI skips) so seats do not repeat known false positives.
 
 A rules file may have one line ``CI: `<check name>` runs `<command>`; config `<lint config>` ``.
 `<check name>` is the GitHub check that `build` reads, `<command>` is what `build --run` runs from
