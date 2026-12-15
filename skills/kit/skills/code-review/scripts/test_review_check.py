@@ -102,6 +102,29 @@ def test_simplify_note_binding():
         assert lint("m.py:2", "old = 3") == 1, "removed from g"
 
 
+def test_simplify_note_last_statement_removed():
+    """A function that loses its last statement owns that deletion, even when the next function starts on the line after it."""
+    for gap in ("", "\n\n"):  # adjacent, and blank-line separated
+        with scratch_repo():
+            base = commit({"m.py": f"def f():\n    a = 1\n    b = 2\n{gap}def g():\n    return 1\n"}, "base")
+            head = commit({"m.py": f"def f(x):\n    a = 1\n{gap}def g():\n    return 2\n"}, "change")
+            rc.start(f"{base}..{head}")
+            run = next(Path("tmp/review-check").iterdir())
+            ids = {u["symbol"]: u["id"] for u in json.loads((run / "units.json").read_text())}
+            g_line = 3 + len(gap)
+
+            def lint(unit, loc, quote):
+                other, evidence = ("g", "return 2") if unit == "f" else ("f", "a = 1")
+                report = run / "02-review-simplify.md"
+                report.write_text("Simplify: one call\n"
+                    f"| {ids[other]} | - | x | `{evidence}` | pass | | one direct operation |\n"
+                    f"| {ids[unit]} | - | {loc} | `{quote}` | note | inline it | one caller |\n")
+                return rc.verdict(run.name, report.name)
+
+            assert lint("f", "m.py:2", "b = 2") == 0, f"f removed its last statement (gap {gap!r})"
+            assert lint("g", f"m.py:{g_line}", "b = 2") == 1, f"g did not remove it (gap {gap!r})"
+
+
 def test_limits():
     """Only limit: answers on the same whole new line close fix rows; asks still block start."""
     previous = Path.cwd()
@@ -219,6 +242,7 @@ if __name__ == "__main__":
         test_superseded_run()
         test_whole_seat()
         test_simplify_note_binding()
+        test_simplify_note_last_statement_removed()
         test_answers()
         test_defect_ask()
         test_refuted_fix()

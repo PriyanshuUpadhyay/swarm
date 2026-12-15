@@ -3,7 +3,7 @@ import hashlib, json, re
 from pathlib import Path
 
 
-CRASH = re.compile(r"\b(crash(es|ed|(?!\s+rules?\b))|traceback|panics?|uncaught|non-zero exit|exits? [1-9]\d*)\b", re.I)
+CRASH = re.compile(r"\b(crash(es|ed)?|traceback|panics?|uncaught|non-zero exit|exits? [1-9]\d*)\b", re.I)
 # A crash word right after a denial, or after one of a few linking words ("cannot crash", "no longer crashes",
 # "does not raise a traceback"), names no crash. A denial of another thing ("no guard crashes") does not count.
 DENIED = re.compile(r"\b(cannot|can't|never|no|not|won't|doesn't|without)\s+((longer|possibly|even|ever|raise|throw|cause)\s+)?"
@@ -38,6 +38,8 @@ def closes(kind, problem, answer):
 
 
 def crashes(problem):
+    # Keep the verb in “inputs crash rule evaluation”.
+    problem = re.sub(r"\bthe crash[ -]rules?\b", "the rule", problem, flags=re.I)
     return not OLDER.match(problem.strip()) and any(not DENIED.search(problem[:m.start()]) for m in CRASH.finditer(problem))
 
 
@@ -188,7 +190,7 @@ def verdict(name, only=None):
             problems.append(f"{uid}: cite this unit and put other files in the proof")
             continue
         info = diff.get(path, {})
-        removed = [line for n, line in info.get("removed", []) if not simplify or info["deleted"] or lo <= n <= hi]
+        removed = [line for n, line in info.get("removed", []) if not simplify or lo <= n <= hi]
 
         if passing:
             head_file = d / "head" / u["file"]

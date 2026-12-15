@@ -101,7 +101,7 @@ def test_repo_rules_origin():
 
 
 def test_whole_seat():
-    """Both design reports are required, but suggestions do not block approval."""
+    """Require design reports, not action on notes."""
     with scratch_repo("whole-seat"):
         base = commit({"value.py": "value = 1\n"}, "base")
         head = commit({"value.py": "value = 2\n"}, "raise the value for the new plan")
@@ -116,8 +116,8 @@ def test_whole_seat():
         rc.start(f"{base}..{head}", "--intent", "pr.md")
         run = Path("tmp/review-check") / f"range-{base[:7]}-{head[:7]}-01"
         seats = json.loads((run / "checklist.json").read_text())["seats"]
-        assert seats["whole"] == {"units": list(load_checklist(run)), "checks": 0, "route": "review.deep"}, seats
-        assert seats["simplify"] == {"units": list(load_checklist(run)), "checks": 0, "route": "review.check"}, seats
+        for seat, route in (("whole", "review.deep"), ("simplify", "review.check")):
+            assert seats[seat] == {"units": list(load_checklist(run)), "checks": 0, "route": route}
         intent = (run / "intent.md").read_text()
         assert "Raise value so the new plan fits." in intent and "raise the value for the new plan" in intent, intent
 
@@ -129,25 +129,29 @@ def test_whole_seat():
         whole.unlink()
         simplify.unlink()
         assert rc.verdict(run.name) == 1
-        assert "seat whole: 02-review-whole.md needs a nonempty `Intent:` line" in verdict.read_text()
+        assert "needs a nonempty `Intent:`" in verdict.read_text()
         assert "seat simplify: 02-review-simplify.md" in verdict.read_text()
 
-        whole.write_text("Intent: raise the value\n")
-        note = f"| {uid} | - | value.py:1 | `value = 2` | note | inline the constant | one caller reads value |\n"
+        whole.write_text("Intent: raise value\n")
+        note = f"| {uid} | - | value.py:1 | `value = 2` | note | inline value | one caller |\n"
+        summary = "Simplify: one caller\n" + note
+        simplify.write_text(summary)
+        assert rc.verdict(run.name) == 0
+        approved = verdict.read_text()
+        assert "Verdict: APPROVE" in approved and "inline value" in approved
+
         simplify.write_text("Simplify:\n" + note)
+        assert rc.stale_verdict(run, approved.splitlines()) == simplify.name
         assert rc.verdict(run.name) == 1
         assert "needs a nonempty `Simplify:`" in verdict.read_text()
-
-        simplify.write_text("Simplify: one caller\n" + note)
-        assert rc.verdict(run.name) == 0
-        assert "Verdict: APPROVE" in verdict.read_text() and "inline the constant" in verdict.read_text()
+        simplify.write_text(summary)
 
         whole.write_text(
             "Status: done x\nUses: 01-units@x\n\nIntent: raise the value for the new plan\n\n"
             f"| {uid} | - | value.py:1 | `value = 2` | ask | potential issue, not confirmed: a reader of the old "
             "value | a caller that compares with 1 |\n")
         assert rc.verdict(run.name) == 0
-        assert "Verdict: NEEDS DISCUSSION" in (run / "03-verdict.md").read_text()
+        assert "Verdict: NEEDS DISCUSSION" in verdict.read_text()
 
     with scratch_repo("docs-only"):
         base = commit({"a.txt": "one\n", "b.rst": "one\n", "c.md": "one\n"}, "base")

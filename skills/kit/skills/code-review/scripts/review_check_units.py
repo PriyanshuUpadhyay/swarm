@@ -55,7 +55,10 @@ def references(symbols, head, own, lang):
 
 def revision(path):
     lines = path.read_text(encoding="utf-8").splitlines(True)
-    return hashlib.sha1("".join(lines if path.name == "answers.md" else lines[1:]).encode()).hexdigest()[:12]
+    # A seat report can start with evidence or a summary instead of a Status header.
+    if path.name != "answers.md" and lines and lines[0].startswith("Status:"):
+        lines = lines[1:]
+    return hashlib.sha1("".join(lines).encode()).hexdigest()[:12]
 
 
 
@@ -91,10 +94,14 @@ def parse_diff(patch):
                 files[cur]["added"].add(n)
             n += 1
         elif cur and files[cur]["hunks"] and line[:1] == "-":
-            # At EOF the next line is past the hunk. Keep the deletion in its last unit.
-            hunk = files[cur]["hunks"][-1]
-            files[cur]["removed"].append((min(n, hunk[1]), line[1:]))
-            hunk[2] = True
+            files[cur]["removed"].append((n, line[1:]))
+            files[cur]["hunks"][-1][2] = True
+
+    # Replacements belong to the new lines. A pure deletion follows the last kept
+    # line, not the next function's header. At the start of a hunk there is no predecessor.
+    for info in files.values():
+        info["removed"] = [(n - 1 if n not in info["added"] and n - 1 in info["new"] else n, text)
+                           for n, text in info["removed"]]
     return files
 
 

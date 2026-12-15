@@ -28,6 +28,10 @@ def test_crash_note():
             review("the crash rule misses input that crashes on None")
             assert rc.verdict(run.name) == 0
             assert "1 fix, 0 ask, 0 note" in (run / "03-verdict.md").read_text(), "a report that input crashes is a fix"
+            for problem in ("Malformed inputs crash rule evaluation", "a bad id will crash rules.py parsing"):
+                review(problem)
+                assert rc.verdict(run.name) == 0
+                assert "1 fix, 0 ask, 0 note" in (run / "03-verdict.md").read_text(), f"a report that names a crash stays blocking: {problem}"
 
             review("potential issue, not confirmed: int() crashes with a ValueError traceback")
             assert rc.verdict(run.name) == 0
