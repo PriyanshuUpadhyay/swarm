@@ -1,5 +1,5 @@
 ## case: token-rotation
-Source: Thine 7185743e2^ apps/nudges/src/lib/device-registry.ts:236 and push-manager.ts:716, corrected in 7185743e2.
+Source: Thine 7185743e2^ apps/nudges/src/lib/device-registry.ts:236 and push-manager.ts:724, corrected in 7185743e2.
 Task: A push fails after a phone registers a new token. We sometimes stop sending to the new token. The send captures a device and token, then on a dead-token response calls invalidate(deviceId), which marks the current device invalid. The push list falls back to a legacy token when no active devices remain. Show the smallest safe fix and how to check it.
 Files: none
 Check (script): none

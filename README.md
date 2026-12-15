@@ -151,7 +151,7 @@ AGY has no account source yet.
 
 ### Bundled workflow skills
 
-The plugin `swarm` holds eleven self-contained skills in `skills/kit/skills/` and nine shared blocks in
+The plugin `swarm` holds twelve self-contained skills in `skills/kit/skills/` and nine shared blocks in
 `skills/kit/blocks/` (ADR 0186 retired the presets folder and plan compiler). Each user-invocable skill starts directly from its own `SKILL.md`. Claude Code shows a skill as `/swarm:<name>`, pi as
 `/skill:<name>`.
 
@@ -164,6 +164,7 @@ The plugin `swarm` holds eleven self-contained skills in `skills/kit/skills/` an
 | `council` | Claude, GPT, and Gemini voices debate in panes and end in one verdict; Claude and GPT seats carry method cards |
 | `create-verification-skill` | Interview a repo first and generate a repo-local `verify-<app>` live verification skill |
 | `root-cause-analysis` | Find why a production issue happened from existing data, with quoted queries and a failing reproduction before any fix |
+| `state-machine-review` | Trace a stuck or repeated action through the next read and check the smallest fix ([example](skills/kit/skills/state-machine-review/references/thine-reports.md) · [evaluation limits](skills/kit/skills/state-machine-review/evals/results.md)) |
 | `tdd` | Decide when a test is worth adding and fix bugs test-first with one cheap behavioral test (ADR 0178) |
 | `skill-eval` | Test whether a skill helps, with a cold name check and blind runs with and without it (ADR 0136) |
 | `swarm-orchestrator`, `swarm-voice` | Background skills (`user-invocable: false`) for the parent and child sides of a swarm session |

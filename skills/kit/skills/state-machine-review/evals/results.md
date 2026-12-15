@@ -10,7 +10,7 @@ The first three guided runs started before the description was shortened for the
 The repeat added the next-read and reversed-order probes. Only the token case was repeated
 (13/18 wins). The initial notification result does not validate the revised text.
 The repeat still lost to unassisted Claude and Gemini on token rotation.
-Neither round measures a 2× improvement in application behavior.
+Neither round measures a 2× improvement in application behavior. Both rounds predate the final clarification about fallback eligibility and review-only checks.
 
 Claude and GPT selected the guide both by name and for a stalled queue, and skipped a label edit.
 The Gemini CLI did not list the guide on the named request with either a temporary plugin link
