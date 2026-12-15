@@ -233,6 +233,19 @@ fn agent_snapshot(
                                 old["id"] == agent["id"] && old["pane"] == agent["pane"]
                             }) {
                                 agent["alive"] = old["alive"].clone();
+
+                                // A discovered Pi log survives hook state changes.
+                                if agent["provider"] == "pi"
+                                    && old["provider"] == "pi"
+                                    && old["alive"] == true
+                                    && agent["created_at"] == old["created_at"]
+                                    && agent["log"].as_str().is_none_or(str::is_empty)
+                                    && let Some(log) = old["log"].as_str()
+                                    && Path::new(log).is_file()
+                                {
+                                    agent["log"] = old["log"].clone();
+                                }
+
                                 // A resolved listing state can differ from the stored hook state.
                                 // A new hook state can also mean the CLI took its queue.
                                 if agent["state_at_s"] == old["state_at_s"] {

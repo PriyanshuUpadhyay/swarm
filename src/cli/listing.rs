@@ -58,15 +58,21 @@ pub(crate) fn session_listing(
     adapter: &swarm::adapter::Adapter,
     mode: AgentListing,
 ) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
-    collect_agents(
+    let mut cache = ListingCache::default();
+    let discover = mode == AgentListing::Current;
+    let mut listing = collect_agents(
         connection,
         root,
         session_id,
         adapter,
         read_pane_list(adapter)?,
-        &mut ListingCache::default(),
+        &mut cache,
         mode,
-    )
+    )?;
+    if discover {
+        cache.discover_pi_logs(root, [(session_id, &mut listing)], adapter.deadline);
+    }
+    Ok(listing)
 }
 
 /// What one listing leaves for the next, for a caller that lists again and again.
@@ -75,7 +81,7 @@ pub(crate) struct ListingCache {
     /// Each pane's last screen read, by (adapter, pane, provider): the unix second before the
     /// read started, and what it read.
     screens: std::collections::HashMap<(String, String, Option<Provider>), (i64, ListingScreen)>,
-    /// Pi session id to last use (last probe for misses) and path. The replacement guard owns the stored log.
+    /// Pi session id to last use (last probe for misses) and path.
     pi_logs: std::collections::HashMap<String, (std::time::Instant, Option<String>)>,
     /// When each adapter's `list` last failed. It runs again after LIST_RETRY.
     failed_lists: std::collections::HashMap<String, std::time::Instant>,
@@ -424,18 +430,6 @@ fn collect_agents(
             tag_permission_prompt(root, session_id, &row.id, prompt)?;
         }
 
-        // A Pi worker can write its transcript without reporting a log. Keep discovery
-        // out of the database: a concurrent replacement compares the stored row.
-        if alive == Some(true)
-            && !for_switch
-            && provider == Some(Provider::Pi)
-            && chair.as_ref() != Some(&row.id)
-            && row.log.as_deref().is_none_or(str::is_empty)
-            && let Some(pane) = row.pane.as_deref()
-        {
-            row.log = cache.pi_log(pi_worker_id(root, session_id, &row.id, pane));
-        }
-
         let mut agent = swarm::bus::Agent::from_store(row, alive);
         agent.state = state;
         agent.state_kind = state_kind;
@@ -497,6 +491,7 @@ fn collect_agents(
 }
 
 mod all;
+mod pi_logs;
 pub(crate) use all::*;
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 //! CLI logs.
 
 use super::*;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub(crate) fn claude_chair_log(id: &str) -> Option<std::path::PathBuf> {
     let config = env::var_os("CLAUDE_CONFIG_DIR")
@@ -36,36 +38,75 @@ pub(crate) fn codex_chair_log(id: &str, days: &[String; 3]) -> Option<std::path:
         })
 }
 
-/// A pi session file, `<agent dir>/sessions/--<cwd>--/<time>_<id>.jsonl`. Pi gives each tool
-/// command the file of its own session, so that comes first.
-pub(crate) fn pi_chair_log(id: &str) -> Option<std::path::PathBuf> {
-    let suffix = format!("_{id}.jsonl");
-    // The name test comes first, so a scan of every session file stats only the match.
-    let named = |path: &std::path::Path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(&suffix))
-            && path.is_file()
-    };
-    if let Some(file) = env::var_os("PI_SESSION_FILE").map(std::path::PathBuf::from)
-        && named(&file)
+pub(crate) fn pi_worker_sessions(
+    root: &Path,
+    session: &str,
+    agent: &str,
+    pane: &str,
+) -> Option<PathBuf> {
+    let dir = swarm::providers::pi_agent_dir(&env::home_dir()?).join("sessions");
+    // A relative Pi home belongs to the worker's launch directory, not the listing process.
+    if dir.is_relative()
+        && valid_session_id(session).is_ok()
+        && swarm::bus::valid_agent_id(agent)
+        && let Ok(bytes) = std::fs::read(root.join(format!("runs/{session}/{agent}.profile.json")))
+        && let Ok(route) = serde_json::from_slice::<ProfileRoute>(&bytes)
+        && route.pane == pane
+        && route.cwd.is_absolute()
     {
-        return std::path::absolute(file).ok();
+        return Some(route.cwd.join(dir));
     }
-    let agent = env::var_os("PI_CODING_AGENT_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".pi/agent"))
-        })?;
-    std::fs::read_dir(agent.join("sessions"))
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|dir| std::fs::read_dir(dir.path()).ok())
-        .flatten()
+    std::path::absolute(dir).ok()
+}
+
+/// Pi stores `<cwd>/<time>_<id>.jsonl` under the sessions directory. Check the same
+/// deadline before opening each directory and while reading entries at both levels.
+pub(crate) fn pi_session_files(
+    dir: &Path,
+    deadline: Option<Instant>,
+) -> impl Iterator<Item = PathBuf> {
+    let in_time = move || deadline.is_none_or(|end| Instant::now() < end);
+    let entries = move |dir: &Path| {
+        let mut children = in_time().then(|| std::fs::read_dir(dir).ok()).flatten();
+        std::iter::from_fn(move || {
+            if !in_time() {
+                return None;
+            }
+            children.as_mut()?.next()
+        })
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .find(|path| named(path))
-        .and_then(|path| std::path::absolute(path).ok())
+    };
+    entries(dir).flat_map(move |subdir| entries(&subdir))
+}
+
+/// Pi names a file `<timestamp>_<id>.jsonl`. Worker names can contain underscores.
+pub(crate) fn pi_file_id(path: &Path) -> Option<&str> {
+    let stem = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+    Some(stem.split_once('_')?.1)
+}
+
+/// Pi gives each tool command the file of its own session, so that comes first.
+pub(crate) fn pi_session_file(id: &str) -> Option<PathBuf> {
+    let file = PathBuf::from(env::var_os("PI_SESSION_FILE")?);
+    if pi_file_id(&file)? != id || !file.is_file() {
+        return None;
+    }
+    std::path::absolute(file).ok()
+}
+
+pub(crate) fn pi_log_in(id: &str, sessions: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    pi_session_file(id).or_else(|| {
+        pi_session_files(&sessions()?, None)
+            .find(|path| pi_file_id(path) == Some(id) && path.is_file())
+    })
+}
+
+pub(crate) fn pi_chair_log(id: &str) -> Option<PathBuf> {
+    pi_log_in(id, || {
+        let agent = swarm::providers::pi_agent_dir(&env::home_dir()?);
+        std::path::absolute(agent.join("sessions")).ok()
+    })
 }
 
 /// The app reads a live chat's log from its session row, and a pi chair's file is known when

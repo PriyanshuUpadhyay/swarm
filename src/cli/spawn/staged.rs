@@ -44,7 +44,8 @@ pub(crate) fn worker_log_path(
     }
 
     let pane = row.pane.as_deref().unwrap_or_default();
-    pi_chair_log(&pi_worker_id(root, session, &row.id, pane))
+    let id = pi_worker_id(root, session, &row.id, pane);
+    pi_log_in(&id, || pi_worker_sessions(root, session, &row.id, pane))
 }
 
 pub(super) fn verify_worker_log(path: Option<PathBuf>, expected: &str) -> CliResult {
