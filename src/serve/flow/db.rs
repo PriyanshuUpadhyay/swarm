@@ -236,6 +236,7 @@ fn events_query_sql(has_queue: bool) -> String {
                 CASE q.status \
                   WHEN 'delivered' THEN 'sent_to_lead' \
                   WHEN 'failed' THEN 'lead_failed' \
+                  WHEN 'send_unconfirmed' THEN 'lead_unconfirmed' \
                   WHEN 'dismissed' THEN 'dismissed' \
                   ELSE e.disposition \
                 END, \

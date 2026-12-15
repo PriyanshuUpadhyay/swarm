@@ -3,6 +3,55 @@
 use super::*;
 use crate::serve::test_support::*;
 
+fn send_exit_fixture(code: i32) -> Fixture {
+    let fixture = action_fixture();
+    let session = &fixture.session;
+    let cli = format!(
+        r#"#!/bin/sh
+case "$1" in
+  session) echo '{session}' ;;
+  launch) echo fixture-pane ;;
+  type) read -r prompt; echo 'Dispatch unconfirmed' >&2; exit {code} ;;
+esac
+"#
+    );
+    std::fs::write(&fixture.app.cli, cli).unwrap();
+    fixture
+}
+
+#[tokio::test]
+async fn send_unconfirmed_depends_on_the_exit_code_not_the_message() {
+    let failed = json!({"error": "Dispatch unconfirmed"});
+    let unconfirmed = json!({"error": "Dispatch unconfirmed", "sendUnconfirmed": true});
+    for (code, expected) in [(1, failed), (3, unconfirmed)] {
+        let fixture = send_exit_fixture(code);
+        let body = json!({"session": fixture.session, "agent": "chair", "text": "Fix it"});
+        let result = call_action(&fixture, "/api/chat/send", body).await;
+        let err = result.unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT);
+        assert_eq!(err.body.0, expected);
+    }
+}
+
+#[tokio::test]
+async fn send_unconfirmed_keeps_the_new_chat_without_a_failed_send() {
+    let fixture = send_exit_fixture(3);
+    let hub = &fixture.app.hub;
+    let watch = client(&[]);
+    hub.lock().unwrap().streams.insert("watch".into(), watch);
+    let body = json!({"cwd": env!("CARGO_MANIFEST_DIR"), "prompt": "Fix it"});
+    let done = start_chat(&fixture, body).await.unwrap();
+    assert_eq!(done["session"], fixture.session);
+    assert_eq!(done["sendUnconfirmed"], true);
+    assert!(done.get("sendError").is_none());
+    for frame in &hub.lock().unwrap().streams["watch"].queue {
+        let data: Value = serde_json::from_str(&frame.data).unwrap();
+        if frame.name == "chat-start" && data["step"] == "send" {
+            assert_ne!(data["state"], "failed");
+        }
+    }
+}
+
 #[tokio::test]
 async fn sends_reject_replaced_chairs_but_only_flow_requires_an_unarchived_chat() {
     let fixture = action_fixture();

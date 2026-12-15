@@ -448,7 +448,9 @@ export class Changes {
         op: "message", comments: comments.map(({ path, lines, quoted, text }) => ({ path, lines, quoted, text })),
       });
       if (ws !== this.workspace || ws !== this.app.state.workspace || chat !== this.app.state.openId || this.sendBlocked()) return;
+
       const sent = await this.app.composing.send(chat, text, text, false);
+      if (sent === "unconfirmed") return;
       if (sent) {
         const left = (this.drafts.get(ws) ?? []).filter((c) => !comments.includes(c));
         this.drafts.set(ws, left);

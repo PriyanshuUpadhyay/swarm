@@ -99,7 +99,9 @@ impl Bus<'_> {
 
         let acp = super::pty_host::acp_status(pane).is_some();
         let stored = stored_wait_and_log(self.conn, self.session, agent).unwrap_or_default();
-        if waits_on_question(stored, &adapter, provider, pane, proof, &|| capture_rows(&adapter, pane)) {
+        if waits_on_question(stored, &adapter, provider, pane, proof, || {
+            capture_rows(&adapter, pane)
+        }) {
             return Ok(Some(RingResult::Held));
         }
 
@@ -304,7 +306,7 @@ fn waits_on_question(
     provider: Option<Provider>,
     pane: &str,
     proof: Proof,
-    read: &impl Fn() -> String,
+    read: impl FnOnce() -> String,
 ) -> bool {
     let (waiting, log) = stored;
     if waiting {
@@ -387,17 +389,17 @@ fn startup_input(
         let screen = adapter
             .screen(&[("pane", pane)], PANE_READ_TIMEOUT)
             .unwrap_or_default();
-        if let Some(question) = codex_question(&rows, &screen) {
+        if let Some(question) = codex_question(rows, &screen) {
             return Some(question);
         }
 
         if rows.trim().is_empty() {
             *rows = screen;
         }
-    } else if swarm::screen::prompt(&rows).is_some() {
+    } else if swarm::screen::prompt(rows).is_some() {
         return Some(ready);
     }
-    swarm::screen::composer(provider, &rows).map(|_| ready)
+    swarm::screen::composer(provider, rows).map(|_| ready)
 }
 
 /// A question also ends the startup wait. Codex marks both its composer and its hook
@@ -414,8 +416,8 @@ fn wait_for_input_box(
         ..adapter.clone()
     };
 
-    let mut state = InputBox::Ready;
     let mut rows = String::new();
+    let mut state = InputBox::Ready;
     while std::time::Instant::now() < ready {
         rows = capture_rows(&adapter, pane);
         if let Some(input) = startup_input(provider, &adapter, pane, state, &mut rows) {

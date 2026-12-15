@@ -58,6 +58,10 @@ impl ApiError {
     fn text(&self) -> &str {
         self.body.0["error"].as_str().unwrap_or_default()
     }
+
+    fn send_unconfirmed(&self) -> bool {
+        self.body.0["sendUnconfirmed"] == true
+    }
 }
 
 impl IntoResponse for ApiError {

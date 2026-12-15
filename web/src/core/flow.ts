@@ -21,6 +21,7 @@ export type FlowItemStatus =
   | "skipped"
   | "start_failed"
   | "delivery_failed"
+  | "send_unconfirmed"
   | "missing"
   | "ended_empty";
 
@@ -197,6 +198,7 @@ const ITEM_GLYPHS: Record<FlowItemStatus, StatusMeta> = {
   skipped: { status: "done", label: "Skipped" },
   start_failed: { status: "error", label: "start failed" },
   delivery_failed: { status: "error", label: "delivery failed" },
+  send_unconfirmed: { status: "blocked", label: "Send unconfirmed" },
   missing: { status: "error", label: "missing" },
   ended_empty: { status: "error", label: "ended empty" },
 };
@@ -251,6 +253,7 @@ export function eventStatusMeta(disposition: string): StatusMeta & { detail: str
 
   switch (disposition) {
     case "sent_to_lead": return { status: "done", label: "Sent to Lead", detail: null };
+    case "lead_unconfirmed": return { status: "blocked", label: "Send to Lead unconfirmed", detail: "Check the Lead session." };
     case "lead_failed": return { status: "error", label: "Delivery failed", detail: null };
     case "dismissed": return { status: "ended", label: "Dismissed", detail: null };
     case "lead_spawned": return { status: "done", label: "Chat spawned", detail: null };
@@ -364,6 +367,11 @@ export function bridgeBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
 export function queueBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
   const total = pendingCount(snapshot);
   if (total === 0) {
+    const unconfirmed = snapshot.events.find((ev) => ev.disposition === "lead_unconfirmed");
+    if (unconfirmed) {
+      const meta = eventStatusMeta(unconfirmed.disposition);
+      return { status: meta.status, tone: "waiting", value: meta.label, detail: meta.detail ?? "" };
+    }
     return {
       status: "done",
       tone: "neutral",
@@ -464,7 +472,9 @@ export function chatsBoxProps(items: FlowItem[], waitingTotal: number, nowUnixSe
   let running = 0;
   let recentFailed = 0;
   let totalFailed = 0;
+  let unconfirmed = 0;
   for (const item of items) {
+    if (item.status === "send_unconfirmed") unconfirmed++;
     const kind = itemGlyph(item.status).status;
     if (kind === "working") running++;
     if (kind === "error") {
@@ -477,6 +487,10 @@ export function chatsBoxProps(items: FlowItem[], waitingTotal: number, nowUnixSe
   if (waitingTotal > 0) {
     return { status: "blocked", tone: "waiting", value: `${waitingTotal} need input`, detail: recent };
   }
+  if (unconfirmed > 0) {
+    return { status: "blocked", tone: "waiting", value: `${unconfirmed} unconfirmed`, detail: "Check the chat sessions." };
+  }
+
   if (running > 0) {
     const detail = recentFailed > 0 ? `${recentFailed} failed (24h) · ${recent}` : recent;
     return { status: "working", tone: "neutral", value: `${running} running`, detail };

@@ -539,6 +539,10 @@ fn a_new_send_or_fresh_hook_hides_an_old_limit() {
 }
 
 #[cfg(test)]
+#[path = "listing/live_order_tests.rs"]
+mod live_order_tests;
+
+#[cfg(test)]
 #[path = "listing/tests_1.rs"]
 mod tests_1;
 

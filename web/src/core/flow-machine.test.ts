@@ -110,6 +110,21 @@ describe("Flow state-machine model", () => {
     expect(filterDecisionRows(model.decisionRows, "active", false)).toHaveLength(2);
   });
 
+  it("points unconfirmed sends to the session without offering a resend", () => {
+    const model = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "github_pr:23", source: "github_pr", status: "send_unconfirmed", swarm_session_id: "sess-23" })],
+      events: [makeFlowEvent({ event_key: "ev-24", source: "linear", received_unix_secs: NOW, disposition: "lead_unconfirmed" })],
+    }), null);
+
+    expect(model.pendingRows).toEqual([]);
+    expect(model.preLeadExits[0]).toMatchObject({ badge: "Send to Lead unconfirmed", canResend: false, glyphStatus: "blocked" });
+    expect(model.decisionRows[0]).toMatchObject({
+      badge: "Send unconfirmed", sessionId: "sess-23", isWaiting: true, isFailed: false,
+      track: ["done", "done", "done", "waiting", "todo"],
+    });
+    expect(model.decisionRows[0].detail).toMatch(/check the session/i);
+  });
+
   it("marks old sent events as No decision when the Lead chair is idle and keeps recent deliveries working", () => {
     const idleSwarm = makeSwarmSnapshot("lead-sess-1", [], "done");
     const snap = makeFlowSnapshot({

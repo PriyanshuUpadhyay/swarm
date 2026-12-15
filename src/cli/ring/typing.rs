@@ -114,11 +114,11 @@ pub(crate) fn type_text(
     let provider = swarm::store::provider_of(connection, session_id, agent_id)?
         .filter(|provider| swarm::screen::reads_composer(*provider));
     type_in_box(adapter, root, pane, text, provider, |rows| {
-        let read = || rows.to_owned();
+        let stored = stored_wait_and_log(connection, session_id, agent_id)?;
         if swarm::screen::prompt(rows).is_some()
-            || waits_on_question(
-                stored_wait_and_log(connection, session_id, agent_id)?, adapter, provider, pane, Proof::Wait, &read,
-            )
+            || waits_on_question(stored, adapter, provider, pane, Proof::Wait, || {
+                rows.to_owned()
+            })
         {
             return Err(QUESTION.into());
         }
@@ -152,7 +152,7 @@ fn type_in_box(
 ) -> CliResult {
     let read = || capture_rows(adapter, pane);
     let (input, rows) = provider
-        .map(|provider| wait_for_input_box(provider, adapter, pane))
+        .map(|p| wait_for_input_box(p, adapter, pane))
         .unwrap_or((InputBox::Delayed, String::new()));
     let started = match input {
         InputBox::HookReview => {
@@ -195,16 +195,20 @@ fn type_in_box(
         if !swarm::screen::holds(provider, &rows, text) {
             break;
         }
-        check(&rows).map_err(|error| {
-            format!("{error}. The input box still holds the text. Check it before sending again.")
-        })?;
+
         if provider == Provider::Codex {
+            // The first Enter may have sent the text. A definite failure can trigger a replay.
+            check(&rows).map_err(|_| crate::SendUnconfirmed)?;
             let screen = screen_of(adapter, &[("pane", pane)], &rows);
             if !codex_retry_safe(screen.as_deref(), text) {
-                // The first Enter may have sent the text. An error makes Flow send it again.
-                eprintln!("swarm: send unconfirmed. Check Codex before resending.");
-                break;
+                return Err(crate::SendUnconfirmed.into());
             }
+        } else {
+            check(&rows).map_err(|error| {
+                format!(
+                    "{error}. The input box still holds the text. Check it before sending again."
+                )
+            })?;
         }
         adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
     }

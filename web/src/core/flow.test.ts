@@ -119,6 +119,7 @@ describe("Swarm-native Flow helpers", () => {
     expect(pendingStatusMeta("starting")).toEqual({ status: "working", label: "Starting Lead" });
     expect(eventStatusMeta("sent_to_lead")).toEqual({ status: "done", label: "Sent to Lead", detail: null });
     expect(eventStatusMeta("lead_failed")).toEqual({ status: "error", label: "Delivery failed", detail: null });
+    expect(eventStatusMeta("lead_unconfirmed")).toEqual({ status: "blocked", label: "Send to Lead unconfirmed", detail: "Check the Lead session." });
     expect(eventStatusMeta("dismissed")).toEqual({ status: "ended", label: "Dismissed", detail: null });
     expect(eventStatusMeta("lead_skipped: duplicate PR")).toEqual({
       status: "done",
@@ -126,7 +127,9 @@ describe("Swarm-native Flow helpers", () => {
       detail: "duplicate PR",
     });
   });
+});
 
+describe("Flow status summaries", () => {
   it("summarizes setup check health and dashboard status boxes", () => {
     const okRow: SetupRow = {
       id: "workspace",
@@ -135,6 +138,7 @@ describe("Swarm-native Flow helpers", () => {
       detail: "acme/demo",
       action: { step: "workspace", label: "Edit" },
     };
+
     const badRow: SetupRow = {
       id: "bridge",
       title: "9. Bridge & listener",
@@ -166,22 +170,27 @@ describe("Swarm-native Flow helpers", () => {
     expect(bridgeBoxProps({ ...snap, paused: true }).value).toBe("Paused");
     expect(queueBoxProps({ ...snap, pending_total: 60 }).value).toBe("60 pending");
     expect(queueBoxProps({ ...snap, pending_events: [], pending_total: 0 }).value).toBe("Queue clear");
+    const uncertain = { ...snap.events[0], disposition: "lead_unconfirmed" };
+    expect(queueSummaryBox(makeFlowSnapshot({ events: [uncertain] }))).toMatchObject({ value: "Send to Lead unconfirmed", tone: "waiting" });
     expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_total: 2 }, 0, true)).toMatchObject({
       status: "blocked",
       tone: "waiting",
       value: "2 waiting on Lead",
     });
+
     const now = snap.now_unix_secs;
     const recentFailed = { ...snap.items[0], status: "start_failed", created_unix_secs: now - 3600 };
     const oldFailed = { ...snap.items[0], status: "start_failed", created_unix_secs: now - 7 * 86_400 };
     const running = { ...snap.items[0], status: "open", created_unix_secs: now - 120 };
 
     expect(chatsBoxProps(snap.items, 1, now).value).toBe("1 need input");
+    expect(chatsBoxProps([{ ...running, status: "send_unconfirmed" }], 0, now)).toMatchObject({ value: "1 unconfirmed", tone: "waiting" });
     expect(chatsBoxProps([running, recentFailed], 0, now)).toMatchObject({
       value: "1 running",
       tone: "neutral",
       detail: "1 failed (24h) · 2 recent chats",
     });
+
     expect(chatsBoxProps([recentFailed], 0, now)).toMatchObject({
       value: "1 failed (24h)",
       tone: "failed",

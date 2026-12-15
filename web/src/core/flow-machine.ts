@@ -213,6 +213,11 @@ function buildPreLeadExit(ev: FlowEvent): PreLeadExitRow | null {
     case "intake_failed":
       return makeExit(ev, "Intake failed", "error", "Failed at Event intake", ["failed", "todo", "todo", "todo", "todo"]);
 
+    case "lead_unconfirmed": {
+      const meta = eventStatusMeta(ev.disposition);
+      return makeExit(ev, meta.label, meta.status, meta.detail ?? "", ["done", "waiting", "todo", "todo", "todo"]);
+    }
+
     case "lead_failed":
       return makeExit(ev, "Lead failed", "error", "Failed at Lead · start or send attempts exhausted", ["done", "failed", "todo", "todo", "todo"], true);
 

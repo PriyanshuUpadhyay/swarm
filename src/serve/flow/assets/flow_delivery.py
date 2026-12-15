@@ -309,6 +309,25 @@ def _child_agent_still_active(agents: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _attach_chat(bridge: Bridge, item_key: str, start_id: str, done: dict[str, Any]) -> bool:
+    session = str(done["session"])
+    existing = bridge.store.get_thread_by_session(session)
+    if done.get("sendUnconfirmed") is True:
+        LOG.warning("Prompt for %s unconfirmed. Check session %s before retrying.", item_key, session)
+        status = "send_unconfirmed"
+    else:
+        status = "done" if existing else "open"
+
+    # A follow-up before attachment can already own this session's delivery.
+    if existing:
+        if existing["item_key"] != item_key:
+            bridge.store.resolve_start(item_key, start_id, status)
+        return False
+    workspace = str(done.get("workspace") or bridge.project_cwd())
+    attached = bridge.store.resolve_start(item_key, start_id, status, session, workspace)
+    return attached and status == "open"
+
+
 def resolve_starting_chats_once(bridge: Bridge, now_unix_secs: float | None = None) -> int:
     starting = bridge.store.list_starting_threads()
     if not starting:
@@ -338,16 +357,7 @@ def resolve_starting_chats_once(bridge: Bridge, now_unix_secs: float | None = No
         done = res.get("done")
         if isinstance(done, dict):
             if done.get("state") == "completed" and done.get("session") and not done.get("sendError"):
-                session = str(done["session"])
-                # A follow-up before attachment can already own this session's delivery.
-                existing = bridge.store.get_thread_by_session(session)
-                if existing:
-                    if existing["item_key"] != item_key:
-                        bridge.store.resolve_start(item_key, start_id, "done")
-                    continue
-
-                workspace = str(done.get("workspace") or bridge.project_cwd())
-                if bridge.store.resolve_start(item_key, start_id, "open", session, workspace):
+                if _attach_chat(bridge, item_key, start_id, done):
                     resolved += 1
             else:
                 LOG.warning("swarm chat start failed for %s: %s", item_key, done)

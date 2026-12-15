@@ -213,6 +213,21 @@ function describeChatStatus(
     };
   }
 
+  if (item.status === "send_unconfirmed") {
+    return {
+      ...base,
+      track: ["done", "done", "done", "waiting", "todo"],
+      badge: glyph.label,
+      badgeTone: "waiting",
+      glyphStatus: glyph.status,
+      detail: "Check the session before sending again.",
+      chatHeadline: glyph.label,
+      chatDetail: "Check the session",
+      deliverConn: "wait",
+      isWaiting: true,
+    };
+  }
+
   if (item.status === "waiting") {
     return {
       ...base,

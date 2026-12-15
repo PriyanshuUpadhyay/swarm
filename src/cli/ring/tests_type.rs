@@ -163,7 +163,7 @@ mod cases {
 
     // Codex draws its box after the first screen read. After dispatch, capture still
     // shows the typed text, but the visible screen may already have changed.
-    fn delayed_codex_send(visible: &str) -> String {
+    fn delayed_codex_send(visible: &str) -> (CliResult, String) {
         let verbs = "screen = if [ -f '{screen}.log' ]; then cat '{screen}.visible'; \
                      else cat '{screen}'; echo '›' > '{screen}'; fi\n\
                      ring = echo ring >> '{screen}.log'; echo \"› $SWARM_TEXT\" > '{screen}'\n\
@@ -175,15 +175,18 @@ mod cases {
         let result = type_text(&conn, &adapter, &dir, &session, CODER, "%2", "hi");
         let log = std::fs::read_to_string(dir.join("screen.log")).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        result.unwrap();
-        log
+        (result, log)
     }
 
     #[test]
-    fn delayed_codex_send_stops_at_a_hook_review_without_reporting_failure() {
+    fn delayed_codex_send_reports_uncertainty_instead_of_answering_a_hook_review() {
         let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
-        assert_eq!(delayed_codex_send("› hi\n"), "ring\nEnter\n");
-        assert_eq!(delayed_codex_send(hooks), "ring\n");
+        let (sent, log) = delayed_codex_send("› hi\n");
+        sent.unwrap();
+        assert_eq!(log, "ring\nEnter\n");
+        let (result, log) = delayed_codex_send(hooks);
+        assert_eq!(log, "ring\n");
+        assert!(result.unwrap_err().to_string().contains("send unconfirmed"));
     }
 
     /// A starting AGY pane draws its `─` / `>` / `─` box after startup, holds the first prompt

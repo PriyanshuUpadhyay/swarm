@@ -209,7 +209,10 @@ export function forgetToken(saved?: Saved) {
 /** The server's `error` text, else the body, else the status. */
 function apiError(text: string, res: Response): ApiError {
   try {
-    const { error, carry } = JSON.parse(text);
+    const { error, carry, sendUnconfirmed } = JSON.parse(text);
+    if (res.status === 409 && sendUnconfirmed === true && typeof error === "string") {
+      return new SendUnconfirmed(res.status, error || "Send unconfirmed. Check the chat before sending again.");
+    }
     return new ApiError(res.status, String(error ?? text), carry === "file" ? "file" : undefined);
   } catch {
     return new ApiError(res.status, text || `${res.status} ${res.statusText}`);
@@ -221,6 +224,8 @@ export class ApiError extends Error {
     super(message);
   }
 }
+
+export class SendUnconfirmed extends ApiError {}
 
 const snapshotReceipts = new WeakMap<Snapshot, number>();
 export const snapshotReceivedAt = (snapshot: Snapshot) => snapshotReceipts.get(snapshot);

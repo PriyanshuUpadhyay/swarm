@@ -33,6 +33,57 @@ function makeApp(onSend: (text: string) => Response) {
   return { app, notices };
 }
 
+function unconfirmedSend() {
+  const attempts: string[] = [];
+  const error = "Send unconfirmed. Check the chat.";
+  const { app, notices } = makeApp((text) => {
+    attempts.push(text);
+    return jsonResponse({ error, sendUnconfirmed: true }, 409);
+  });
+  return { app, notices, attempts, error };
+}
+
+describe("unconfirmed chat sends", () => {
+  it("warns and holds queued text when the first prompt is unconfirmed", async () => {
+    const attempts: string[] = [];
+    const { app, notices } = makeApp((text) => {
+      attempts.push(text);
+      return jsonResponse({ ok: true });
+    });
+    await app.newChat.start("/hub/wt/main", "Fix it", { kind: "new" }, { run: null });
+    app.newChat.setDraft("s1", "Then the docs");
+    app.newChat.queue("s1");
+    app.newChat.setDraft("s1", "Still typing");
+
+    await app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "chat-9", sendUnconfirmed: true });
+    expect(attempts).toEqual([]);
+    expect(app.composing.draft("chat-9")).toBe("Then the docs\n\nStill typing");
+    expect(notices).toEqual([expect.stringMatching(/unconfirmed|could not confirm/i)]);
+  });
+
+  it("stops after an unconfirmed queued send and keeps the remaining text", async () => {
+    const { app, notices, attempts, error } = unconfirmedSend();
+    await app.newChat.start("/hub/wt/main", "Fix it", { kind: "new" }, { run: null }, { queued: ["Check tests", "Then the docs"] });
+    app.newChat.setDraft("s1", "Still typing");
+
+    await app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "chat-9" });
+    expect(attempts).toEqual(["Check tests"]);
+    expect(app.composing.draft("chat-9")).toBe("Then the docs\n\nStill typing");
+    expect(notices).toEqual([error]);
+  });
+
+  it("shows an unconfirmed direct send without offering a retry or clearing the draft", async () => {
+    const { app, notices, attempts, error } = unconfirmedSend();
+    app.composing.setDraft("chat-9", "Check tests");
+
+    expect(await app.composing.send("chat-9", "Check tests")).toBe("unconfirmed");
+    expect(attempts).toEqual(["Check tests"]);
+    expect(notices).toEqual([error]);
+    expect(app.composing.input("chat-9")).toMatchObject({ busy: "idle", banner: null });
+    expect(app.composing.draft("chat-9")).toBe("Check tests");
+  });
+});
+
 describe("new chat starting drafts and queue", () => {
   it("keeps a failed queued message ahead of the unfinished draft in the chat's text box", async () => {
     const sent: string[] = [];

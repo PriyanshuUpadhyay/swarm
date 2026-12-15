@@ -374,7 +374,14 @@ pub(super) async fn execute_continue_timed(
                 }
 
                 continue_phase(app, &body, "delivering")?;
-                run_cli(app, delivery, Some(first)).await?;
+                if let Err(mut err) = run_cli(app, delivery, Some(first)).await {
+                    if err.send_unconfirmed() {
+                        // The destination may already be working. Do not close or link it.
+                        pending.keep();
+                        err.body.0["session"] = json!(session);
+                    }
+                    return Err(err);
+                }
                 pending.keep();
             }
             run_cli(app, call.args(&["session", "continue", session, old]), None).await?;
@@ -409,7 +416,13 @@ pub(super) async fn execute_continue_timed(
             } else {
                 "failed"
             };
-            publish_handoff(app, &body, phase, Value::Null, e.body.0["error"].clone());
+            publish_handoff(
+                app,
+                &body,
+                phase,
+                e.body.0["session"].clone(),
+                e.body.0["error"].clone(),
+            );
         }
     }
 

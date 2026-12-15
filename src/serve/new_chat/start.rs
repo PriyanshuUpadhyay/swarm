@@ -5,7 +5,7 @@ use super::*;
 /// `GET /api/chat/start?id=`: `{done: frame}` for a recent start, `{running: true}` while it
 /// runs, and `{}` for an id the server does not know or no longer keeps. A page whose stream
 /// was down reads it, as the frame then never reached it. A completed start carries a
-/// `sendError` if its first prompt did not send.
+/// `sendError` if its first prompt did not send, or `sendUnconfirmed` if it may have sent.
 pub(in crate::serve) async fn chat_start_done(
     State(app): State<App>,
     Query(query): Query<HashMap<String, String>>,
@@ -228,13 +228,7 @@ impl Start {
 
     pub(super) async fn run(mut self, launch: Launch) {
         match self.steps(&launch).await {
-            Ok((session, workspace, send_error)) => {
-                self.frame(
-                    Step::Done,
-                    "completed",
-                    json!({"session": session, "workspace": workspace, "sendError": send_error}),
-                );
-            }
+            Ok(done) => self.frame(Step::Done, "completed", done),
             Err(err) => {
                 let text = failure(&err);
                 eprintln!("swarm: a new chat did not start: {text}");
@@ -246,10 +240,7 @@ impl Start {
 
     /// Makes the worktree, the session and the chair, then sends the first prompt. A send error
     /// does not stop the chat.
-    pub(super) async fn steps(
-        &mut self,
-        launch: &Launch,
-    ) -> Result<(String, String, Option<String>), ApiError> {
+    async fn steps(&mut self, launch: &Launch) -> Result<Value, ApiError> {
         let body = &launch.body;
         let app = self.app.clone();
         let prompt = body
@@ -306,6 +297,7 @@ impl Start {
         self.complete(json!({"session": session, "warning": warning}));
 
         // `swarm type` waits for the agent's input box, so the prompt goes once it is ready.
+        let mut done = json!({"session": session, "workspace": cwd});
         let mut send_error = None;
         if let Some(text) = prompt {
             self.enter(Step::Send);
@@ -320,6 +312,10 @@ impl Start {
             // The chat runs, so a failed send leaves the prompt to the owner and still opens it.
             match enqueue_action(&app, Action::Send(send)).await {
                 Ok(_) => self.complete(json!({})),
+                Err(err) if err.send_unconfirmed() => {
+                    done["sendUnconfirmed"] = json!(true);
+                    return Ok(done);
+                }
                 Err(err) => {
                     let text = failure(&err);
                     self.frame(Step::Send, "failed", json!({"error": text}));
@@ -331,7 +327,8 @@ impl Start {
             app.wake_coordinator();
         }
 
-        Ok((session, cwd, send_error))
+        done["sendError"] = json!(send_error);
+        Ok(done)
     }
 
     /// A PR chat can reuse an active checkout and keep its local commits. Automated PR

@@ -101,15 +101,7 @@ pub(super) async fn run_cli_in_cwd(
     .map_err(|_| error(StatusCode::GATEWAY_TIMEOUT, "swarm action timed out"))??;
 
     if !output.status.success() {
-        let message = failure_text(&output);
-        return Err(error(
-            StatusCode::CONFLICT,
-            if message.is_empty() {
-                "swarm action failed"
-            } else {
-                &message
-            },
-        ));
+        return Err(cli_error(&call, &output));
     }
 
     // Launch can create a detached pane. Only failed or cancelled calls stop their process group.
@@ -125,6 +117,22 @@ impl Drop for ActionProcessGroup {
             swarm::process::kill_group(group);
         }
     }
+}
+
+fn cli_error(call: &CliCall, output: &std::process::Output) -> ApiError {
+    let unconfirmed = output.status.code() == Some(crate::SEND_UNCONFIRMED_EXIT)
+        && call.args.first().is_some_and(|arg| arg == "type");
+    let message = failure_text(output);
+    let message = match (message.is_empty(), unconfirmed) {
+        (true, true) => crate::SendUnconfirmed.to_string(),
+        (true, false) => "swarm action failed".into(),
+        (false, _) => message,
+    };
+    let mut err = error(StatusCode::CONFLICT, &message);
+    if unconfirmed {
+        err.body.0["sendUnconfirmed"] = json!(true);
+    }
+    err
 }
 
 /// What a failed exit says: its stderr, else its stdout, trimmed.

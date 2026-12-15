@@ -139,6 +139,21 @@ def _fail_starting_lead(bridge: Bridge, now: float, reason: str) -> None:
         bridge.store.transition_starting_lead_events("pending", int(now))
 
 
+def _complete_lead_start(bridge: Bridge, done: dict[str, Any], now: float) -> str:
+    sid = str(done["session"])
+    status = "delivered"
+    if done.get("sendUnconfirmed") is True:
+        status = "send_unconfirmed"
+        LOG.warning("Flow Lead prompt unconfirmed. Check session %s before retrying.", sid)
+
+    # Recovery requeues starting events if the start ID is missing.
+    bridge.store.transition_starting_lead_events(status, int(now))
+    bridge.store.set_meta(LEAD_META_SESSION, sid)
+    _clear_start_meta(bridge)
+    bridge.clear_failure("lead:start")
+    return sid
+
+
 def _resolve_starting_lead(bridge: Bridge, now: float) -> str | None:
     start_id = bridge.store.get_meta(LEAD_META_START)
     if not start_id:
@@ -161,12 +176,7 @@ def _resolve_starting_lead(bridge: Bridge, now: float) -> str | None:
     done = res.get("done")
     if isinstance(done, dict):
         if done.get("state") == "completed" and done.get("session") and not done.get("sendError"):
-            sid = str(done["session"])
-            _clear_start_meta(bridge)
-            bridge.store.set_meta(LEAD_META_SESSION, sid)
-            bridge.store.transition_starting_lead_events("delivered", int(now))
-            bridge.clear_failure("lead:start")
-            return sid
+            return _complete_lead_start(bridge, done, now)
         _fail_starting_lead(bridge, now, f"start frame {done}")
         return None
 

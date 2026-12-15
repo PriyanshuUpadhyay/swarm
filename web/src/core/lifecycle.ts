@@ -6,6 +6,7 @@ import { createStore } from "./store";
 import { ApiError, hasLinkedHistory, sleep, type Snapshot } from "./api";
 import type { App } from "./app";
 import { RunCatalog } from "./run-catalog";
+import { followFallback } from "./lifecycle-fallback";
 import { chooseModel, handoffCarry, runActive, savedCarry, switchOutcome, type Carry, type Run, type SwitchCarry } from "./composer";
 import {
   type NewOptions,
@@ -53,13 +54,7 @@ export class Lifecycle {
   onHandoff(data: Record<string, unknown>) {
     const old = String(data.old_session);
     if (typeof data.fallback === "string") {
-      const next = data.session;
-      this.app.notice(data.fallback, !next);
-      if (typeof next === "string" && next !== old && this.app.draft.openId === old) {
-        void this.app.navigation.refreshSnapshot().then(() => {
-          if (this.app.draft.openId === old) this.app.navigation.openChat(next, undefined, { keepSurface: true });
-        }).catch((err: unknown) => this.app.notice(String(err), true));
-      }
+      followFallback(this.app, old, data.session, data.fallback);
       return;
     }
 

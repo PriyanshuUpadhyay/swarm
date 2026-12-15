@@ -2,6 +2,7 @@
 // `/api/chat/new`, which answers with a start id at once, and `chat-start` frames report each step.
 
 import { createStore } from "./store";
+import { carryDraft, sendQueued } from "./new-chat-send";
 import type { App } from "./app";
 import { firstLine, message } from "./app-types";
 import { hasPendingImage, type Draft } from "./images";
@@ -372,37 +373,21 @@ export class NewChat {
     });
   }
 
-  /** Keep unsent messages ahead of any draft. */
-  private async sendQueued(session: string, queued: string[], fallbackDraft: string, confirmed: boolean) {
-    for (const [i, text] of queued.entries()) {
-      try {
-        // A failed refresh leaves the previous chair in memory.
-        if (!confirmed || this.app.draft.error) throw new Error("Swarm could not check the agent's input");
-        const { disabled } = this.app.composing.chair(session);
-        if (disabled) throw new Error(disabled);
-        await this.app.api.action("/api/chat/send", { session, agent: "chair", text });
-      } catch (err) {
-        const live = this.app.composing.draft(session) || fallbackDraft;
-        const kept = [...queued.slice(i), live].filter(Boolean).join("\n\n");
-        this.app.composing.replaceDraft(session, kept);
-        this.app.notice(`Your next message did not send: ${message(err)}. It is in the chat's text box.`, true);
-        return;
-      }
-    }
-  }
-
   /** Carry the draft and queue even if the chat opens in the background. */
   private async opened(start: Starting, data: Record<string, unknown>) {
     const session = String(data.session);
     const sendError = typeof data.sendError === "string" ? data.sendError : undefined;
+    const unconfirmed = data.sendUnconfirmed === true;
     const failed = start.steps.find((s) => s.step === "send" && s.state === "failed");
+
     const confirmed = await this.app.actions.openNew(session, () => this.shown()?.id === start.id, {
       startWorkspace: typeof data.workspace === "string" ? data.workspace : start.workspace ?? undefined,
-      hasQueue: () => !sendError && !failed && Object.hasOwn(this.state.starts, start.id) && this.state.starts[start.id].queued.length > 0,
+      hasQueue: () => !unconfirmed && !sendError && !failed && Object.hasOwn(this.state.starts, start.id) && this.state.starts[start.id].queued.length > 0,
     }).catch((err) => {
       this.app.notice(message(err), true);
       return false;
     });
+
     await this.uploaded(start.id);
     const now = Object.hasOwn(this.state.starts, start.id) ? this.state.starts[start.id] : start;
     const { queued, draft } = now;
@@ -417,12 +402,8 @@ export class NewChat {
       return this.app.notice(`${what} did not send: ${sendError ?? failed?.error ?? "the send failed"}.${where}`, true);
     }
 
-    if (draft) {
-      const live = this.app.composing.draft(session);
-      const carried = live ? [draft.trimEnd(), live].filter(Boolean).join("\n\n") : draft;
-      this.app.composing.replaceDraft(session, carried);
-    }
-
-    await this.sendQueued(session, queued, draft, confirmed);
+    carryDraft(this.app, session, draft, unconfirmed ? queued : []);
+    if (unconfirmed) return this.app.notice("Swarm could not confirm the first prompt. Check the chat before sending again.", true);
+    await sendQueued(this.app, session, queued, draft, confirmed);
   }
 }

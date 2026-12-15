@@ -4,6 +4,9 @@
 import type { Carry, SendKey } from "./composer";
 import type { Session, Snapshot } from "./api";
 import { fuzzySearchItems } from "./fuzzy-search";
+import type { FontMono, FontSans } from "./nav-fonts";
+
+export * from "./nav-fonts";
 
 export type Status = "ended" | "done" | "working" | "error" | "blocked";
 
@@ -99,19 +102,6 @@ export type ModelChoice = { provider: string; model: string };
 
 export const THEME = ["system", "light", "dark"] as const;
 export type Theme = (typeof THEME)[number];
-export const FONT_SANS = ["swarm", "system", "helvetica", "avenir"] as const;
-export const FONT_MONO = ["swarm", "system", "menlo", "monaco"] as const;
-export type FontSansPreset = (typeof FONT_SANS)[number];
-export type FontMonoPreset = (typeof FONT_MONO)[number];
-/** Either a preset key (`FONT_SANS` / `FONT_MONO`) or an installed system font family name. */
-export type FontSans = string;
-export type FontMono = string;
-
-const BAD_FONT_CHARS = /[\p{Cc}"'\\;{}<>]/u;
-
-export function validFontChoice(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 128 && value.trim() === value && !BAD_FONT_CHARS.test(value);
-}
 
 export const TOOL_EXPAND_MODES = ["collapsed", "preview", "expanded"] as const;
 export type ToolExpandMode = (typeof TOOL_EXPAND_MODES)[number];

@@ -77,6 +77,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "skipped",
         "start_failed",
         "delivery_failed",
+        "send_unconfirmed",
         "missing",
         "ended_empty",
     ];
@@ -128,7 +129,11 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    for (queue_status, disposition) in [("delivered", "sent_to_lead"), ("failed", "lead_failed")] {
+    for (queue_status, disposition) in [
+        ("delivered", "sent_to_lead"),
+        ("failed", "lead_failed"),
+        ("send_unconfirmed", "lead_unconfirmed"),
+    ] {
         assert!(
             lead_py.contains(&format!("\"{queue_status}\"")),
             "flow_lead.py missing terminal queue status {queue_status}"
