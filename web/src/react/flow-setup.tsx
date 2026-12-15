@@ -21,7 +21,11 @@ function SetupIntro() {
     <p className="font-medium text-foreground">How Swarm Flow works (and why it uses Composio)</p>
     <p className="mt-1">
       Your Mac uses <strong>Composio</strong> to receive Slack mentions and poll Slack alert channels and Linear. You do not need a Slack app, public server, or Cloudflare tunnel. GitHub PR reviews use your local <code>gh</code> CLI.
-      The persistent <strong>Flow Lead</strong> chat checks active and recent chats to avoid duplicate work. It can follow up in an existing chat or start a worktree chat (<strong>Chair → Coder → Checker → Reviewer</strong>).
+    </p>
+    <p className="mt-1">
+      <strong>Deterministic Flow rules</strong> can filter draft and release PRs, group rapid pushes, and limit concurrent chats. They follow up in an existing chat or start a worktree chat (<strong>Chair → Coder → Checker → Reviewer</strong>).
+    </p>
+    <p className="mt-1">
       Flow sends drafts to your private Slack self-DM. When automatic thread replies are on, Flow posts root-cause findings in the alert thread where channel members can read them.
     </p>
   </div>;

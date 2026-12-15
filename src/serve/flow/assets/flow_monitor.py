@@ -1,7 +1,8 @@
-"""Slack monitoring-channel alert poller relaying matching spikes to the persistent Flow Lead."""
+"""Slack monitoring-channel poller dispatching each matching alert to a dedicated RCA chat."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from decimal import Decimal
@@ -11,12 +12,12 @@ from flow_clients import (
     REPLY_PREFIX,
     SOURCE_SLACK_MONITOR,
     fresh_config,
+    sanitize_untrusted,
     slack_permalink,
     truncate_text,
-    wrap_untrusted,
 )
 from flow_intake import MAX_INTAKE_ATTEMPTS, collect_slack_refs, format_slack_messages
-from flow_lead import enqueue_trigger
+from flow_rules import DispatchPayload, enqueue_dispatch
 from flow_slack import extract_slack_message_text
 
 if TYPE_CHECKING:
@@ -48,16 +49,22 @@ def monitor_reply_in_thread(mon_cfg: dict[str, Any]) -> bool:
     return mon_cfg.get("reply_in_thread", True) is True
 
 
-def monitor_last_ts_key(channel: str) -> str:
-    return f"monitor_last_ts:{channel}"
+def _monitor_key(bridge: Bridge, key: str) -> str:
+    # Channel IDs and timestamps can coincide across Slack teams in the same worktree.
+    team = str((bridge.config.get("slack") or {}).get("team_id") or "")
+    return bridge.scoped_key(f"{key}@{hashlib.sha256(team.encode()).hexdigest()}")
 
 
-def monitor_backfill_key(channel: str) -> str:
-    return f"monitor_backfill:{channel}"
+def monitor_last_ts_key(bridge: Bridge, channel: str) -> str:
+    return _monitor_key(bridge, f"monitor_last_ts:{channel}")
 
 
-def monitor_item_key(channel: str, ts: str) -> str:
-    return f"{SOURCE_SLACK_MONITOR}:{channel}:{ts}"
+def monitor_backfill_key(bridge: Bridge, channel: str) -> str:
+    return _monitor_key(bridge, f"monitor_backfill:{channel}")
+
+
+def monitor_item_key(bridge: Bridge, channel: str, ts: str) -> str:
+    return _monitor_key(bridge, f"{SOURCE_SLACK_MONITOR}:{channel}:{ts}")
 
 
 def monitor_private_meta_key(item_key: str) -> str:
@@ -65,13 +72,16 @@ def monitor_private_meta_key(item_key: str) -> str:
 
 
 def parse_monitor_item_key(item_key: str) -> tuple[str, str] | None:
-    """Parse `slack_monitor:<channel>:<thread_ts>` into (channel, thread_ts)."""
-    parts = item_key.split(":", 2)
+    """Extract the Slack target. Delivery checks the full key against the current route."""
+    raw, _, suffix = item_key.partition("@")
+    if not re.fullmatch(r"[a-f0-9]{64}(?:@[a-f0-9]{64})?", suffix):
+        return None
+    parts = raw.split(":")
     if len(parts) != 3 or parts[0] != SOURCE_SLACK_MONITOR:
         return None
 
-    channel, thread_ts = parts[1].strip(), parts[2].strip()
-    if not MONITOR_CHANNEL_RE.match(channel) or not SLACK_TS_RE.match(thread_ts):
+    channel, thread_ts = parts[1:]
+    if not MONITOR_CHANNEL_RE.fullmatch(channel) or not SLACK_TS_RE.fullmatch(thread_ts):
         return None
     return channel, thread_ts
 
@@ -104,9 +114,38 @@ def matches_monitor_alert(mon_cfg: dict[str, Any], text: str) -> bool:
     return not includes or any(pat in lowered for pat in includes)
 
 
+def _current_monitor(bridge: Bridge, scope: str, channel: str) -> dict[str, Any] | None:
+    """A read can outlive the workspace, account or channel permission that started it."""
+    try:
+        cfg = fresh_config(bridge)
+        current = cfg.get("monitor") or {}
+        if (
+            current.get("enabled") is True
+            and channel in monitor_channels(current)
+            and bridge.delivery_scope(cfg) == scope
+            and not bridge.is_paused()
+            and bridge.delivery_scope() == scope
+        ):
+            return current
+    except (OSError, ValueError, AttributeError, RuntimeError):
+        LOG.exception("monitor settings unreadable; holding intake for %s", channel)
+    return None
+
+
+def can_dispatch_monitor(bridge: Bridge, item_key: str, scope: str) -> bool:
+    parsed = parse_monitor_item_key(item_key)
+    if not parsed:
+        return False
+    with bridge.ingest_lock:
+        return (
+            _current_monitor(bridge, scope, parsed[0]) is not None
+            and item_key == monitor_item_key(bridge, *parsed)
+        )
+
+
 def _seed_channel_history(bridge: Bridge, channel: str, sorted_msgs: list[dict[str, Any]]) -> None:
     newest_ts = sorted_msgs[-1]["ts"] if sorted_msgs else EMPTY_WATERMARK
-    bridge.store.set_meta(monitor_last_ts_key(channel), newest_ts)
+    bridge.store.set_meta(monitor_last_ts_key(bridge, channel), newest_ts)
     LOG.info(
         "monitor poller seeded %s with %d existing messages (watermark=%s)",
         channel,
@@ -144,15 +183,16 @@ def _fetch_enriched_alert(
 def _relay_monitor_alert(
     bridge: Bridge,
     mon_cfg: dict[str, Any],
+    scope: str,
     channel: str,
     ch_name: str,
+    item_key: str,
     msg: dict[str, Any],
     *,
     require_root: bool,
 ) -> int | None:
     """Return the relay count, or None to hold the batch until intake is authorized."""
     ts = msg["ts"]
-    item_key = monitor_item_key(channel, ts)
     if bridge.store.has_event(item_key) or bridge.store.has_event(f"{item_key}:failed"):
         return 0
 
@@ -163,72 +203,76 @@ def _relay_monitor_alert(
     if not _is_alert_root(root_msg) or not matches_monitor_alert(mon_cfg, root_text):
         return 0
 
+    if _current_monitor(bridge, scope, channel) is None:
+        return None
     refs = collect_slack_refs(bridge, f"{root_text}\n{replies}")
     extra_context = "\n\n".join(section for section in [context, *refs] if section)
 
-    # Thread and reference reads may outlive the settings that started this poll.
-    try:
-        cfg = fresh_config(bridge)
-    except (OSError, ValueError):
-        LOG.exception("monitor settings unreadable; holding intake for %s", channel)
-        return None
+    # Only authorization and the local queue write need the intake lock.
+    with bridge.ingest_lock:
+        current = _current_monitor(bridge, scope, channel)
+        if current is None:
+            return None
+        if not matches_monitor_alert(current, root_text):
+            return 0
 
-    current = cfg.get("monitor") or {}
-    if current.get("enabled") is not True or channel not in monitor_channels(current):
-        return None
-    if not matches_monitor_alert(current, root_text):
-        return 0
+        private_key = monitor_private_meta_key(item_key)
+        reply_in_thread = (
+            monitor_reply_in_thread(mon_cfg)
+            and monitor_reply_in_thread(current)
+            and bridge.store.get_meta(private_key) is None
+        )
+        if not reply_in_thread:
+            bridge.store.set_meta(private_key, "1")
 
-    private_key = monitor_private_meta_key(item_key)
-    reply_in_thread = (
-        monitor_reply_in_thread(mon_cfg)
-        and monitor_reply_in_thread(current)
-        and bridge.store.get_meta(private_key) != "1"
-    )
-    if not reply_in_thread:
-        bridge.store.set_meta(private_key, "1")
+        slack_cfg = bridge.config.get("slack") or {}
+        permalink = slack_permalink(str(slack_cfg.get("workspace_url") or ""), channel, ts)
+        summary_line = (str(root_msg.get("text") or "").strip() or root_text).splitlines()[0].strip()[:90]
+        headline = f"Monitor {ch_name}: {summary_line}"
 
-    slack_cfg = cfg.get("slack") or {}
-    permalink = slack_permalink(str(slack_cfg.get("workspace_url") or ""), channel, ts)
-    summary_line = (str(root_msg.get("text") or "").strip() or root_text).splitlines()[0].strip()[:90]
-    headline = f"Monitor {ch_name}: {summary_line}"
+        reply_mode = (
+            f"Auto-post concise RCA findings to thread `{ts}` in `{channel}` on completion"
+            if reply_in_thread
+            else "Deliver privately to owner self-DM (thread reply disabled)"
+        )
 
-    reply_mode = (
-        f"Auto-post concise RCA findings to thread `{ts}` in `{channel}` on completion"
-        if reply_in_thread
-        else "Deliver privately to owner self-DM (thread reply disabled)"
-    )
+        prompt_vars = {
+            "repo": bridge.repo() or bridge.repo_name(),
+            "repo_name": bridge.repo_name(),
+            "base_branch": bridge.base_branch(),
+            "owner_label": bridge.owner_label(),
+            "channel_name": sanitize_untrusted(ch_name),
+            "channel_id": channel,
+            "thread_ts": ts,
+            "permalink": permalink,
+            "delivery": reply_mode,
+            "alert_text": sanitize_untrusted(truncate_text(root_text, MAX_ALERT_CHARS)),
+            "collected_context": sanitize_untrusted(truncate_text(extra_context, MAX_ALERT_CHARS)),
+        }
 
-    prompts_dir = str(bridge.prompts_dir())
-    role = bridge.swarm_role(SOURCE_SLACK_MONITOR)
-    untrusted = wrap_untrusted(
-        "#### Alert Message & Blocks",
-        truncate_text(root_text, MAX_ALERT_CHARS),
-        "",
-        truncate_text(extra_context, MAX_ALERT_CHARS) if extra_context else "",
-    )
+        # References enrich the RCA, but must not route it into a different task's chat.
+        payload: DispatchPayload = {
+            "role": bridge.swarm_role(SOURCE_SLACK_MONITOR),
+            "prompt_template": "slack-monitor.md",
+            "prompt_vars": prompt_vars,
+            "source_url": permalink,
+            "followup_text": "",
+            "pr_number": None,
+            "head_oid": "",
+            "related_prs": [],
+            "related_linear_keys": [],
+        }
 
-    payload = "\n".join([
-        f"- Channel: {ch_name} (`{channel}`, alert thread `{ts}`)",
-        f"- Link: {permalink}",
-        f"- Delivery: {reply_mode}",
-        f"- Prompt template: `{prompts_dir}/slack-monitor.md` "
-        f"(spawn with `--source {SOURCE_SLACK_MONITOR} --item-key {item_key} "
-        f"--role {role} --source-url {permalink}`)",
-        "- Triage rule: skip or follow up if an active or recent RCA chat already investigates this same ongoing spike.",
-        "",
-        untrusted,
-    ])
-
-    res = enqueue_trigger(
-        bridge,
-        event_key=item_key,
-        source=SOURCE_SLACK_MONITOR,
-        item_key=item_key,
-        title=headline,
-        payload=payload,
-    )
-    return 1 if res.get("status") in {"sent_to_lead", "queued_for_lead"} else 0
+        res = enqueue_dispatch(
+            bridge,
+            event_key=item_key,
+            source=SOURCE_SLACK_MONITOR,
+            item_key=item_key,
+            title=headline,
+            payload=payload,
+            pump_immediately=False,
+        )
+        return int(res["status"] == "queued")
 
 
 def _fetch_history_since(
@@ -270,7 +314,7 @@ def _fetch_history_since(
 
 
 def _relay_batch(
-    bridge: Bridge, mon_cfg: dict[str, Any], channel: str, messages: list[dict[str, Any]]
+    bridge: Bridge, mon_cfg: dict[str, Any], scope: str, channel: str, messages: list[dict[str, Any]]
 ) -> tuple[int, int]:
     """Return the number relayed and the size of the contiguous settled prefix."""
     ch_name: str | None = None
@@ -290,14 +334,18 @@ def _relay_batch(
                 continue
 
         ts = msg["ts"]
-        fail_key = f"monitor:{channel}:{ts}"
+        with bridge.ingest_lock:
+            if _current_monitor(bridge, scope, channel) is None:
+                return count, min(settled, index)
+            item_key = monitor_item_key(bridge, channel, ts)
+        fail_key = f"monitor:{item_key}"
+
         try:
             if ch_name is None:
                 ch_name = bridge.composio.fetch_slack_channel_name(channel)
-            with bridge.ingest_lock:
-                relayed = _relay_monitor_alert(
-                    bridge, mon_cfg, channel, ch_name, msg, require_root=require_root
-                )
+            relayed = _relay_monitor_alert(
+                bridge, mon_cfg, scope, channel, ch_name, item_key, msg, require_root=require_root
+            )
             if relayed is None:
                 # A settings failure is not an alert failure. Keep the window for the next poll.
                 return count, min(settled, index)
@@ -311,19 +359,21 @@ def _relay_batch(
             if fails < MAX_INTAKE_ATTEMPTS:
                 settled = min(settled, index)
             else:
-                item_key = monitor_item_key(channel, ts)
                 bridge.store.record_event(f"{item_key}:failed", SOURCE_SLACK_MONITOR, "intake_failed")
                 bridge.clear_failure(fail_key)
 
     return count, settled
 
 
-def _poll_channel_once(bridge: Bridge, mon_cfg: dict[str, Any], channel: str) -> int:
-    last_ts_key = monitor_last_ts_key(channel)
+def _poll_channel_once(bridge: Bridge, mon_cfg: dict[str, Any], scope: str, channel: str) -> int:
+    with bridge.ingest_lock:
+        if _current_monitor(bridge, scope, channel) is None:
+            return 0
+        last_ts_key = monitor_last_ts_key(bridge, channel)
+        batch_key = monitor_backfill_key(bridge, channel)
+        fail_key = _monitor_key(bridge, f"monitor_history:{channel}")
     last_ts = bridge.store.get_meta(last_ts_key)
-    batch_key = monitor_backfill_key(channel)
     pending = bridge.store.get_meta(batch_key)
-    fail_key = f"monitor_history:{channel}"
 
     try:
         # Save both ends together. Cursors can expire between polls; latest is exclusive.
@@ -341,11 +391,16 @@ def _poll_channel_once(bridge: Bridge, mon_cfg: dict[str, Any], channel: str) ->
             bridge.store.record_event(key, SOURCE_SLACK_MONITOR, "intake_failed")
         return 0
 
-    if last_ts is None:
-        _seed_channel_history(bridge, channel, messages)
-        return 0
+    with bridge.ingest_lock:
+        if _current_monitor(bridge, scope, channel) is None:
+            return 0
+        if last_ts is None:
+            _seed_channel_history(bridge, channel, messages)
+            return 0
 
-    count, settled = _relay_batch(bridge, mon_cfg, channel, messages)
+    count, settled = _relay_batch(bridge, mon_cfg, scope, channel, messages)
+    if _current_monitor(bridge, scope, channel) is None:
+        return count
     if not pending and settled < len(messages):
         # Pin retries before new arrivals can displace the batch. Slack's latest
         # is exclusive, so add one microsecond to include the newest message.
@@ -373,13 +428,21 @@ def _poll_channel_once(bridge: Bridge, mon_cfg: dict[str, Any], channel: str) ->
 
 
 def run_monitor_poll_once(bridge: Bridge) -> int:
-    bridge.reload_config_if_changed()
-    mon_cfg = bridge.config.get("monitor") or {}
-    if not mon_cfg.get("enabled"):
-        return 0
+    with bridge.ingest_lock:
+        try:
+            cfg = fresh_config(bridge)
+            mon_cfg = cfg.get("monitor") or {}
+            if mon_cfg.get("enabled") is not True or bridge.is_paused():
+                return 0
+            if not str((cfg.get("slack") or {}).get("team_id") or "").strip():
+                LOG.warning("monitor has no Slack team; holding intake")
+                return 0
+            scope = bridge.delivery_scope(cfg)
+        except (OSError, ValueError, AttributeError, RuntimeError):
+            LOG.exception("monitor settings unreadable; holding intake")
+            return 0
 
-    channels = monitor_channels(mon_cfg)
-    if not channels or bridge.is_paused():
-        return 0
-
-    return sum(_poll_channel_once(bridge, mon_cfg, ch) for ch in channels)
+    count = sum(_poll_channel_once(bridge, mon_cfg, scope, ch) for ch in monitor_channels(mon_cfg))
+    if count:
+        bridge.pump_dispatch_queue_once()
+    return count

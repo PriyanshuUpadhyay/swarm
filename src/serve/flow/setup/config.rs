@@ -41,6 +41,36 @@ fn default_watcher_secs() -> u64 {
 fn default_start_timeout_secs() -> u64 {
     90
 }
+
+#[derive(Deserialize)]
+struct RuleDefaults {
+    max_concurrent_chats: u32,
+    debounce_secs: u64,
+    debounce_max_secs: u64,
+    ignore_head_branches: Vec<String>,
+    ignore_title_patterns: Vec<String>,
+}
+
+static RULE_DEFAULTS: std::sync::LazyLock<RuleDefaults> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/rule_defaults.json"))
+        .expect("valid embedded Flow routing defaults")
+});
+
+pub(super) fn default_max_concurrent_chats() -> u32 {
+    RULE_DEFAULTS.max_concurrent_chats
+}
+pub(super) fn default_pr_debounce_secs() -> u64 {
+    RULE_DEFAULTS.debounce_secs
+}
+fn default_pr_debounce_max_secs() -> u64 {
+    RULE_DEFAULTS.debounce_max_secs
+}
+fn default_ignore_head_branches() -> Vec<String> {
+    RULE_DEFAULTS.ignore_head_branches.clone()
+}
+fn default_ignore_title_patterns() -> Vec<String> {
+    RULE_DEFAULTS.ignore_title_patterns.clone()
+}
 fn default_base_branch() -> String {
     "main".into()
 }
@@ -81,6 +111,8 @@ pub(in crate::serve::flow) struct SwarmSection {
     pub(in crate::serve::flow) project_cwd: String,
     #[serde(default = "default_start_timeout_secs")]
     pub(in crate::serve::flow) start_timeout_secs: u64,
+    #[serde(default = "default_max_concurrent_chats")]
+    pub(in crate::serve::flow) max_concurrent_chats: u32,
     #[serde(default)]
     pub(in crate::serve::flow) roles: RolesConfig,
 }
@@ -92,6 +124,7 @@ impl Default for SwarmSection {
             token_path: String::new(),
             project_cwd: String::new(),
             start_timeout_secs: default_start_timeout_secs(),
+            max_concurrent_chats: default_max_concurrent_chats(),
             roles: RolesConfig::default(),
         }
     }
@@ -175,6 +208,18 @@ pub(in crate::serve::flow) struct GithubSection {
     pub(in crate::serve::flow) trigger_on_review_requested: bool,
     #[serde(default = "default_true")]
     pub(in crate::serve::flow) trigger_on_assigned: bool,
+    #[serde(default = "default_true")]
+    pub(in crate::serve::flow) ignore_drafts: bool,
+    #[serde(default = "default_true")]
+    pub(in crate::serve::flow) ignore_release_prs: bool,
+    #[serde(default = "default_ignore_head_branches")]
+    pub(in crate::serve::flow) ignore_head_branches: Vec<String>,
+    #[serde(default = "default_ignore_title_patterns")]
+    pub(in crate::serve::flow) ignore_title_patterns: Vec<String>,
+    #[serde(default = "default_pr_debounce_secs")]
+    pub(in crate::serve::flow) debounce_secs: u64,
+    #[serde(default = "default_pr_debounce_max_secs")]
+    pub(in crate::serve::flow) debounce_max_secs: u64,
 }
 
 impl Default for GithubSection {
@@ -186,6 +231,12 @@ impl Default for GithubSection {
             username: String::new(),
             trigger_on_review_requested: default_true(),
             trigger_on_assigned: default_true(),
+            ignore_drafts: default_true(),
+            ignore_release_prs: default_true(),
+            ignore_head_branches: default_ignore_head_branches(),
+            ignore_title_patterns: default_ignore_title_patterns(),
+            debounce_secs: default_pr_debounce_secs(),
+            debounce_max_secs: default_pr_debounce_max_secs(),
         }
     }
 }

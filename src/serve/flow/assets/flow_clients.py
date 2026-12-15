@@ -29,7 +29,6 @@ RESUME_TIMEOUT_SECS = 65
 SUBPROCESS_TIMEOUT_SECS = 30
 MAX_LINEAR_PAGES = 10
 
-SEND_PATH = "/api/chat/send"
 REPLY_PREFIX = "[Flow]"
 SKIP_MARKER = "ACTION: SKIP"
 SOURCE_GITHUB_PR = "github_pr"
@@ -143,9 +142,15 @@ def extract_references(text: str, repo: str = "") -> tuple[list[str], list[int]]
             linear_keys.append(key)
 
     pr_nums: list[int] = []
-    url_matches = (
-        re.findall(rf"github\.com/{re.escape(repo)}/pull/(\d+)", text) if repo else []
-    )
+    url_matches = []
+    if repo:
+        # Slack wraps links in <url|label>. Do not match another URL's host or path suffix.
+        pattern = (
+            rf"(?:^|[\s<])\(?(?:https?://)?github\.com/{re.escape(repo)}/pull/([1-9][0-9]*)"
+            r"(?=$|[\s?#|>]|[).,;:!](?:\s|$))"
+        )
+        url_matches = re.findall(pattern, text, re.IGNORECASE | re.ASCII)
+
     for raw in url_matches + GH_PR_HASH_RE.findall(text):
         num = int(raw)
         if num not in pr_nums:
@@ -259,24 +264,6 @@ def _composio_data(res: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-class SendUnconfirmed(RuntimeError):
-    """The prompt may have reached the chat. Do not replay it automatically."""
-
-
-def _swarm_http_error(method: str, path: str, exc: urllib.error.HTTPError) -> RuntimeError:
-    raw = exc.read()
-    detail = raw.decode("utf-8", errors="replace")[:300]
-    message = f"swarm {method} {path} returned HTTP {exc.code}: {detail}"
-    if method == "POST" and path == SEND_PATH and exc.code == 409:
-        try:
-            body = json.loads(raw)
-        except ValueError:
-            return RuntimeError(message)
-        if isinstance(body, dict) and body.get("sendUnconfirmed") is True:
-            return SendUnconfirmed(message)
-    return RuntimeError(message)
-
-
 class SwarmClient:
     def __init__(self, base_url: str, token_path: str) -> None:
         self.base_url = base_url.rstrip("/")
@@ -310,7 +297,8 @@ class SwarmClient:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
-            raise _swarm_http_error(method, path, exc) from exc
+            exc.close()
+            raise
 
     def begin_chat(
         self,
@@ -342,32 +330,12 @@ class SwarmClient:
         res = self._req("GET", "/api/snapshot")
         return res if isinstance(res, dict) else {}
 
-    def get_flow(self) -> dict[str, Any]:
-        res = self._req("GET", "/api/flow")
-        return res if isinstance(res, dict) else {}
-
-    def get_tree(self) -> dict[str, Any]:
-        res = self._req("GET", "/api/tree")
-        return res if isinstance(res, dict) else {}
-
-    def list_archived_sessions(self) -> list[dict[str, Any]]:
-        try:
-            res = self._req("GET", "/api/sessions/archived")
-        except ValueError as exc:
-            raise RuntimeError("invalid archived sessions response") from exc
-        sessions = res.get("sessions") if isinstance(res, dict) else None
-        if not isinstance(sessions, list) or not all(isinstance(s, dict) for s in sessions):
-            raise RuntimeError("invalid archived sessions response")
-        return sessions
-
-    def send_message(self, session_id: str, text: str, *, flow_followup: bool = False) -> None:
-        payload = {"session": session_id, "agent": "orchestrator", "text": text}
-        if flow_followup:
-            payload["flow_followup"] = True
-        self._req("POST", SEND_PATH, payload, timeout=SEND_TIMEOUT_SECS)
+    def send_message(self, session_id: str, text: str) -> None:
+        payload = {"session": session_id, "agent": "orchestrator", "text": text, "flow_followup": True}
+        self._req("POST", "/api/chat/send", payload, timeout=SEND_TIMEOUT_SECS)
 
     def resume_chat(self, session_id: str, *, flow_archived: bool = False) -> dict[str, Any]:
-        # Omitting flow_archived selects a manual restart, even for the persistent Lead.
+        # Omitting flow_archived would select a manual restart.
         body = {"session": session_id, "flow_archived": flow_archived}
         res = self._req("POST", "/api/chat/resume", body, timeout=RESUME_TIMEOUT_SECS)
         return res if isinstance(res, dict) else {}
@@ -380,14 +348,8 @@ class SwarmClient:
         older = bool(page.get("older_cursor") or page.get("start_offset"))
         return (rows if isinstance(rows, list) else []), older
 
-    def last_assistant_text(self, session_id: str, *, prior: bool = False) -> str:
-        try:
-            rows, _ = self.get_rows(session_id, tail=60)
-        except RuntimeError as exc:
-            cause = exc.__cause__
-            if prior and isinstance(cause, urllib.error.HTTPError) and cause.code == 404:
-                return ""
-            raise
+    def last_assistant_text(self, session_id: str) -> str:
+        rows, _ = self.get_rows(session_id, tail=60)
         for row in reversed(rows):
             body = row.get("body")
             if isinstance(body, dict) and body.get("kind") == "assistant":

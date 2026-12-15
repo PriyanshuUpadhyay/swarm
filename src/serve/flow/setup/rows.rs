@@ -22,6 +22,7 @@ pub(in crate::serve::flow) struct SetupPrefill {
     pub(in crate::serve::flow) linear_role: String,
     pub(in crate::serve::flow) github_role: String,
     pub(in crate::serve::flow) monitor_role: String,
+    pub(in crate::serve::flow) max_concurrent_chats: u32,
     pub(in crate::serve::flow) slack_enabled: bool,
     pub(in crate::serve::flow) slack_team_id: String,
     pub(in crate::serve::flow) slack_workspace_url: String,
@@ -33,6 +34,9 @@ pub(in crate::serve::flow) struct SetupPrefill {
     pub(in crate::serve::flow) github_username: String,
     pub(in crate::serve::flow) github_trigger_on_review_requested: bool,
     pub(in crate::serve::flow) github_trigger_on_assigned: bool,
+    pub(in crate::serve::flow) github_ignore_drafts: bool,
+    pub(in crate::serve::flow) github_ignore_release_prs: bool,
+    pub(in crate::serve::flow) github_debounce_secs: u64,
     pub(in crate::serve::flow) github_poll_interval_secs: u64,
     pub(in crate::serve::flow) linear_enabled: bool,
     pub(in crate::serve::flow) linear_team_id: String,
@@ -407,7 +411,7 @@ fn prompts_row(prompts_dir: &Path) -> Value {
             TITLE,
             "ok",
             format!(
-                "Editable Flow Lead and Chair -> Coder -> Checker -> Reviewer prompts in {}",
+                "Editable Chair -> Coder -> Checker -> Reviewer prompts in {}",
                 prompts_dir.display()
             ),
             ("prompts", "Manage"),
@@ -501,6 +505,7 @@ fn build_prefill(
         linear_role: cfg.swarm.roles.linear.clone(),
         github_role: cfg.swarm.roles.github_pr.clone(),
         monitor_role: cfg.swarm.roles.slack_monitor.clone(),
+        max_concurrent_chats: cfg.swarm.max_concurrent_chats,
 
         slack_enabled: cfg.slack.enabled,
         slack_team_id: cfg.slack.team_id.clone(),
@@ -514,6 +519,9 @@ fn build_prefill(
         github_username,
         github_trigger_on_review_requested: cfg.github.trigger_on_review_requested,
         github_trigger_on_assigned: cfg.github.trigger_on_assigned,
+        github_ignore_drafts: cfg.github.ignore_drafts,
+        github_ignore_release_prs: cfg.github.ignore_release_prs,
+        github_debounce_secs: cfg.github.debounce_secs,
         github_poll_interval_secs: cfg.github_poll_interval_secs,
 
         linear_enabled: cfg.linear.enabled,

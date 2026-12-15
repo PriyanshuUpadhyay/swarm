@@ -194,11 +194,16 @@ async fn an_archived_git_root_can_start_only_in_a_new_worktree() {
         "Files and commands are not listed for an archived workspace."
     );
 
-    let started = start_chat(&fixture, json!({"cwd":cwd,"place":{"kind":"new"}}))
-        .await
-        .unwrap();
-    assert_ne!(started["workspace"], cwd);
-    assert!(Path::new(started["workspace"].as_str().unwrap()).is_dir());
+    for (kind, automated) in [("new", false), ("flow-new", true)] {
+        let started = start_chat(&fixture, json!({"cwd":cwd,"place":{"kind":kind}}))
+            .await
+            .unwrap();
+        assert_ne!(started["workspace"], cwd);
+        assert!(Path::new(started["workspace"].as_str().unwrap()).is_dir());
+        let calls = action_calls(&fixture);
+        let launch = calls.lines().last().unwrap();
+        assert_eq!(launch.contains(" --automated"), automated, "{launch}");
+    }
 }
 
 #[tokio::test]

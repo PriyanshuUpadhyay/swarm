@@ -65,6 +65,8 @@ pub(super) struct NewChat {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) enum Place {
     New,
+    /// Like `new`, but Flow, not the owner, requested the start.
+    FlowNew,
     Here,
     Branch {
         branch: String,

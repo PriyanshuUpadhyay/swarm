@@ -53,6 +53,16 @@ export function isSettled(phase: string): boolean {
 /** A switch model run, from its `handoff` stream frames (P3b). */
 export type Handoff = { old: string; attempt: string; phase: string; canCancel: boolean; error: string | null; carry?: SwitchCarry };
 
+export function handoffFrame(h: Handoff | undefined, data: Record<string, unknown>): Omit<Handoff, "error"> | null {
+  if (!h || data.attempt !== h.attempt || isSettled(h.phase)) return null;
+  return {
+    ...h,
+    phase: String(data.phase),
+    carry: data.carry === "file" ? "file" : h.carry,
+    canCancel: data.canCancel === true,
+  };
+}
+
 /** Enter takes the action, the usual default of a confirm; `cancelFirst` gives Enter to Cancel for
  *  a step that loses data, such as a folder delete. */
 export type Confirm = { title: string; body: string; action: string; blocked?: boolean; cancelFirst?: boolean; run: () => Promise<unknown> };

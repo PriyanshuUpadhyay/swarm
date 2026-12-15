@@ -2,6 +2,7 @@
 
 use super::StepError;
 use super::config::{DEFAULT_HOST, FlowConfig};
+use rusqlite::{Connection, OpenFlags};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -17,8 +18,7 @@ const LEGACY_LABELS: [&str; 3] = [
     "io.github.priyanshuupadhyay.swarm.flow-proxy",
 ];
 
-pub(super) const PROMPT_FILES: [(&str, &str); 5] = [
-    ("lead.md", include_str!("../assets/prompts/lead.md")),
+pub(super) const PROMPT_FILES: [(&str, &str); 4] = [
     (
         "slack-mention.md",
         include_str!("../assets/prompts/slack-mention.md"),
@@ -37,9 +37,8 @@ pub(super) const PROMPT_FILES: [(&str, &str); 5] = [
     ),
 ];
 
-pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 13] = [
+pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 15] = [
     ("bridge.py", include_str!("../assets/bridge.py"), 0o700),
-    ("flow_ctl.py", include_str!("../assets/flow_ctl.py"), 0o700),
     (
         "flow_chats.py",
         include_str!("../assets/flow_chats.py"),
@@ -47,8 +46,18 @@ pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 13] = [
     ),
     ("schema.sql", include_str!("../assets/schema.sql"), 0o600),
     (
+        "rule_defaults.json",
+        include_str!("../assets/rule_defaults.json"),
+        0o600,
+    ),
+    (
         "flow_store.py",
         include_str!("../assets/flow_store.py"),
+        0o600,
+    ),
+    (
+        "flow_queue.py",
+        include_str!("../assets/flow_queue.py"),
         0o600,
     ),
     (
@@ -62,8 +71,13 @@ pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 13] = [
         0o600,
     ),
     (
-        "flow_lead.py",
-        include_str!("../assets/flow_lead.py"),
+        "flow_links.py",
+        include_str!("../assets/flow_links.py"),
+        0o600,
+    ),
+    (
+        "flow_rules.py",
+        include_str!("../assets/flow_rules.py"),
         0o600,
     ),
     (
@@ -93,6 +107,8 @@ pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 13] = [
     ),
 ];
 
+const OBSOLETE_BRIDGE_FILES: [&str; 2] = ["flow_lead.py", "flow_ctl.py"];
+
 pub(super) fn launch_agents_dir(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents")
 }
@@ -117,6 +133,58 @@ pub(super) fn write_prompts(dir: &Path, overwrite: bool) -> Result<usize, StepEr
     Ok(written)
 }
 
+fn legacy_queue_busy(path: &Path) -> rusqlite::Result<bool> {
+    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = conn.transaction()?;
+    if !db.table_exists(None, "lead_queue")? {
+        return Ok(false);
+    }
+    let pending: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM lead_queue WHERE status IN ('pending', 'starting'))",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(pending || !super::super::legacy::unresolved(&db, 1)?.is_empty())
+}
+
+fn require_drained(dir: &Path) -> Result<(), StepError> {
+    let path = dir.join("state.sqlite");
+    let exists = path
+        .try_exists()
+        .map_err(|e| StepError::Failed(e.to_string()))?;
+
+    if exists
+        && legacy_queue_busy(&path).map_err(|e| {
+            StepError::Failed(format!("Could not check the previous Flow queue: {e}"))
+        })?
+    {
+        return Err(StepError::BadRequest(
+            "Finish queued work in the previous bridge. Run flow_ctl.py pending-events and check each delivery in Swarm. For completed work, record a later skip for that item before upgrading. A skip clears earlier deliveries for the same item.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_upgrade(env: &super::FlowEnv) -> Result<(), StepError> {
+    require_drained(&env.bridge_dir)?;
+    let plist = launch_agents_dir(&env.home).join(format!("{BRIDGE_LABEL}.plist"));
+    if !env.probe_system || !plist.exists() || !env.bridge_dir.join("flow_lead.py").exists() {
+        return Ok(());
+    }
+
+    // Close the intake race between the first check and replacing the old scripts.
+    if !swarm::hud::bootout_wait(BRIDGE_LABEL) {
+        return Err(StepError::Failed(
+            "Could not stop the previous Flow bridge.".into(),
+        ));
+    }
+    if let Err(err) = require_drained(&env.bridge_dir) {
+        swarm::hud::bootstrap_plist(BRIDGE_LABEL, &plist).map_err(StepError::Failed)?;
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub(super) fn write_bridge_files(dir: &Path) -> Result<(), StepError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| StepError::Failed(format!("Could not create Flow dir: {e}")))?;
@@ -128,10 +196,24 @@ pub(super) fn write_bridge_files(dir: &Path) -> Result<(), StepError> {
             .map_err(|e| StepError::Failed(format!("Could not write {name}: {e}")))?;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
     }
+
+    for name in OBSOLETE_BRIDGE_FILES {
+        if let Err(err) = std::fs::remove_file(dir.join(name))
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(StepError::Failed(format!("Could not remove {name}: {err}")));
+        }
+    }
     Ok(())
 }
 
 pub(super) fn bridge_assets_current(dir: &Path) -> bool {
+    if OBSOLETE_BRIDGE_FILES
+        .iter()
+        .any(|name| dir.join(name).exists())
+    {
+        return false;
+    }
     BRIDGE_FILES.iter().all(|(name, expected, _)| {
         std::fs::read_to_string(dir.join(name))
             .map(|actual| actual == *expected)

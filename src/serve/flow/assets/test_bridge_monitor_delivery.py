@@ -3,35 +3,32 @@
 from __future__ import annotations
 
 import json
-import unittest
 from unittest import mock
 
 import bridge
-import flow_ctl
 import flow_monitor
 import test_bridge_monitor
 
 
-class MonitorDeliveryTests(unittest.TestCase):
+class MonitorDeliveryTests(test_bridge_monitor.MonitorCase):
     def setUp(self) -> None:
-        fixture = test_bridge_monitor.BridgeMonitorTests()
-        fixture.setUp()
-        self.addCleanup(fixture.tearDown)
-        self.b = fixture.b
+        super().setUp()
         self.channel = "C0123456789"
         self.ts = "1797213618.104159"
-        self.key = flow_monitor.monitor_item_key(self.channel, self.ts)
-        self.url = fixture.record_alert(self.channel, self.ts)
-        self._spawn(self.key, self.url)
+        self.key = self.start_alert(self.channel, self.ts)
+        self.url = self.store.get_thread(self.key)["source_url"]
 
-    def _spawn(self, key: str, url: str) -> None:
-        flow_ctl.spawn_chat(
-            self.b.config, self.b.store, self.b.swarm, source="slack_monitor",
-            item_key=key, title="Monitor outage", role="chat", prompt_text="Run RCA", source_url=url,
+    def _spawn(self, key: str, url: str, source: str = "slack_monitor") -> None:
+        # Reproduce a historical replacement without claiming a second intake for the same event.
+        start = self.swarm.begin_chat(cwd=self.b.project_cwd(), role="chat", prompt="Run RCA")
+        self.swarm.snapshot["agents"][f"sess-{len(self.swarm.started)}"][0]["state"] = "done"
+        self.store.save_thread(
+            source=source, item_key=key, swarm_start_id=start, status="starting",
+            source_url=url or None, delivery_scope=self.b.delivery_scope(),
         )
 
     def test_monitor_needs_recorded_alert_and_its_own_permalink(self) -> None:
-        other = flow_monitor.monitor_item_key(self.channel, "1797213618.104160")
+        other = flow_monitor.monitor_item_key(self.b, self.channel, "1797213618.104160")
         other_url = f"https://acme.slack.com/archives/{self.channel}/p1797213618104160"
         self._spawn(other, other_url)  # A valid thread that did not trigger intake.
         self._spawn(self.key, other_url)  # A real alert paired with the wrong URL.
@@ -42,10 +39,7 @@ class MonitorDeliveryTests(unittest.TestCase):
         self.assertEqual([post["channel"] for post in self.b.composio.sent_slack], ["D_SELF", "D_SELF"])
 
     def test_replacement_cannot_reuse_alert_source_or_permalink(self) -> None:
-        flow_ctl.spawn_chat(
-            self.b.config, self.b.store, self.b.swarm, source="slack_mention",
-            item_key=self.key, title="Private chat", role="chat", prompt_text="Check logs",
-        )
+        self._spawn(self.key, "", "slack_mention")
         self.b.swarm.replies["sess-2"] = "ACTION: RCA_ONLY\n## Thread Reply\nPrivate notes."
         self.b.poll_completions_once()
         row = self.b.store.get_thread(self.key)
@@ -61,11 +55,7 @@ class MonitorDeliveryTests(unittest.TestCase):
             ("linear", "", None),
         ):
             with self.subTest(source=source, link=link):
-                flow_ctl.spawn_chat(
-                    self.b.config, self.b.store, self.b.swarm, source=source,
-                    item_key=self.key, title="New chat", role="chat", prompt_text="Check logs",
-                    source_url=link,
-                )
+                self._spawn(self.key, link, source)
                 self.assertEqual(self.b.store.get_thread(self.key)["source_url"], expected)
 
     def test_late_start_cannot_attach_to_a_replacement(self) -> None:
@@ -114,11 +104,23 @@ class MonitorDeliveryTests(unittest.TestCase):
             self.assertEqual(self.b.poll_completions_once(), 1)
         self.assertEqual(self.b.composio.sent_slack[0]["channel"], "D_SELF")
 
-    def test_lead_cannot_notify_a_public_channel_as_self_dm(self) -> None:
-        self.b.config["slack"]["draft_dm_channel_id"] = self.channel
-        with self.assertRaises(RuntimeError):
-            flow_ctl.notify_dm(self.b.config, self.b.composio, self.b.store, "Private draft")
-        self.assertEqual(self.b.composio.sent_slack, [])
+    def test_legacy_unverified_monitor_cannot_send_public_or_private(self) -> None:
+        self.store.save_thread(
+            source="slack_monitor", item_key=self.key, swarm_session_id="sess-1", source_url=self.url,
+        )
+        self.swarm.replies["sess-1"] = "ACTION: RCA_ONLY\n## Thread Reply\nPrivate findings."
+        self.b.poll_completions_once()
+        self.assertEqual(self.composio.sent_slack, [])
+
+    def test_public_channel_cannot_serve_as_self_dm(self) -> None:
+        self.config["slack"]["draft_dm_channel_id"] = self.channel
+        self.store.save_thread(
+            source="slack_monitor", item_key=self.key, swarm_session_id="sess-1",
+            source_url=self.url, delivery_scope=self.b.delivery_scope(),
+        )
+        self.swarm.replies["sess-1"] = "ACTION: NEEDS_INPUT\nPrivate draft"
+        self.b.poll_completions_once()
+        self.assertEqual(self.composio.sent_slack, [])
 
     def test_public_prose_ends_at_indented_verification(self) -> None:
         self.b.swarm.replies["sess-1"] = (
@@ -131,42 +133,43 @@ class MonitorDeliveryTests(unittest.TestCase):
         self.assertIn("Next action: retry later.", post["text"])
         self.assertNotIn("PRIVATE_LOG", post["text"])
 
-    def _private_followup(self) -> None:
-        flow_ctl.followup_chat(
-            self.b.store, self.b.swarm, session_id="sess-1", source="slack_mention",
-            item_key="slack_mention:C9999999999:1:2", message_text="Check private notes",
+    def _reopen(self, private: bool = True) -> None:
+        # Historical follow-up turns can still own pending writes. New alerts get their own chat.
+        store = self.b.store
+        event = "followup:1"
+        if private:
+            store.set_meta(flow_monitor.monitor_private_meta_key(self.key), "1")
+        store.upsert_dispatch_event(
+            event_key=event, item_key=self.key, source="slack_mention" if private else "slack_monitor",
+            payload_json="{}", title="Follow-up", debounce_max_secs=0,
         )
+        self.assertTrue(store.claim_dispatch_event(event, slot_limit=0, resume_item_key=self.key, resuming=False))
+        store.reopen_for_followup(self.key, event_key=event, delivery_scope=self.b.delivery_scope())
 
     def _check_private_delivery(self) -> None:
-        self.b.swarm.replies["sess-1"] = "ACTION: RCA_ONLY\n## Thread Reply\nPrivate notes."
+        self.swarm.replies["sess-1"] = "ACTION: RCA_ONLY\n## Thread Reply\nPrivate notes."
         self.b.poll_completions_once()
-        self.assertEqual([post["channel"] for post in self.b.composio.sent_slack], ["D_SELF"])
-        rows = self.b.store.list_recent_threads()
-        self.assertEqual(sum(row["swarm_session_id"] == "sess-1" for row in rows), 1)
-        self.assertFalse(self.b.store.list_starting_threads())
+        self.assertEqual([post["channel"] for post in self.composio.sent_slack], ["D_SELF"])
+        self.assertEqual(self.store.get_thread(self.key)["swarm_session_id"], "sess-1")
+        self.assertFalse(self.store.list_starting_threads())
 
-    def test_private_followup_before_start_poll(self) -> None:
-        self._private_followup()
+    def test_private_alert_before_start_poll(self) -> None:
+        self.store.set_meta(flow_monitor.monitor_private_meta_key(self.key), "1")
         self._check_private_delivery()
 
-    def test_private_followup_while_watcher_attaches_session(self) -> None:
-        send = self.b.swarm.send_message
+    def test_private_session_while_watcher_attaches(self) -> None:
+        poll = self.swarm.poll_start
 
-        def send_and_attach(session: str, message: str, *, flow_followup: bool) -> None:
-            self.assertTrue(flow_followup)
-            send(session, message, flow_followup=flow_followup)
-            self.b.poll_completions_once()
+        def mark_private(start_id: str):
+            self.store.set_meta(flow_monitor.monitor_private_meta_key("sess-1"), "1")
+            return poll(start_id)
 
-        with mock.patch.object(self.b.swarm, "send_message", send_and_attach):
-            self._private_followup()
-        self.assertEqual([row["item_key"] for row in self.b.store.list_recent_threads()], [self.key])
-        self._check_private_delivery()
+        with mock.patch.object(self.swarm, "poll_start", mark_private):
+            self._check_private_delivery()
 
     def test_private_followup_response_lost_after_attachment(self) -> None:
         self.b.poll_completions_once()
-        with mock.patch.object(self.b.swarm, "send_message", side_effect=TimeoutError):
-            with self.assertRaises(TimeoutError):
-                self._private_followup()
+        self.store.set_meta(flow_monitor.monitor_private_meta_key("sess-1"), "1")
         self._check_private_delivery()
 
     def _interrupted_post(self, error: type[BaseException]):
@@ -205,10 +208,7 @@ class MonitorDeliveryTests(unittest.TestCase):
     def test_uncertain_post_survives_same_alert_followup(self) -> None:
         with self._interrupted_post(TimeoutError):
             self.b.poll_completions_once()
-        flow_ctl.followup_chat(
-            self.b.store, self.b.swarm, session_id="sess-1", source="slack_monitor",
-            item_key=self.key, message_text="Check another query",
-        )
+        self._reopen(private=False)
         self.b.swarm.replies["sess-1"] += "\n## Verification\nNew private notes."
         self._restart_bridge()
 
@@ -227,10 +227,7 @@ class MonitorDeliveryTests(unittest.TestCase):
         with mock.patch("time.time", return_value=now):
             with self._interrupted_post(TimeoutError):
                 self.b.poll_completions_once()
-            flow_ctl.followup_chat(
-                self.b.store, self.b.swarm, session_id="sess-1", source="slack_monitor",
-                item_key=self.key, message_text="Check next shard",
-            )
+            self._reopen(private=False)
         self.b.swarm.replies["sess-1"] = "ACTION: RCA_ONLY\n## Thread Reply\nSecond shard healthy."
         self._restart_bridge()
         self.b.composio.threads_by_key[(self.channel, self.ts)] = list(self.b.composio.sent_slack)
@@ -243,7 +240,7 @@ class MonitorDeliveryTests(unittest.TestCase):
     def test_confirming_old_post_keeps_new_private_answer_eligible(self) -> None:
         with self._interrupted_post(TimeoutError):
             self.b.poll_completions_once()
-        self._private_followup()
+        self._reopen()
         self._restart_bridge()
         self.b.composio.threads_by_key[(self.channel, self.ts)] = list(self.b.composio.sent_slack)
         self.b.poll_completions_once()
@@ -270,7 +267,7 @@ class MonitorDeliveryTests(unittest.TestCase):
             self.b.poll_completions_once()
 
         def reopen_during_last_read(*args, **kwargs):
-            self._private_followup()
+            self._reopen()
             return [], None
 
         with mock.patch.object(self.b.composio, "fetch_slack_thread_page", reopen_during_last_read):
@@ -304,7 +301,7 @@ class MonitorDeliveryTests(unittest.TestCase):
         self.b.config["monitor"]["enabled"] = False
         self.b.poll_completions_once()
         self.assertEqual(len(self.b.composio.sent_slack), 1)
-        self._private_followup()
+        self._reopen()
         self.b.swarm.replies["sess-1"] = "ACTION: NEEDS_INPUT\nNew question."
         self.b.poll_completions_once()
         self.assertEqual([post["channel"] for post in self.b.composio.sent_slack], [self.channel, "D_SELF"])
@@ -316,7 +313,7 @@ class MonitorDeliveryTests(unittest.TestCase):
         post = json.loads(self.b.store.get_meta(key))
         post["attempts"] = "unknown"
         self.b.store.set_meta(key, json.dumps(post))
-        self._spawn(flow_monitor.monitor_item_key(self.channel, "1797213618.104160"), "")
+        self._spawn(flow_monitor.monitor_item_key(self.b, self.channel, "1797213618.104160"), "")
         self.b.swarm.replies["sess-2"] = "ACTION: NEEDS_INPUT\nUnrelated question."
         self._restart_bridge()
         self.b.poll_completions_once()
@@ -330,9 +327,7 @@ class MonitorDeliveryTests(unittest.TestCase):
         post = json.loads(self.b.store.get_meta(key))
         del post["digest"]
         self.b.store.set_meta(key, json.dumps(post))
-        with mock.patch.object(self.b.swarm, "send_message", side_effect=TimeoutError):
-            with self.assertRaises(TimeoutError):
-                self._private_followup()
+        self.store.set_meta(flow_monitor.monitor_private_meta_key(self.key), "1")
         self._restart_bridge()
         self.b.poll_completions_once()
         self.b.poll_completions_once()
@@ -358,7 +353,7 @@ class MonitorDeliveryTests(unittest.TestCase):
         self.assertEqual(self.b.store.get_thread(self.key)["status"], "delivery_failed")
         self.assertEqual(len(self.b.composio.sent_slack), 1)
 
-        self._private_followup()
+        self._reopen()
         self._restart_bridge()
         self.b.poll_completions_once()  # The chair still shows the uncertain reply.
         self.assertEqual(len(self.b.composio.sent_slack), 1)

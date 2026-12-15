@@ -262,7 +262,7 @@ async fn launch_chair(
     if let Some(provider) = &body.provider {
         call.args.extend(["--provider".into(), provider.clone()]);
     }
-    if body.flow_pr_repo().is_some() {
+    if matches!(body.place, Some(Place::FlowNew | Place::FlowPr { .. })) {
         call.args.push(swarm::bus::AUTOMATED_FLAG.into());
     }
     if cli_default_model {

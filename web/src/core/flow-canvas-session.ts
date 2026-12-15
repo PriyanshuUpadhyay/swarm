@@ -49,9 +49,6 @@ export function sessionTargetMeta(
   sessionId: string,
   agentName: string,
 ): { targetLabel: string; placeholder: string } {
-  if (node.kind === "lead") {
-    return { targetLabel: "To: Shared Lead (next turn)", placeholder: "Message shared Flow Lead (next turn)…" };
-  }
   if (agentName === "chair") {
     return { targetLabel: `To: Chair · ${node.itemKey ?? sessionId.slice(0, 8)}`, placeholder: "Message Chair…" };
   }

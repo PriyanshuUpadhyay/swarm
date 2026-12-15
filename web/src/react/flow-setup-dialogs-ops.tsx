@@ -14,7 +14,7 @@ export function PromptsDialog({ prefill, busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="8. Multi-agent prompts"
-    description="Your persistent Flow Lead (lead.md) triages every trigger and delegates to worker chats following editable Markdown prompts: Chair plans, spawns Coder (code.complex) and Checker (checker) panes, runs independent Reviewer seats (review.check + review.deep) up to 3 rounds, and opens a Draft PR only after checks and review pass."
+    description="Deterministic Flow rules route each trigger to worker chats following editable Markdown prompts: Chair plans, spawns Coder (code.complex) and Checker (checker) panes, runs independent Reviewer seats (review.check + review.deep) up to 3 rounds, and opens a Draft PR only after checks and review pass."
     busy={busy} onClose={onClose} failure={failure} footer={confirmReset ? <>
       <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmReset(false)}>Keep my edits</Button>
       <Button type="button" variant="outline" disabled={busy} className="text-failed hover:text-failed"

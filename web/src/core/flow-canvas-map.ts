@@ -1,9 +1,8 @@
-// All-Flow map graph builder (C4): maps every pending handoff and Lead decision around the Lead Hub.
+// All-Flow map graph builder: maps every queued event and rule decision around the Rules Hub.
 
 import { plural } from "./count";
 import { sourceLabel } from "./flow";
 import {
-  pendingLeadPhase,
   stageHeading,
   type DecisionMachineRow,
   type FlowMachineModel,
@@ -23,7 +22,7 @@ const MAP_LEFT_X = 18;
 const MAP_HUB_X = 300;
 const MAP_HUB_Y = 196;
 const MAP_HUB_W = 224;
-const MAP_HUB_H = 236;
+const MAP_HUB_H = 216;
 const MAP_CLUSTER_X = 604;
 const MAP_TOP_Y = 48;
 const MAP_EVENT_W = 204;
@@ -46,15 +45,15 @@ function mapClusterAppearance(
   if (row.isWaiting) return { stageState: "waiting", tone: "waiting", wireTone: "waiting" };
   if (row.isFailed) return { stageState: "failed", tone: "failed", wireTone: "failed" };
   if (row.isActive) return { stageState: "working", tone: sel ? "focus" : "dim", wireTone: sel ? "done" : "muted" };
-  if (row.isSkipped) return { stageState: "ended", tone: "ghost", wireTone: "muted" };
+  if (row.isSkipped || row.track[2] === "ended") return { stageState: "ended", tone: "ghost", wireTone: "muted" };
   return { stageState: "done", tone: sel ? "focus" : "dim", wireTone: sel ? "done" : "muted" };
 }
 
 function mapClusterTitle(row: DecisionMachineRow): string {
   switch (row.kind) {
-    case "lead_skip": return stageHeading(3, `${row.badge} · ${row.title}`);
-    case "notify_dm": return stageHeading(5, `${row.badge} · ${row.title}`);
-    case "chat": return stageHeading(4, row.title);
+    case "rule_skip": return stageHeading(2, `${row.badge} · ${row.title}`);
+    case "notify_dm": return stageHeading(4, `${row.badge} · ${row.title}`);
+    case "chat": return stageHeading(3, row.title);
   }
 }
 
@@ -68,7 +67,7 @@ type MapBuildCtx = {
 
 type MapEventSpec = Pick<
   CanvasNode,
-  "y" | "title" | "subtitle" | "detail" | "stageState" | "tone" | "selected" | "eventKey" | "handoffUnixSecs"
+  "y" | "title" | "subtitle" | "detail" | "stageState" | "tone" | "selected" | "eventKey" | "sessionId" | "startId"
 > & {
   rowId: string;
   itemKey: string;
@@ -97,7 +96,8 @@ function pushMapEvent(ctx: MapBuildCtx, spec: MapEventSpec): void {
     rowId: spec.rowId,
     itemKey: spec.itemKey,
     eventKey: spec.eventKey,
-    handoffUnixSecs: spec.handoffUnixSecs,
+    sessionId: spec.sessionId,
+    startId: spec.startId,
   };
 
   const ev = applyPos(baseNode, ctx.overrides);
@@ -121,15 +121,15 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
   let leftY = MAP_TOP_Y;
 
   for (const p of model.pendingRows) {
-    const phase = pendingLeadPhase(p);
-    const isQueued = phase === "queued";
-    const isWaiting = phase !== "active";
+    const isDispatching = p.status === "dispatching";
+    const isDebouncing = p.status === "debouncing";
+    const isQueued = !isDispatching && !isDebouncing;
+    const isWaiting = p.track[1] === "waiting";
 
     pushMapEvent(ctx, {
       rowId: p.id,
       itemKey: p.itemKey,
       eventKey: p.eventKey,
-      handoffUnixSecs: p.timestampUnixSecs,
       y: leftY,
       title: sourceLabel(p.source),
       subtitle: p.badge,
@@ -141,8 +141,8 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
       wireY2: ctx.hub.y + MAP_HUB_SENT_Y,
       wireKind: isQueued ? "gate" : "h",
       wireTone: isWaiting ? "waiting" : "done",
-      dashed: isWaiting,
-      label: phase === "active" ? "sent" : phase,
+      dashed: isWaiting || isDebouncing,
+      label: p.status === "queued" ? "queued" : p.stages[0].connectorLabel,
     });
 
     leftY += MAP_EVENT_STEP_Y;
@@ -160,6 +160,8 @@ function appendMapDecision(row: DecisionMachineRow, idx: number, leftY: number, 
   pushMapEvent(ctx, {
     rowId: row.id,
     itemKey: row.itemKey,
+    sessionId: row.sessionId,
+    startId: row.startId,
     y: leftY,
     title: sourceLabel(row.source),
     subtitle: hasLinked ? `${row.eventCount} ev` : "no linked ev",
@@ -191,6 +193,8 @@ function appendMapDecision(row: DecisionMachineRow, idx: number, leftY: number, 
     selected: sel,
     rowId: row.id,
     itemKey: row.itemKey,
+    sessionId: row.sessionId,
+    startId: row.startId,
     detail: row.detail,
   }, ctx.overrides);
 
@@ -212,14 +216,13 @@ function appendMapDecision(row: DecisionMachineRow, idx: number, leftY: number, 
 export function buildMapCanvasGraph(
   model: FlowMachineModel,
   selectedRowId: string | null,
-  leadSessionId: string | null,
   overrides: LayoutOverrides = {},
 ): CanvasGraph {
-  const leadBlocked = model.leadStatus === "blocked" && model.sentCount > 0;
-  const hubState: StageState = leadBlocked
-    ? "waiting"
-    : model.counts.active > 0 || (model.sentCount - model.stalledCount) > 0
-      ? "working"
+  const working = model.counts.active > 0 || model.pendingRows.some((row) => row.track[1] === "working");
+  const hubState: StageState = working
+    ? "working"
+    : model.pendingCount > 0
+      ? "waiting"
       : "done";
 
   const hub = applyPos({
@@ -229,13 +232,12 @@ export function buildMapCanvasGraph(
     y: MAP_HUB_Y,
     w: MAP_HUB_W,
     h: MAP_HUB_H,
-    title: stageHeading(2, "Flow Lead Hub"),
+    title: stageHeading(2, "Flow Rules Hub"),
     stageState: hubState,
-    tone: leadBlocked ? "waiting" : "focus",
-    sessionId: leadSessionId,
+    tone: hubState === "waiting" ? "waiting" : "focus",
     hubCounts: {
       pending: model.pendingCount,
-      sent: model.sentCount,
+      debouncing: model.debouncingCount,
       active: model.counts.active,
       waiting: model.counts.needsInput,
       eventsLoaded: model.eventsLoaded,

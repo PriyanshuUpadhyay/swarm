@@ -26,9 +26,10 @@ from flow_clients import (
     slack_permalink,
     truncate_text,
 )
-from flow_lead import pump_lead_queue_once
+from flow_rules import pump_dispatch_queue_once
 from flow_monitor import (
     monitor_channels,
+    monitor_item_key,
     monitor_reply_in_thread,
     parse_monitor_item_key,
 )
@@ -169,14 +170,15 @@ def _monitor_thread_target(
 ) -> tuple[str, str] | None:
     item_key = row["item_key"]
     parsed = parse_monitor_item_key(item_key)
-    if not parsed:
+    if not parsed or item_key != monitor_item_key(bridge, *parsed):
         return None
 
-    alert = bridge.store.get_lead_event(item_key)
-    if not alert or alert["status"] != "delivered":
+    if bridge.store.event_disposition(item_key) != "rule_spawned":
         return None
 
     cfg = fresh_config(bridge)
+    if row.get("delivery_scope") != bridge.delivery_scope(cfg):
+        return None
     monitor = cfg.get("monitor") or {}
     if monitor.get("enabled") is not True or parsed[0] not in monitor_channels(monitor):
         return None
@@ -282,13 +284,13 @@ def _confirm_monitor_reply(bridge: Bridge, row: dict[str, Any], pending: str) ->
     return 0
 
 
-def _send_dm(bridge: Bridge, text: str) -> bool:
-    slack_cfg = fresh_config(bridge).get("slack") or {}
-    if not slack_cfg.get("deliver_to_draft_dm", True):
+def _send_dm(bridge: Bridge, row: dict[str, Any], text: str) -> bool:
+    cfg = fresh_config(bridge)
+    slack = cfg.get("slack") or {}
+    if not slack.get("deliver_to_draft_dm", True) or row.get("delivery_scope") != bridge.delivery_scope(cfg):
         return False
-    draft_dm = draft_dm_channel(slack_cfg)
+    draft_dm = draft_dm_channel(slack)
     if not draft_dm:
-        LOG.warning("No valid Slack self-DM channel configured; not sending private reply")
         return False
     bridge.composio.send_slack_message(draft_dm, text)
     return True
@@ -307,25 +309,6 @@ def _child_agent_still_active(agents: list[dict[str, Any]]) -> bool:
         if not state or state in WORKING_AGENT_STATES or state in BLOCKED_AGENT_STATES:
             return True
     return False
-
-
-def _attach_chat(bridge: Bridge, item_key: str, start_id: str, done: dict[str, Any]) -> bool:
-    session = str(done["session"])
-    existing = bridge.store.get_thread_by_session(session)
-    if done.get("sendUnconfirmed") is True:
-        LOG.warning("Prompt for %s unconfirmed. Check session %s before retrying.", item_key, session)
-        status = "send_unconfirmed"
-    else:
-        status = "done" if existing else "open"
-
-    # A follow-up before attachment can already own this session's delivery.
-    if existing:
-        if existing["item_key"] != item_key:
-            bridge.store.resolve_start(item_key, start_id, status)
-        return False
-    workspace = str(done.get("workspace") or bridge.project_cwd())
-    attached = bridge.store.resolve_start(item_key, start_id, status, session, workspace)
-    return attached and status == "open"
 
 
 def resolve_starting_chats_once(bridge: Bridge, now_unix_secs: float | None = None) -> int:
@@ -349,16 +332,25 @@ def resolve_starting_chats_once(bridge: Bridge, now_unix_secs: float | None = No
             fails = bridge.record_failure(fail_key)
             LOG.exception("poll_start failed (%d/%d) for %s", fails, MAX_START_POLL_FAILURES, start_id)
             if fails >= MAX_START_POLL_FAILURES or age_secs > timeout_secs:
-                bridge.store.resolve_start(item_key, start_id, "start_failed")
+                bridge.store.hold_unconfirmed_start(row, int(now))
                 bridge.clear_failure(fail_key)
             continue
 
         bridge.clear_failure(fail_key)
         done = res.get("done")
+
         if isinstance(done, dict):
             if done.get("state") == "completed" and done.get("session") and not done.get("sendError"):
-                if _attach_chat(bridge, item_key, start_id, done):
+                workspace = str(done.get("workspace") or bridge.project_cwd())
+                session = str(done["session"])
+                if done.get("sendUnconfirmed") is True:
+                    LOG.warning("Prompt for %s unconfirmed. Check session %s before retrying.", item_key, session)
+                    bridge.store.hold_unconfirmed_start(row, int(now), session=session, workspace=workspace)
+                elif bridge.store.resolve_start(item_key, start_id, "open", session, workspace):
                     resolved += 1
+            elif done.get("session") or done.get("state") == "completed":
+                # A chat can exist even if the initial prompt failed to send.
+                bridge.store.hold_unconfirmed_start(row, int(now))
             else:
                 LOG.warning("swarm chat start failed for %s: %s", item_key, done)
                 bridge.store.resolve_start(item_key, start_id, "start_failed")
@@ -366,7 +358,7 @@ def resolve_starting_chats_once(bridge: Bridge, now_unix_secs: float | None = No
 
         if not res.get("running") and age_secs > timeout_secs:
             LOG.warning("swarm chat start timed out for %s after %.0fs", item_key, age_secs)
-            bridge.store.resolve_start(item_key, start_id, "start_failed")
+            bridge.store.hold_unconfirmed_start(row, int(now))
 
     return resolved
 
@@ -380,7 +372,8 @@ def _handle_waiting_chair(bridge: Bridge, row: dict[str, Any], session_id: str) 
         reply = bridge.swarm.last_assistant_text(session_id)
         if needs_review(bridge.store, item_key, reply_hash(reply)):
             return 0
-        _send_dm(bridge, build_waiting_message(row, reply))
+
+        _send_dm(bridge, row, build_waiting_message(row, reply))
         bridge.store.mark_waiting_notified(item_key)
         bridge.clear_failure(f"wait:{item_key}")
         return 1
@@ -439,7 +432,7 @@ def _deliver_finished_chair(
                     )
                     return _post_monitor_reply(bridge, item_key, target, message, state)
 
-        sent = _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
+        sent = _send_dm(bridge, row, build_delivery_message(row, reply, draft_pr_url))
         final_status = "replied" if sent else "done"
         bridge.store.mark_thread_status(
             item_key, final_status, draft_pr_url=draft_pr_url, last_delivered_hash=digest
@@ -456,8 +449,16 @@ def _deliver_finished_chair(
 
 
 def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) -> int:
+    # A delivery for the old turn must finish before a follow-up can reopen the chat.
+    with bridge.dispatch_lock:
+        delivered = _settle_completions(bridge, now_unix_secs)
+
+    pump_dispatch_queue_once(bridge, now_unix_secs=now_unix_secs)
+    return delivered
+
+
+def _settle_completions(bridge: Bridge, now_unix_secs: float | None) -> int:
     bridge.reload_config_if_changed()
-    pump_lead_queue_once(bridge, now_unix_secs=now_unix_secs)
     resolve_starting_chats_once(bridge, now_unix_secs=now_unix_secs)
 
     # Resolve earlier writes before inspecting a new reply, session state or route.

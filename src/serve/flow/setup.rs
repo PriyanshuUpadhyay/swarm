@@ -18,7 +18,8 @@ pub(super) use probe::{nudge_bridge_pump, probe_bridge_health, probe_enabled};
 pub(super) use rows::read_setup;
 
 use config::{
-    RolesConfig, default_api_url, default_build_role, default_chat_role, default_true, save_config,
+    RolesConfig, default_api_url, default_build_role, default_chat_role,
+    default_max_concurrent_chats, default_pr_debounce_secs, default_true, save_config,
 };
 use install::{
     BRIDGE_LABEL, LISTENER_LABEL, PROMPT_FILES, launch_agents_dir, uninstall_launch_agent,
@@ -88,6 +89,8 @@ pub(in crate::serve) enum SetupRequest {
         github_role: String,
         #[serde(default)]
         monitor_role: Option<String>,
+        #[serde(default = "default_max_concurrent_chats")]
+        max_concurrent_chats: u32,
     },
     Slack {
         enabled: bool,
@@ -105,15 +108,7 @@ pub(in crate::serve) enum SetupRequest {
         ignore_own_messages: bool,
     },
     SlackAutodetect,
-    Github {
-        enabled: bool,
-        #[serde(default)]
-        username: String,
-        #[serde(default = "default_true")]
-        trigger_on_review_requested: bool,
-        #[serde(default = "default_true")]
-        trigger_on_assigned: bool,
-    },
+    Github(GithubInput),
     Linear {
         enabled: bool,
         #[serde(default)]
@@ -140,6 +135,24 @@ pub(in crate::serve) enum SetupRequest {
     },
     BridgeInstall,
     BridgeUninstall,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::serve) struct GithubInput {
+    enabled: bool,
+    #[serde(default)]
+    username: String,
+    #[serde(default = "default_true")]
+    trigger_on_review_requested: bool,
+    #[serde(default = "default_true")]
+    trigger_on_assigned: bool,
+    #[serde(default = "default_true")]
+    ignore_drafts: bool,
+    #[serde(default = "default_true")]
+    ignore_release_prs: bool,
+    #[serde(default = "default_pr_debounce_secs")]
+    debounce_secs: u64,
 }
 
 fn load_or_init_config(env: &FlowEnv) -> Result<FlowConfig, StepError> {
@@ -200,6 +213,7 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
             linear_role,
             github_role,
             monitor_role,
+            max_concurrent_chats,
         } => with_config_lock(env, |cfg| {
             let resolved_monitor = monitor_role
                 .filter(|r| !r.trim().is_empty())
@@ -217,6 +231,7 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
                     github_pr: github_role,
                     slack_monitor: resolved_monitor,
                 },
+                max_concurrent_chats,
             )
         }),
 
@@ -244,21 +259,7 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
             )
         }),
 
-        SetupRequest::Github {
-            enabled,
-            username,
-            trigger_on_review_requested,
-            trigger_on_assigned,
-        } => with_config_lock(env, |cfg| {
-            apply_github(
-                env,
-                cfg,
-                enabled,
-                username,
-                trigger_on_review_requested,
-                trigger_on_assigned,
-            )
-        }),
+        SetupRequest::Github(input) => with_config_lock(env, |cfg| apply_github(env, cfg, input)),
 
         SetupRequest::Linear {
             enabled,

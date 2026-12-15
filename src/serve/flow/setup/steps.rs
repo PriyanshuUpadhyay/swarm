@@ -7,11 +7,11 @@ use super::config::{
 };
 use super::install::{
     BRIDGE_LABEL, LISTENER_LABEL, ensure_keychain_secret, install_launch_agent,
-    install_listener_agent, launch_agents_dir, logs_dir, uninstall_launch_agent,
+    install_listener_agent, launch_agents_dir, logs_dir, prepare_upgrade, uninstall_launch_agent,
     uninstall_legacy_agents, write_bridge_files, write_listener_script, write_prompts,
 };
 use super::probe::probe_gh_user;
-use super::{FlowEnv, StepError};
+use super::{FlowEnv, GithubInput, StepError};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -73,6 +73,7 @@ pub(super) fn apply_workspace(
     repo: String,
     base_branch: String,
     roles: RolesConfig,
+    max_concurrent_chats: u32,
 ) -> Result<Value, StepError> {
     let cwd = validate_safe_path(&project_cwd, "workspace folder")?;
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
@@ -88,6 +89,7 @@ pub(super) fn apply_workspace(
     cfg.swarm.roles.linear = validate_role(&roles.linear)?;
     cfg.swarm.roles.github_pr = validate_role(&roles.github_pr)?;
     cfg.swarm.roles.slack_monitor = validate_role(&roles.slack_monitor)?;
+    cfg.swarm.max_concurrent_chats = max_concurrent_chats;
 
     save_config(&env.bridge_dir, cfg)?;
     Ok(json!({ "notice": "Saved target workspace and Swarm roles." }))
@@ -150,27 +152,27 @@ pub(super) fn apply_slack(
 pub(super) fn apply_github(
     env: &FlowEnv,
     cfg: &mut FlowConfig,
-    enabled: bool,
-    username: String,
-    trigger_on_review_requested: bool,
-    trigger_on_assigned: bool,
+    input: GithubInput,
 ) -> Result<Value, StepError> {
-    cfg.github.enabled = enabled;
-    let trimmed = username.trim();
+    cfg.github.enabled = input.enabled;
+    let trimmed = input.username.trim();
     if !trimmed.is_empty() {
         cfg.github.username = trimmed.to_owned();
-    } else if enabled
+    } else if input.enabled
         && env.probe_system
         && let Some(login) = probe_gh_user(&cfg.gh_bin)
     {
         cfg.github.username = login;
     }
 
-    cfg.github.trigger_on_review_requested = trigger_on_review_requested;
-    cfg.github.trigger_on_assigned = trigger_on_assigned;
+    cfg.github.trigger_on_review_requested = input.trigger_on_review_requested;
+    cfg.github.trigger_on_assigned = input.trigger_on_assigned;
+    cfg.github.ignore_drafts = input.ignore_drafts;
+    cfg.github.ignore_release_prs = input.ignore_release_prs;
+    cfg.github.debounce_secs = input.debounce_secs;
 
     save_config(&env.bridge_dir, cfg)?;
-    let notice = if enabled {
+    let notice = if input.enabled {
         "Saved GitHub PR review settings."
     } else {
         "Disabled GitHub PR intake."
@@ -301,6 +303,7 @@ pub(super) fn apply_bridge_install(
         cfg.composio_project = validate_project_name(&project)?;
     }
 
+    prepare_upgrade(env)?;
     write_bridge_files(&env.bridge_dir)?;
     let _ = write_prompts(&env.bridge_dir.join("prompts"), false)?;
     save_config(&env.bridge_dir, cfg)?;

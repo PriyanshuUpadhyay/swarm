@@ -94,7 +94,7 @@ pub(super) async fn checked_start(app: &App, body: NewChat) -> Result<(Start, La
         Ok::<_, ApiError>(match place {
             Some(Place::Here) => None,
             None => target.hub_main.then_some((target.project, Worktree::New)),
-            Some(Place::New) => Some((target.project, Worktree::New)),
+            Some(Place::New | Place::FlowNew) => Some((target.project, Worktree::New)),
             Some(Place::Branch { branch }) => Some((target.project, Worktree::Branch { branch })),
             Some(Place::Pr { number } | Place::FlowPr { number, .. }) => {
                 Some((target.project, Worktree::Pr { number }))

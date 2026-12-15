@@ -17,6 +17,7 @@ import {
   type LifeState,
   type LimitPicker,
   type Handoff,
+  handoffFrame,
   isSettled,
   endConfirm,
 } from "./lifecycle-state";
@@ -58,15 +59,13 @@ export class Lifecycle {
       return;
     }
 
-    const h = this.state.handoffs[old];
-    if (h && data.attempt === h.attempt && !isSettled(h.phase)) {
-      const phase = String(data.phase);
-      const carry = data.carry === "file" ? "file" : h.carry;
-      // A resume closes the chair's pane from `starting` on; its popover goes with the composer
-      // now, so the ended-chat dialog does not open for it.
-      const gone = carry === "resume" && phase === "starting" && this.state.switchModel === h.old;
-      this.setHandoff({ ...h, phase, carry, canCancel: data.canCancel === true, error: data.error ? String(data.error) : null }, gone ? { switchModel: null } : {});
-    }
+    const h = handoffFrame(this.state.handoffs[old], data);
+    if (!h) return;
+    // A resume closes the chair's pane from `starting` on; its popover goes with the composer
+    // now, so the ended-chat dialog does not open for it.
+    const gone = h.carry === "resume" && h.phase === "starting" && this.state.switchModel === h.old;
+    const error = data.error ? String(data.error) : null;
+    this.setHandoff({ ...h, error }, gone ? { switchModel: null } : {});
   }
 
   dialog<K extends Dialog["kind"]>(kind: K) {

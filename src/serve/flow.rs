@@ -1,23 +1,22 @@
-//! Swarm-native Flow API: read bridge state/SQLite items, pause/resume, and guided setup.
+//! Swarm-native Flow API: read bridge state/SQLite items, pause/resume, queue dismiss, and guided setup.
 
 #[cfg(test)]
 mod contract_tests;
 mod db;
 mod db_actions;
-mod db_decisions;
-mod db_sent;
 #[cfg(test)]
 mod db_tests;
-#[cfg(test)]
-mod db_tests_sent;
+mod legacy;
 mod setup;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upgrade_tests;
 
 use super::background::live_agents;
 use super::*;
 use db::{FlowDbState, read_sqlite};
-use db_actions::{QueueActionError, dismiss_lead_event, resend_lead_event};
+use db_actions::{QueueActionError, dismiss_queued_event};
 use swarm::agent_state::AgentState;
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
@@ -38,7 +37,6 @@ fn child_worker_holds_delivery(agent: &Value) -> bool {
 }
 
 fn attach_holding_workers(app: &App, items: &mut [Value]) {
-    // Borrow hub.agents directly under the lock for only the <=50 page items instead of cloning the full map.
     let hub = app.hub.lock().unwrap();
 
     for item in items {
@@ -77,6 +75,8 @@ fn config_summary(cfg: Option<&setup::FlowConfig>) -> Option<Value> {
         json!({
             "repo": c.github.repo,
             "base_branch": c.github.base_branch,
+            "max_concurrent_chats": c.swarm.max_concurrent_chats,
+            "pr_debounce_secs": c.github.debounce_secs,
         })
     })
 }
@@ -93,25 +93,24 @@ fn snapshot_json(
     let bridge = json!({ "running": bridge_running, "listen_url": listen_url });
 
     json!({
-        "version": 2,
+        "version": 3,
         "now_unix_secs": now,
         "configured": configured,
         "paused": paused,
-        "lead_session_id": db.lead_session_id,
         "waiting_total": db.waiting_total,
         "items_total": db.items_total,
         "pending_total": db.pending_total,
-        "sent_total": db.sent_total,
-        "sent_stale_total": db.sent_stale_total,
-        "sent_capped": db.sent_capped,
         "events_total": db.events_total,
         "events_capped": db.events_capped,
+
+        "sent_total": db.sent_events.len() + usize::from(db.sent_capped),
+        "sent_capped": db.sent_capped,
+        "sent_events": db.sent_events,
 
         "config": config_summary(cfg),
         "bridge": bridge,
         "items": db.items,
         "pending_events": db.pending_events,
-        "sent_events": db.sent_events,
         "events": db.events,
     })
 }
@@ -126,7 +125,7 @@ fn read_snapshot_inner(app: &App, tolerant_config: bool) -> Result<Value, String
     };
     let paused = pause_path(&dir, cfg.as_ref()).exists();
 
-    let mut db = read_sqlite(&dir.join("state.sqlite"), now as i64)?;
+    let mut db = read_sqlite(&dir.join("state.sqlite"))?;
     attach_holding_workers(app, &mut db.items);
     let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
     let listen_host = cfg
@@ -155,7 +154,7 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
 
 fn fallback_pause_snapshot(dir: &Path, paused: bool) -> Value {
     let now = swarm::now();
-    let db = read_sqlite(&dir.join("state.sqlite"), now as i64).unwrap_or_default();
+    let db = read_sqlite(&dir.join("state.sqlite")).unwrap_or_default();
     let listen_url = format!("http://{}:{}", setup::DEFAULT_HOST, setup::DEFAULT_PORT);
     snapshot_json(now, false, paused, &listen_url, false, None, db)
 }
@@ -187,8 +186,10 @@ pub(super) struct Empty {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct EventKeyBody {
+pub(super) struct DismissBody {
     event_key: String,
+    #[serde(default)]
+    confirm_uncertain: bool,
 }
 
 fn validate_event_key(raw: &str) -> Result<String, ApiError> {
@@ -202,18 +203,6 @@ fn validate_event_key(raw: &str) -> Result<String, ApiError> {
     Ok(key.to_owned())
 }
 
-fn parse_event_key(body: Result<Json<EventKeyBody>, JsonRejection>) -> Result<String, ApiError> {
-    let req = body
-        .map_err(|_| {
-            error(
-                StatusCode::BAD_REQUEST,
-                "Expected JSON body with event_key.",
-            )
-        })?
-        .0;
-    validate_event_key(&req.event_key)
-}
-
 fn map_queue_action_error(err: QueueActionError) -> ApiError {
     match err {
         QueueActionError::NotFound => {
@@ -224,66 +213,34 @@ fn map_queue_action_error(err: QueueActionError) -> ApiError {
     }
 }
 
-async fn run_queue_action(
-    app: App,
-    body: Result<Json<EventKeyBody>, JsonRejection>,
-    join_err_msg: &'static str,
-    action: impl FnOnce(&Path, &str) -> Result<(), QueueActionError> + Send + 'static,
+pub(super) async fn dismiss_event(
+    State(app): State<App>,
+    body: Result<Json<DismissBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let event_key = parse_event_key(body)?;
+    let Json(req) = body.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "Expected JSON with event_key and an optional confirm_uncertain boolean.",
+        )
+    })?;
+    let event_key = validate_event_key(&req.event_key)?;
 
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
-        action(&dir, &event_key).map_err(map_queue_action_error)?;
+        dismiss_queued_event(&dir.join("state.sqlite"), &event_key, req.confirm_uncertain)
+            .map_err(map_queue_action_error)?;
 
         read_snapshot_inner(&app, true)
             .map(Json)
             .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
     })
     .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, join_err_msg))?
-}
-
-pub(super) async fn resend_event(
-    State(app): State<App>,
-    body: Result<Json<EventKeyBody>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    run_queue_action(
-        app,
-        body,
-        "Could not resend Flow event",
-        |dir, event_key| {
-            let now = swarm::now() as i64;
-            let changed = resend_lead_event(&dir.join("state.sqlite"), event_key, now)?;
-
-            let cfg = setup::load_config(dir).ok().flatten();
-            let paused = pause_path(dir, cfg.as_ref()).exists();
-            if changed
-                && !paused
-                && setup::probe_enabled()
-                && let Some(cfg) = cfg.as_ref()
-                && let Some(pump_token) = read_pump_token(dir)
-            {
-                setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
-            }
-
-            Ok(())
-        },
-    )
-    .await
-}
-
-pub(super) async fn dismiss_event(
-    State(app): State<App>,
-    body: Result<Json<EventKeyBody>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    run_queue_action(
-        app,
-        body,
-        "Could not dismiss Flow event",
-        |dir, event_key| dismiss_lead_event(&dir.join("state.sqlite"), event_key),
-    )
-    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not dismiss Flow event",
+        )
+    })?
 }
 
 pub(super) async fn pause(
@@ -324,6 +281,13 @@ pub(super) async fn resume(
             && err.kind() != std::io::ErrorKind::NotFound
         {
             return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()));
+        }
+
+        if setup::probe_enabled()
+            && let Some(cfg) = cfg.as_ref()
+            && let Some(pump_token) = read_pump_token(&dir)
+        {
+            setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
         }
 
         Ok(snapshot_after_pause(&app, &dir, false))

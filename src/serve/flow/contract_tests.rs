@@ -7,7 +7,7 @@ use swarm::agent_state::AgentState;
 async fn flow_cross_layer_contracts_stay_in_sync() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
-    // 1. BRIDGE_FILES includes every Python asset (except tests) and schema.sql.
+    // 1. Install every runtime module, its SQLite schema and its routing defaults.
     let assets_dir = manifest_dir.join("src/serve/flow/assets");
     let listed: BTreeSet<&str> = super::setup::BRIDGE_FILES
         .iter()
@@ -20,7 +20,10 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             continue;
         }
         let name = path.file_name().unwrap().to_str().unwrap();
-        if (name.ends_with(".py") && !name.starts_with("test_")) || name == "schema.sql" {
+        if (name.ends_with(".py") && !name.starts_with("test_"))
+            || name == "schema.sql"
+            || name == "rule_defaults.json"
+        {
             assert!(listed.contains(name), "BRIDGE_FILES missing {name}");
         }
     }
@@ -66,7 +69,8 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
 
     let delivery_py = std::fs::read_to_string(assets_dir.join("flow_delivery.py")).unwrap();
     let store_py = std::fs::read_to_string(assets_dir.join("flow_store.py")).unwrap();
-    let py_statuses = format!("{delivery_py}\n{store_py}");
+    let queue_py = std::fs::read_to_string(assets_dir.join("flow_queue.py")).unwrap();
+    let py_statuses = format!("{delivery_py}\n{store_py}\n{queue_py}");
 
     let item_statuses = [
         "starting",
@@ -94,76 +98,47 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    let db_rs = format!(
-        "{}\n{}\n{}",
-        std::fs::read_to_string(manifest_dir.join("src/serve/flow/db.rs")).unwrap(),
-        std::fs::read_to_string(manifest_dir.join("src/serve/flow/db_decisions.rs")).unwrap(),
-        std::fs::read_to_string(manifest_dir.join("src/serve/flow/db_sent.rs")).unwrap()
-    );
-    let schema_sql = std::fs::read_to_string(assets_dir.join("schema.sql")).unwrap();
+    let db_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow/db.rs")).unwrap();
+    let db_actions_rs =
+        std::fs::read_to_string(manifest_dir.join("src/serve/flow/db_actions.rs")).unwrap();
     let flow_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow.rs")).unwrap();
     let probe_rs =
         std::fs::read_to_string(manifest_dir.join("src/serve/flow/setup/probe.rs")).unwrap();
     let bridge_py = std::fs::read_to_string(assets_dir.join("bridge.py")).unwrap();
-    let lead_py = std::fs::read_to_string(assets_dir.join("flow_lead.py")).unwrap();
-    let ctl_py = std::fs::read_to_string(assets_dir.join("flow_ctl.py")).unwrap();
+    let rules_py = std::fs::read_to_string(assets_dir.join("flow_rules.py")).unwrap();
     let intake_py = std::fs::read_to_string(assets_dir.join("flow_intake.py")).unwrap();
     let github_py = std::fs::read_to_string(assets_dir.join("flow_github.py")).unwrap();
-    let py_queue = format!("{store_py}\n{lead_py}");
-    let py_dispositions = format!("{ctl_py}\n{intake_py}\n{github_py}\n{lead_py}");
+    let py_queue = format!("{store_py}\n{rules_py}\n{queue_py}");
+    let py_dispositions = format!("{py_queue}\n{intake_py}\n{github_py}");
 
-    for status in ["pending", "starting"] {
+    for status in ["debouncing", "queued", "dispatching", "uncertain"] {
         assert!(
             py_queue.contains(&format!("'{status}'"))
                 || py_queue.contains(&format!("\"{status}\"")),
-            "Python lead queue missing live status {status}"
+            "Python dispatch queue missing status {status}"
         );
-
         assert!(
-            db_rs.contains(&format!("'{status}'")),
-            "db.rs missing live queue status {status}"
+            db_actions_rs.contains(&format!("\"{status}\"")),
+            "db_actions.rs missing dispatch queue status {status}"
         );
         assert!(
             flow_ts.contains(&format!("\"{status}\"")),
-            "flow.ts pendingStatusMeta missing live queue status {status}"
+            "flow.ts pendingStatusMeta missing status {status}"
         );
     }
 
-    for (queue_status, disposition) in [
-        ("delivered", "sent_to_lead"),
-        ("failed", "lead_failed"),
-        ("send_unconfirmed", "lead_unconfirmed"),
+    for disposition in [
+        "rule_spawned",
+        "rule_followup",
+        "rule_superseded",
+        "dispatch_failed",
+        "ignored_paused",
+        "seeded",
+        "intake_failed",
     ] {
         assert!(
-            lead_py.contains(&format!("\"{queue_status}\"")),
-            "flow_lead.py missing terminal queue status {queue_status}"
-        );
-
-        assert!(
-            db_rs.contains(&format!("WHEN '{queue_status}' THEN '{disposition}'")),
-            "db.rs missing projection {queue_status} -> {disposition}"
-        );
-        assert!(
-            flow_ts.contains(&format!("\"{disposition}\"")),
-            "flow.ts eventStatusMeta missing projected disposition {disposition}"
-        );
-    }
-
-    assert!(
-        db_rs.contains("WHEN 'dismissed' THEN 'dismissed'") && flow_ts.contains("\"dismissed\""),
-        "dismissed queue status projection must stay synced between db.rs and flow.ts"
-    );
-
-    // Pin Lead decisions across Python, Rust, flow.ts, and flow-machine-types.ts from one shared list.
-    const LEAD_DECISIONS: [&str; 3] = ["lead_spawned", "lead_followup", "lead_notified_dm"];
-
-    for disposition in
-        LEAD_DECISIONS
-            .into_iter()
-            .chain(["ignored_paused", "seeded", "intake_failed"])
-    {
-        assert!(
-            py_dispositions.contains(&format!("\"{disposition}\"")),
+            py_dispositions.contains(&format!("\"{disposition}\""))
+                || py_dispositions.contains(&format!("'{disposition}'")),
             "Python emitters missing disposition {disposition}"
         );
 
@@ -173,39 +148,23 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    // Pin event_key prefixes & `@` separator between Python writer and Rust parser.
     assert!(
-        ctl_py.contains("@{ns + offset}"),
-        "flow_ctl.py missing @ns suffix"
-    );
-    assert!(
-        db_rs.contains("rsplit_once('@')"),
-        "db.rs missing @ suffix parser"
+        db_actions_rs.contains("'dismissed'") && flow_ts.contains("\"dismissed\""),
+        "dismissed disposition must stay synced between db_actions.rs and flow.ts"
     );
 
-    for prefix in [
-        "lead_spawn:",
-        "lead_skip:",
-        "lead_notify_dm:",
-        "lead_followup:",
-    ] {
-        assert!(ctl_py.contains(prefix), "flow_ctl.py missing {prefix}");
-        assert!(
-            db_rs.contains(&format!("\"{prefix}\"")),
-            "db.rs missing {prefix}"
-        );
-    }
+    assert!(
+        rules_py.contains("\"rule_skipped:") && flow_ts.contains("\"rule_skipped:\""),
+        "rule_skipped: prefix must stay synced between flow_rules.py and flow.ts"
+    );
 
-    // Pin snapshot & event keys across Rust and TS.
+    // Pin snapshot keys across Rust and TS.
     for key in [
         "items_total",
         "pending_total",
-        "sent_total",
-        "sent_stale_total",
-        "sent_capped",
         "events_total",
         "events_capped",
-        "sent_events",
+        "pending_events",
     ] {
         assert!(
             flow_rs.contains(&format!("\"{key}\"")),
@@ -219,12 +178,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     }
 
     for field in [
-        "trigger_key",
-        "matched_intake_key",
-        "matched_intake_keys",
-        "unresolved",
-        "delivered_unix_secs",
-        "stale",
+        "ready_after_unix_secs",
         "delivery_pending",
         "holding_worker_ids",
     ] {
@@ -248,63 +202,17 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
 
     let machine_types_ts =
         std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-types.ts")).unwrap();
-
-    for disp in LEAD_DECISIONS.into_iter().chain(["review_chat_starting"]) {
+    for disp in ["rule_spawned", "rule_followup"] {
         assert!(
-            db_rs.contains(&format!("\"{disp}\"")),
-            "db.rs missing Lead decision {disp}"
-        );
-
-        assert!(
-            schema_sql.contains(&format!("'{disp}'")),
-            "schema.sql idx_events_lead_decisions missing Lead decision {disp}"
-        );
-
-        assert!(
-            machine_types_ts.contains(&format!("\"{disp}\""))
-                || machine_types_ts.contains(&format!("{disp}:")),
-            "flow-machine-types.ts missing Lead decision {disp}"
+            machine_types_ts.contains(&format!("{disp}:")),
+            "flow-machine-types.ts missing rule decision {disp}"
         );
     }
-
-    assert!(
-        schema_sql.contains(&format!(
-            "IN ({})",
-            super::db_decisions::lead_decision_in_clause()
-        )) && schema_sql.contains("'lead_skipped:'")
-            && schema_sql.contains("'lead_skipped;'"),
-        "schema.sql idx_events_lead_decisions must match db_decisions.rs exact IN order and lead_skipped range bounds"
-    );
-
-    assert!(
-        py_dispositions.contains("\"queued_for_lead\"")
-            && machine_types_ts.contains("\"queued_for_lead\""),
-        "queued_for_lead intake disposition must stay synced between Python and flow-machine-types.ts"
-    );
-
-    assert!(
-        db_rs.contains("\"lead_skipped:\"")
-            && flow_ts.contains("\"lead_skipped:\"")
-            && machine_types_ts.contains("SKIP_PREFIX"),
-        "lead_skipped: prefix must stay synced across db.rs, flow.ts, and flow-machine-types.ts"
-    );
 
     assert!(
         store_py.contains("'seeded'") && db_rs.contains("\"seeded\""),
         "seeded session sentinel must stay synced between flow_store.py and db.rs"
     );
-
-    for cmd in ["spawn", "followup", "notify-dm", "skip"] {
-        assert!(
-            ctl_py.contains(&format!("\"{cmd}\"")),
-            "flow_ctl.py missing {cmd}"
-        );
-
-        assert!(
-            machine_types_ts.contains(&format!("\"{cmd}\"")),
-            "flow-machine-types.ts missing {cmd}"
-        );
-    }
 
     assert!(
         flow_rs.contains("AgentState::Working.as_sql()")
@@ -337,7 +245,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "/pump route and Authorization: Bearer format must stay synced between probe.rs and bridge.py"
     );
 
-    // 4. FlowConfig JSON contains every key read by bridge.py.
+    // 4. FlowConfig JSON contains every key read by bridge.py and flow_rules.py.
     let env = super::setup::FlowEnv::for_app(&fixture.app);
     let cfg_json = serde_json::to_value(super::setup::FlowConfig::default_for(&env)).unwrap();
 
@@ -411,11 +319,37 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "token_path",
         "project_cwd",
         "start_timeout_secs",
+        "max_concurrent_chats",
         "roles",
     ] {
         assert!(
             cfg_json["swarm"].get(key).is_some(),
             "FlowConfig.swarm missing key {key}"
+        );
+    }
+
+    let defaults: serde_json::Value =
+        serde_json::from_str(include_str!("assets/rule_defaults.json")).unwrap();
+    for (key, expected) in defaults.as_object().unwrap() {
+        let section = if key == "max_concurrent_chats" {
+            "swarm"
+        } else {
+            "github"
+        };
+        assert_eq!(&cfg_json[section][key], expected, "default mismatch: {key}");
+    }
+
+    for key in [
+        "ignore_drafts",
+        "ignore_release_prs",
+        "ignore_head_branches",
+        "ignore_title_patterns",
+        "debounce_secs",
+        "debounce_max_secs",
+    ] {
+        assert!(
+            cfg_json["github"].get(key).is_some(),
+            "FlowConfig.github missing key {key}"
         );
     }
 }

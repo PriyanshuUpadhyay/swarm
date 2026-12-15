@@ -8,12 +8,11 @@ import { eventStatusMeta, sourceLabel, type FlowEvent } from "../core/flow";
 import { decisionTarget, pendingTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   FLOW_STAGES,
-  pendingLeadPhase,
   stageHeading,
   stageNode,
   type DecisionMachineRow,
   type PendingMachineRow,
-  type PreLeadExitRow,
+  type PreRuleExitRow,
   type StageNodeInfo,
   type StageState,
   type StageTrack,
@@ -52,15 +51,15 @@ function segmentClass(prev: StageState, next: StageState): string {
   return "h-px bg-border";
 }
 
-const TRACK_COL_W = "w-[260px] @[960px]:w-[290px]";
-const ACTION_COL_W = "@[760px]:min-w-[208px]";
+const TRACK_COL_W = "w-[224px] @[960px]:w-[252px]";
+const ACTION_COL_W = "@[760px]:min-w-[168px]";
 const AGE_COL_W = "w-[44px]";
 
 export function StageTrackHeader() {
   return (
     <div className="hidden items-center gap-3 border-t border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted-foreground @[760px]:flex">
       <span className="min-w-0 flex-1 pl-6">Event &amp; triggered chat</span>
-      <div className={cn("grid shrink-0 grid-cols-5 text-center", TRACK_COL_W)}>
+      <div className={cn("grid shrink-0 grid-cols-4 text-center", TRACK_COL_W)}>
         {FLOW_STAGES.map((stage) => <span key={stage}>{stage}</span>)}
       </div>
       <span className={cn("shrink-0 text-right", ACTION_COL_W)}>Action</span>
@@ -71,7 +70,7 @@ export function StageTrackHeader() {
 
 function StageTrackBar({ track }: { track: StageTrack }) {
   return (
-    <div className={cn("hidden shrink-0 grid-cols-5 items-center @[760px]:grid", TRACK_COL_W)} role="group" aria-label="5-stage progress">
+    <div className={cn("hidden shrink-0 grid-cols-4 items-center @[760px]:grid", TRACK_COL_W)} role="group" aria-label="4-stage progress">
       {track.map((state, idx) => (
         <div key={FLOW_STAGES[idx]} className="flex items-center">
           <span className={cn("flex-1", idx === 0 ? "opacity-0" : segmentClass(track[idx - 1], state))} />
@@ -110,14 +109,6 @@ function StageNodesRow({ stages, surfaceClass }: { stages: readonly StageNodeInf
 
             <span className="truncate text-xs text-foreground">{node.headline}</span>
             <span className="truncate font-mono text-xs text-muted-foreground">{node.detail}</span>
-
-            {node.branches && (
-              <div className="mt-0.5 flex flex-wrap gap-1">
-                {node.branches.map((branch) => (
-                  <span key={branch} className="rounded border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{branch}</span>
-                ))}
-              </div>
-            )}
           </div>
           {i < stages.length - 1 && (
             <div className="hidden w-11 shrink-0 flex-col items-center justify-center gap-0.5 lg:flex">
@@ -207,6 +198,7 @@ function StageRowShell({
   badge,
   badgeClass,
   detail,
+  wrapDetail,
   track,
   actions,
   age,
@@ -225,6 +217,7 @@ function StageRowShell({
   badge: string;
   badgeClass: string;
   detail: string;
+  wrapDetail?: boolean;
   track: StageTrack;
   actions: ReactNode;
   age: string;
@@ -252,9 +245,9 @@ function StageRowShell({
               {titleExtra}
             </span>
 
-            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <span className={cn("flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground", wrapDetail && "flex-wrap")}>
               <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-mono", badgeClass)}>{badge}</span>
-              <span className={cn("min-w-0 truncate", dataText)}>{detail}</span>
+              <span className={cn("min-w-0", !wrapDetail && "truncate", dataText)}>{detail}</span>
             </span>
           </span>
         </button>
@@ -275,22 +268,16 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
   now,
   expanded,
   busy,
-  leadSessionId,
   onToggle,
-  onOpenLead,
   onOpenCanvas,
-  onResend,
   onDismiss,
 }: {
   row: PendingMachineRow;
   now: number;
   expanded: boolean;
   busy: boolean;
-  leadSessionId: string | null;
   onToggle: (id: string) => void;
-  onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
-  onResend: (eventKey: string) => Promise<void>;
   onDismiss: (row: PendingMachineRow) => void;
 }) {
   return (
@@ -300,7 +287,8 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
       source={row.source}
       title={row.title}
       badge={row.badge}
-      badgeClass={pendingLeadPhase(row) !== "active" ? "bg-selected text-waiting" : "bg-selected text-foreground"}
+      badgeClass={row.track[1] === "waiting" ? "bg-selected text-waiting" : "bg-selected text-foreground"}
+      wrapDetail={row.status === "uncertain"}
       detail={row.detail}
       track={row.track}
       age={formatAge(now - row.timestampUnixSecs)}
@@ -311,17 +299,9 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
       onOpenCanvas={() => onOpenCanvas(pendingTarget(row))}
       actions={(
         <>
-          {row.kind === "sent" && (
-            <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-              disabled={busy} onClick={() => void onResend(row.eventKey)}>Resend</Button>
-          )}
           {row.canDismiss && (
             <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
               disabled={busy} onClick={() => onDismiss(row)}>Dismiss</Button>
-          )}
-          {leadSessionId && (
-            <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-              onClick={() => onOpenLead(leadSessionId)}>Open Lead</Button>
           )}
         </>
       )}
@@ -329,16 +309,12 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
   );
 });
 
-export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({
+export const PreRuleExitRowItem = memo(function PreRuleExitRowItem({
   row,
   now,
-  busy,
-  onResend,
 }: {
-  row: PreLeadExitRow;
+  row: PreRuleExitRow;
   now: number;
-  busy: boolean;
-  onResend: (eventKey: string) => Promise<void>;
 }) {
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-xs @[540px]:flex-nowrap">
@@ -350,21 +326,14 @@ export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({
             <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-muted-foreground">{sourceLabel(row.source)}</span>
             <span className="min-w-0 truncate text-foreground">{row.title}</span>
           </div>
-          <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground">
             <span className={cn("shrink-0 rounded bg-selected px-1.5 py-0.5 font-mono", row.glyphStatus === "error" ? "text-failed" : "text-ended")}>{row.badge}</span>
-            <span className="min-w-0 truncate font-mono">{row.detail}</span>
+            <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{row.detail}</span>
           </div>
         </div>
       </div>
       <StageTrackBar track={row.track} />
-      {row.canResend ? (
-        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0", ACTION_COL_W)}>
-          <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-            disabled={busy} onClick={() => void onResend(row.eventKey)}>Resend</Button>
-        </div>
-      ) : (
-        <span aria-hidden className={cn("hidden shrink-0 @[760px]:block", ACTION_COL_W)} />
-      )}
+      <span aria-hidden className={cn("hidden shrink-0 @[760px]:block", ACTION_COL_W)} />
       <span className={cn("ml-auto shrink-0 text-right font-mono text-muted-foreground tabular-nums @[540px]:ml-0", AGE_COL_W)}>{formatAge(now - row.timestampUnixSecs)}</span>
     </li>
   );
@@ -372,14 +341,10 @@ export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({
 
 function DecisionRowActions({
   row,
-  leadSessionId,
   onOpenChat,
-  onOpenLead,
 }: {
   row: DecisionMachineRow;
-  leadSessionId: string | null;
   onOpenChat: (id: string) => void;
-  onOpenLead: (id: string) => void;
 }) {
   const srcHref = safeUrl(row.sourceUrl ?? undefined);
   const prHref = safeUrl(row.draftPrUrl ?? undefined);
@@ -409,13 +374,6 @@ function DecisionRowActions({
     );
   }
 
-  if (leadSessionId) {
-    return (
-      <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-        onClick={() => onOpenLead(leadSessionId)}>Open Lead</Button>
-    );
-  }
-
   return null;
 }
 
@@ -423,19 +381,15 @@ export const DecisionMachineRowItem = memo(function DecisionMachineRowItem({
   row,
   now,
   expanded,
-  leadSessionId,
   onToggle,
   onOpenChat,
-  onOpenLead,
   onOpenCanvas,
 }: {
   row: DecisionMachineRow;
   now: number;
   expanded: boolean;
-  leadSessionId: string | null;
   onToggle: (id: string) => void;
   onOpenChat: (id: string) => void;
-  onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
 }) {
   return (
@@ -460,17 +414,16 @@ export const DecisionMachineRowItem = memo(function DecisionMachineRowItem({
       now={now}
       onToggle={() => onToggle(row.id)}
       onOpenCanvas={() => onOpenCanvas(decisionTarget(row))}
-      actions={<DecisionRowActions row={row} leadSessionId={leadSessionId} onOpenChat={onOpenChat} onOpenLead={onOpenLead} />}
+      actions={<DecisionRowActions row={row} onOpenChat={onOpenChat} />}
     />
   );
 });
 
 const EMPTY_STAGES: readonly StageNodeInfo[] = [
   stageNode(1, "todo", "Slack · PR · Linear", "Mention, alert, PR or label", { connectorLabel: "queue" }),
-  stageNode(2, "todo", "Persistent Flow Lead", "Inspects open chats", { connectorLabel: "decide" }),
-  stageNode(3, "todo", "Spawn · Follow up", "or Notify DM · Skip", { connectorLabel: "run" }),
-  stageNode(4, "todo", "Worktree chat", "Runs & asks if blocked", { connectorLabel: "send" }),
-  stageNode(5, "todo", "Self-DM or alert thread", "Summary & Draft PR link"),
+  stageNode(2, "todo", "Deterministic rules", "Filter, debounce, link, or spawn", { connectorLabel: "route" }),
+  stageNode(3, "todo", "Worktree chat", "Runs & asks if blocked", { connectorLabel: "send" }),
+  stageNode(4, "todo", "Self-DM or alert thread", "Summary & Draft PR link"),
 ];
 
 export function EmptyStateMachine({ hasAnyEvents }: { hasAnyEvents: boolean }) {
@@ -478,10 +431,10 @@ export function EmptyStateMachine({ hasAnyEvents }: { hasAnyEvents: boolean }) {
     <div className="grid gap-4 border-t border-border px-4 py-7 text-center">
       <div className="grid gap-1">
         <p className="text-sm font-semibold text-foreground">
-          {hasAnyEvents ? "No decisions recorded yet." : "No events recorded yet."}
+          {hasAnyEvents ? "No routed chats or skips yet." : "No events recorded yet."}
         </p>
         <p className="mx-auto max-w-xl text-xs text-muted-foreground">
-          Mention yourself in Slack, monitor a Slack alert channel, request a PR review, or label a Linear issue. Pending events queue above; decided chats and skipped items appear here on this 5-stage track.
+          Mention yourself in Slack, monitor a Slack alert channel, request a PR review, or label a Linear issue. Debounced or capped events queue above; routed chats and skipped items appear here on this 4-stage track.
         </p>
       </div>
       <StageNodesRow stages={EMPTY_STAGES} surfaceClass="border-border bg-surface" />

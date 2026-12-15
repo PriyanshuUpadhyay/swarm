@@ -14,6 +14,7 @@ export function makeFlowItem(
     holding_worker_ids: [],
     title: overrides.item_key,
     swarm_session_id: null,
+    swarm_start_id: null,
     swarm_workspace: null,
     swarm_role: "chat",
     source_url: null,
@@ -27,10 +28,8 @@ export function makeFlowItem(
 export function makeFlowEvent(
   overrides: Partial<FlowEvent> & Pick<FlowEvent, "event_key" | "source" | "received_unix_secs" | "disposition">,
 ): FlowEvent {
-  const itemKey = overrides.item_key ?? null;
   return {
-    item_key: itemKey,
-    trigger_key: overrides.trigger_key ?? itemKey,
+    item_key: overrides.item_key ?? null,
     title: null,
     ...overrides,
   };
@@ -38,24 +37,19 @@ export function makeFlowEvent(
 
 export function makeFlowSnapshot(overrides: Partial<FlowSnapshot> = {}): FlowSnapshot {
   return {
-    version: 2,
+    version: 3,
     now_unix_secs: FLOW_TEST_NOW,
     configured: true,
     paused: false,
-    lead_session_id: "lead-sess-1",
     waiting_total: 0,
     items_total: overrides.items?.length ?? 0,
     pending_total: overrides.pending_events?.length ?? 0,
-    sent_total: overrides.sent_events?.length ?? 0,
-    sent_stale_total: 0,
-    sent_capped: false,
     events_total: overrides.events?.length ?? 0,
     events_capped: false,
-    config: { repo: "acme/demo", base_branch: "develop" },
+    config: { repo: "acme/demo", base_branch: "develop", max_concurrent_chats: 3, pr_debounce_secs: 60 },
     bridge: { running: true, listen_url: "http://127.0.0.1:39015" },
     items: [],
     pending_events: [],
-    sent_events: [],
     events: [],
     ...overrides,
   };

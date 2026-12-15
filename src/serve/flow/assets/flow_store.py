@@ -1,19 +1,19 @@
-"""SQLite store for the Swarm-native Flow bridge."""
+"""SQLite store for the Swarm-native deterministic Flow bridge."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-import os
+import json
 import pathlib
 import re
 import sqlite3
-import threading
 import time
 from typing import Any
 
+from flow_clients import SOURCE_SLACK_MENTION
+from flow_links import backfill_links, thread_link
+from flow_queue import DispatchQueue
+
 SCHEMA_PATH = pathlib.Path(__file__).resolve().with_name("schema.sql")
-SQLITE_BUSY_TIMEOUT_SECS = 15.0
 THREADS_TABLE_RE = re.compile(
     r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+threads\s*\((.*?)\);",
     re.DOTALL | re.IGNORECASE,
@@ -48,37 +48,10 @@ def _schema_thread_columns(schema_sql: str) -> tuple[str | None, list[tuple[str,
     return body, cols
 
 
-class Store:
+class Store(DispatchQueue):
     def __init__(self, db_path: pathlib.Path) -> None:
-        self.db_path = db_path
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        self._conn = sqlite3.connect(
-            str(db_path), timeout=SQLITE_BUSY_TIMEOUT_SECS, check_same_thread=False
-        )
-        self._conn.row_factory = sqlite3.Row
-
-        try:
-            os.chmod(db_path, 0o600)
-        except OSError:
-            pass
+        super().__init__(db_path)
         self._init_schema()
-
-    @contextmanager
-    def _immediate_tx(self) -> Iterator[None]:
-        prev_iso = self._conn.isolation_level
-        self._conn.isolation_level = None
-
-        try:
-            self._conn.execute("BEGIN IMMEDIATE")
-            yield
-            self._conn.execute("COMMIT")
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.execute("ROLLBACK")
-            raise
-        finally:
-            self._conn.isolation_level = prev_iso
 
     def _rebuild_threads_table(self, threads_body: str, schema_col_names: list[str]) -> None:
         """Rebuild a legacy threads table with blocking NOT NULL columns to match schema.sql."""
@@ -127,11 +100,19 @@ class Store:
                             )
 
             self._conn.executescript(schema_sql)
-            self._conn.commit()
+            backfill_links(self._conn)
 
-    def close(self) -> None:
-        with self._lock:
-            self._conn.close()
+    def bind_empty_workspace(self, scope: str) -> str | None:
+        # Config may already have changed before this build first opens a legacy
+        # DB. Only a fresh store can establish ownership of bare keys.
+        with self._lock, self._immediate_tx():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO meta(key, value) SELECT 'verified_workspace', ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM threads) AND NOT EXISTS (SELECT 1 FROM events) "
+                "AND NOT EXISTS (SELECT 1 FROM dispatch_queue)", (scope,),
+            )
+            row = self._conn.execute("SELECT value FROM meta WHERE key = 'verified_workspace'").fetchone()
+            return row["value"] if row else None
 
     def get_meta(self, key: str) -> str | None:
         with self._lock:
@@ -147,21 +128,12 @@ class Store:
             )
             self._conn.commit()
 
-    def delete_meta(self, key: str) -> None:
-        with self._lock:
-            self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
-            self._conn.commit()
-
     def ensure_initial_watermarks(self, now_unix_secs: float | None = None) -> None:
         if self.get_meta("linear_last_poll_iso") is None:
             self.set_meta("linear_last_poll_iso", iso_utc(now_unix_secs))
 
     def has_event(self, event_key: str) -> bool:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT 1 FROM events WHERE event_key = ?", (event_key,)
-            ).fetchone()
-            return row is not None
+        return self.event_disposition(event_key) is not None
 
     def record_event(
         self,
@@ -182,132 +154,6 @@ class Store:
             self._conn.commit()
             return cur.rowcount == 1
 
-    def enqueue_lead_event(
-        self,
-        *,
-        event_key: str,
-        source: str,
-        item_key: str,
-        title: str,
-        payload: str,
-        now_unix_secs: int | None = None,
-    ) -> bool:
-        ts = int(time.time()) if now_unix_secs is None else now_unix_secs
-
-        with self._lock:
-            cur = self._conn.execute(
-                "INSERT OR IGNORE INTO lead_queue("
-                "event_key, source, item_key, title, payload, status, created_unix_secs"
-                ") VALUES(?, ?, ?, ?, ?, 'pending', ?)",
-                (event_key, source, item_key, title, payload, ts),
-            )
-            self._conn.commit()
-            return cur.rowcount == 1
-
-    def list_pending_lead_events(self, limit: int = 5) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM lead_queue WHERE status = 'pending' ORDER BY id ASC LIMIT ?",
-                (limit,),
-            ).fetchall()
-            return [dict(r) for r in rows]
-
-    def claim_pending_lead_events(
-        self, ids: list[int], now_unix_secs: int | None = None
-    ) -> list[dict[str, Any]]:
-        """Atomically claim still-pending queue IDs as 'starting' so concurrent dismisses cannot race delivery."""
-        if not ids:
-            return []
-        ts = int(time.time()) if now_unix_secs is None else now_unix_secs
-        marks = ",".join("?" for _ in ids)
-
-        with self._lock:
-            with self._immediate_tx():
-                rows = self._conn.execute(
-                    f"SELECT * FROM lead_queue WHERE status = 'pending' AND id IN ({marks}) ORDER BY id ASC",
-                    ids,
-                ).fetchall()
-                claimed = [dict(r) for r in rows]
-
-                if claimed:
-                    claimed_ids = [int(r["id"]) for r in claimed]
-                    claimed_marks = ",".join("?" for _ in claimed_ids)
-                    self._conn.execute(
-                        f"UPDATE lead_queue SET status = 'starting', delivered_unix_secs = ? "
-                        f"WHERE status = 'pending' AND id IN ({claimed_marks})",
-                        [ts, *claimed_ids],
-                    )
-
-            return claimed
-
-    def mark_lead_events_status(
-        self,
-        ids: list[int],
-        status: str,
-        now_unix_secs: int | None = None,
-        *,
-        expected_status: str | None = None,
-    ) -> None:
-        if not ids:
-            return
-        ts = None if status == "pending" else (
-            int(time.time()) if now_unix_secs is None else now_unix_secs
-        )
-        marks = ",".join("?" for _ in ids)
-        params: list[Any] = [status, ts, *ids]
-        guard = ""
-        if expected_status is not None:
-            guard = " AND status = ?"
-            params.append(expected_status)
-
-        with self._lock:
-            self._conn.execute(
-                f"UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE id IN ({marks}){guard}",
-                params,
-            )
-            self._conn.commit()
-
-    def transition_starting_lead_events(
-        self, new_status: str, now_unix_secs: int | None = None
-    ) -> int:
-        ts = None if new_status == "pending" else (
-            int(time.time()) if now_unix_secs is None else now_unix_secs
-        )
-
-        with self._lock:
-            if new_status == "delivered":
-                cur = self._conn.execute(
-                    "UPDATE lead_queue "
-                    "SET status = ?, delivered_unix_secs = COALESCE(delivered_unix_secs, ?) "
-                    "WHERE status = 'starting'",
-                    (new_status, ts),
-                )
-            else:
-                cur = self._conn.execute(
-                    "UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE status = 'starting'",
-                    (new_status, ts),
-                )
-            self._conn.commit()
-            return cur.rowcount
-
-    def get_lead_event(self, event_key: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM lead_queue WHERE event_key = ?", (event_key,)
-            ).fetchone()
-            return dict(row) if row else None
-
-    def has_conflicting_lead_header(self, source: str, item_key: str, header: str) -> bool:
-        # One key can have several deliveries. A newer one must not hide an older conflict.
-        prefix = header + "\n"
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT 1 FROM lead_queue WHERE source = ? AND item_key = ? "
-                "AND substr(payload, 1, ?) != ? COLLATE NOCASE LIMIT 1",
-                (source, item_key, len(prefix), prefix),
-            ).fetchone()
-            return row is not None
-
     def get_thread(self, item_key: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -315,35 +161,31 @@ class Store:
             ).fetchone()
             return dict(row) if row else None
 
-    def get_thread_by_session(self, session_id: str) -> dict[str, Any] | None:
-        if not session_id:
-            return None
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM threads WHERE swarm_session_id = ? "
-                "ORDER BY created_unix_secs DESC LIMIT 1",
-                (session_id,),
-            ).fetchone()
-            return dict(row) if row else None
-
-    def list_recent_threads(self, limit: int = 100) -> list[dict[str, Any]]:
+    def linked_threads(self, link_key: str, sessions: list[str], limit: int) -> list[dict[str, Any]]:
+        # Rank before limiting, or an older live target could be hidden by
+        # newer archives. Select only bounded results into Python.
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM threads WHERE status != 'seeded' "
-                "ORDER BY created_unix_secs DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-            return [dict(r) for r in rows]
+                "SELECT t.* FROM thread_links l JOIN threads t USING(item_key) "
+                "WHERE l.link_key = ? AND t.status != 'seeded' "
+                "ORDER BY CASE WHEN t.status = 'starting' OR "
+                "t.swarm_session_id IN (SELECT value FROM json_each(?)) THEN 0 ELSE 1 END, "
+                "t.created_unix_secs DESC, t.item_key LIMIT ?",
+                (link_key, json.dumps(sessions), limit),
+            )
+            return [dict(row) for row in rows]
 
     def save_thread(
         self,
         *,
         item_key: str,
         source: str,
+        event_key: str | None = None,
         swarm_session_id: str = "",
         swarm_start_id: str | None = None,
         swarm_workspace: str | None = None,
         swarm_role: str | None = None,
+        delivery_scope: str | None = None,
         chat_title: str | None = None,
         status: str = "open",
         source_url: str | None = None,
@@ -367,6 +209,7 @@ class Store:
             "swarm_session_id": swarm_session_id,
             "swarm_workspace": swarm_workspace,
             "swarm_role": swarm_role,
+            "delivery_scope": delivery_scope,
             "chat_title": chat_title,
             "last_delivered_hash": last_delivered_hash,
         }
@@ -376,13 +219,14 @@ class Store:
                 item_key, source, status, created_unix_secs, replied_unix_secs,
                 source_url, github_pr_number, github_head_oid, draft_pr_url,
                 swarm_start_id, swarm_session_id, swarm_workspace,
-                swarm_role, chat_title, waiting_notified, last_delivered_hash
+                swarm_role, delivery_scope, chat_title, waiting_notified, last_delivered_hash
             ) VALUES (
                 :item_key, :source, :status, :created_unix_secs, NULL,
                 :source_url, :github_pr_number, :github_head_oid, NULL,
                 :swarm_start_id, :swarm_session_id, :swarm_workspace,
-                :swarm_role, :chat_title, 0, :last_delivered_hash
+                :swarm_role, :delivery_scope, :chat_title, 0, :last_delivered_hash
             )
+
             ON CONFLICT(item_key) DO UPDATE SET
                 source = excluded.source,
                 status = excluded.status,
@@ -391,19 +235,28 @@ class Store:
                     THEN COALESCE(excluded.source_url, threads.source_url) ELSE excluded.source_url END,
                 github_pr_number = COALESCE(excluded.github_pr_number, threads.github_pr_number),
                 github_head_oid = COALESCE(excluded.github_head_oid, threads.github_head_oid),
+
                 swarm_start_id = excluded.swarm_start_id,
                 swarm_session_id = excluded.swarm_session_id,
                 swarm_workspace = excluded.swarm_workspace,
                 swarm_role = excluded.swarm_role,
+                delivery_scope = excluded.delivery_scope,
                 chat_title = COALESCE(excluded.chat_title, threads.chat_title),
                 waiting_notified = 0,
                 replied_unix_secs = NULL,
                 last_delivered_hash = excluded.last_delivered_hash
         """
 
-        with self.write_tx() as db:
-            db.execute(sql, params)
+        with self._lock, self._immediate_tx():
+            self._conn.execute(sql, params)
             self._advance_monitor_turn(item_key)
+            link = thread_link(source, item_key, chat_title, source_url)
+            if link:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO thread_links(link_key, item_key) VALUES(?, ?)", (link, item_key)
+                )
+            if event_key is not None:
+                self._finish_dispatch(event_key, "rule_spawned", item_key)
 
     def _advance_monitor_turn(self, item_key: str) -> None:
         # Follow-ups can share a timestamp.
@@ -417,20 +270,32 @@ class Store:
         self,
         item_key: str,
         *,
+        event_key: str,
+        delivery_scope: str | None = None,
         github_head_oid: str | None = None,
         last_delivered_hash: str | None = None,
         now_unix_secs: int | None = None,
     ) -> None:
         ts = int(time.time()) if now_unix_secs is None else now_unix_secs
 
-        with self.write_tx() as db:
-            db.execute(
+        with self._lock, self._immediate_tx():
+            self._conn.execute(
                 "UPDATE threads SET status = 'open', waiting_notified = 0, replied_unix_secs = NULL, "
                 "created_unix_secs = ?, github_head_oid = COALESCE(?, github_head_oid), "
+                "delivery_scope = CASE WHEN delivery_scope = ? THEN delivery_scope END, "
                 "last_delivered_hash = COALESCE(?, last_delivered_hash) WHERE item_key = ?",
-                (ts, github_head_oid, last_delivered_hash, item_key),
+                (ts, github_head_oid, delivery_scope, last_delivered_hash, item_key),
             )
             self._advance_monitor_turn(item_key)
+
+            # Keep the Slack root after its queue row is consumed, without a second worker.
+            self._conn.execute(
+                "INSERT INTO thread_links(link_key, item_key) "
+                "SELECT item_key, ? FROM dispatch_queue WHERE event_key = ? AND source = ? AND item_key != ? "
+                "ON CONFLICT DO NOTHING",
+                (item_key, event_key, SOURCE_SLACK_MENTION, item_key),
+            )
+            self._finish_dispatch(event_key, "rule_followup", item_key)
 
     def list_starting_threads(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -443,7 +308,7 @@ class Store:
     def resolve_start(
         self, item_key: str, start_id: str, status: str, session_id: str = "", workspace: str | None = None
     ) -> bool:
-        # The Lead may have replaced this start while the watcher polled Swarm.
+        # A new start can replace this one while the watcher polls Swarm.
         replied_at = None if status == "open" else int(time.time())
         with self._lock:
             cur = self._conn.execute(
@@ -455,18 +320,18 @@ class Store:
             self._conn.commit()
             return cur.rowcount == 1
 
-    @contextmanager
-    def write_tx(self) -> Iterator[sqlite3.Connection]:
+    def delete_meta(self, key: str) -> None:
         with self._lock, self._immediate_tx():
-            yield self._conn
+            self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
 
     def list_active_threads(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT *, (SELECT value FROM meta WHERE key = 'monitor_turn:' || item_key) AS monitor_turn "
-                "FROM threads WHERE status IN ('open', 'waiting') "
+                "FROM threads WHERE status != 'seeded' AND status IN ('open', 'waiting') "
                 "AND swarm_session_id IS NOT NULL AND swarm_session_id != '' "
-                "AND swarm_session_id != 'seeded'"
+                "AND swarm_session_id != 'seeded' "
+                "AND NOT EXISTS (SELECT 1 FROM dispatch_attempts WHERE resume_item_key = threads.item_key)"
             ).fetchall()
             return [dict(r) for r in rows]
 

@@ -8,10 +8,8 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from flow_clients import slack_permalink
-import flow_ctl
 import flow_monitor
-from test_bridge import BridgeSwarmTests, FakeComposio
+from test_bridge_fixtures import BridgeTestCase, FakeComposio
 
 
 class MonitorFakeComposio(FakeComposio):
@@ -63,7 +61,7 @@ class MonitorFakeComposio(FakeComposio):
         return [], None
 
 
-class BridgeMonitorTests(BridgeSwarmTests):
+class MonitorCase(BridgeTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.composio = MonitorFakeComposio()
@@ -77,16 +75,21 @@ class BridgeMonitorTests(BridgeSwarmTests):
             "reply_in_thread": True,
         }
 
-    def record_alert(self, channel: str, ts: str) -> str:
-        key = flow_monitor.monitor_item_key(channel, ts)
-        url = slack_permalink(self.config["slack"]["workspace_url"], channel, ts)
-        self.store.enqueue_lead_event(
-            event_key=key, source="slack_monitor", item_key=key, title="Spike", payload=f"- Link: {url}"
-        )
-        event = self.store.get_lead_event(key)
-        self.store.mark_lead_events_status([event["id"]], "delivered")
-        return url
+    def start_alert(self, channel: str, ts: str) -> str:
+        self.composio.history_pages.clear()
+        self.assertEqual(self.b.run_monitor_poll_once(), 0)
+        spike = {"ts": ts, "text": "New spike: outage"}
+        self.composio.history_pages[(channel, None)] = ([spike], None)
+        self.composio.threads_by_key[(channel, ts)] = [spike]
+        self.assertEqual(self.b.run_monitor_poll_once(), 1)
+        key = flow_monitor.monitor_item_key(self.b, channel, ts)
+        self.assertEqual(self.store.event_disposition(key), "rule_spawned")
+        sid = f"sess-{len(self.swarm.started)}"
+        self.swarm.snapshot["agents"][sid][0]["state"] = "done"
+        return key
 
+
+class BridgeMonitorTests(MonitorCase):
     def test_rich_text_list_and_attachment_blocks_extraction(self) -> None:
         sections = [
             {
@@ -122,7 +125,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
     def test_monitor_seeding_pagination_filtering_and_retry(self) -> None:
         ch = "C0123456789"
         self.composio.channel_names[ch] = "#alerts"
-        watermark = flow_monitor.monitor_last_ts_key(ch)
+        watermark = flow_monitor.monitor_last_ts_key(self.b, ch)
 
         # A failed first history read must NOT mark the channel seeded.
         self.composio.fail_history = True
@@ -190,6 +193,10 @@ class BridgeMonitorTests(BridgeSwarmTests):
             }
         ]
 
+        self.composio.threads_by_key[(ch, "1797213700.000001")] = [
+            {"ts": "1797213700.000001", "text": "Recovered: ok"}
+        ]
+
         # Thread timeout on blocks-only bot alert holds watermark so next poll retries it.
         self.composio.fail_thread_ts.add(blocks_only_ts)
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
@@ -206,10 +213,10 @@ class BridgeMonitorTests(BridgeSwarmTests):
         self.assertEqual(self.store.get_meta(watermark), "1797213700.000001")
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
 
-        lead_prompt = self.swarm.started[0]["prompt"]
-        self.assertIn("slack-monitor.md", lead_prompt)
-        self.assertIn("https://dash.cloudflare.com/acc/q1?a=1&b=2", lead_prompt)
-        self.assertNotIn("test ignore", lead_prompt)
+        prompt = self.swarm.started[0]["prompt"]
+        self.assertIn("Monitor RCA · #alerts", prompt)
+        self.assertIn("https://dash.cloudflare.com/acc/q1?a=1&b=2", prompt)
+        self.assertNotIn("test ignore", prompt)
 
     def test_monitor_catches_up_across_polls_without_skipping_live_alerts(self) -> None:
         ch = "C0123456789"
@@ -224,18 +231,18 @@ class BridgeMonitorTests(BridgeSwarmTests):
             self.composio.threads_by_key[(ch, ts)] = [msg]
 
         append(1, "New spike: first")
-        for i in range(2, 101):
+        for i in range(2, 102):
             append(i, "Recovered")
-        append(101, "New spike: last")
+        append(102, "New spike: last")
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
-        append(102, "New spike: live")
+        append(103, "New spike: live")
 
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
-        for index in (1, 101, 102):
-            key = flow_monitor.monitor_item_key(ch, history[index]["ts"])
-            self.assertIsNotNone(self.store.get_lead_event(key))
+        for index in (1, 102, 103):
+            key = flow_monitor.monitor_item_key(self.b, ch, history[index]["ts"])
+            self.assertEqual(self.store.event_disposition(key), "rule_spawned")
 
     def _poll_during_config_change(self, updated: str) -> int:
         config = self.root / "config.json"
@@ -257,17 +264,31 @@ class BridgeMonitorTests(BridgeSwarmTests):
             ("1797213618.104159", {"exclude_patterns": ["outage"], "reply_in_thread": False}),
             ("1797213619.104159", {"channel_ids": ["C0OTHER"]}),
         ]
+
         for ts, change in cases:
             with self.subTest(change=change):
                 spike = {"ts": ts, "text": "New spike: outage"}
                 self.composio.history.append(spike)
                 self.composio.threads_by_key[(ch, ts)] = [spike]
-                key = flow_monitor.monitor_item_key(ch, ts)
+                key = flow_monitor.monitor_item_key(self.b, ch, ts)
                 monitor = {**self.config["monitor"], **change}
                 updated = json.dumps({**self.config, "monitor": monitor})
                 self.assertEqual(self._poll_during_config_change(updated), 0)
-                self.assertIsNone(self.store.get_lead_event(key))
+                self.assertIsNone(self.store.event_disposition(key))
                 self.assertIsNone(self.store.get_meta(flow_monitor.monitor_private_meta_key(key)))
+
+    def test_monitor_holds_alert_when_route_changes_during_enrichment(self) -> None:
+        ch, ts = "C0123456789", "1797213618.104159"
+        self.assertEqual(self.b.run_monitor_poll_once(), 0)
+        spike = {"ts": ts, "text": "New spike: outage"}
+        self.composio.history.append(spike)
+        self.composio.threads_by_key[(ch, ts)] = [spike]
+        for name, change in (("slack", {"team_id": "T_OTHER"}), ("github", {"repo": "other/demo"})):
+            updated = {**self.config, name: {**self.config[name], **change}}
+            self.assertEqual(self._poll_during_config_change(json.dumps(updated)), 0)
+            self.assertEqual(self.swarm.started, [])
+        self.b.config_path.write_text(json.dumps(self.config), encoding="utf-8")
+        self.assertEqual(self.b.run_monitor_poll_once(), 1)
 
     def test_monitor_keeps_alert_when_fresh_settings_are_unreadable(self) -> None:
         ch, ts = "C0123456789", "1797213618.104159"
@@ -277,7 +298,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
         self.composio.threads_by_key[(ch, ts)] = [spike]
         for invalid in ("{", "[]", '{"monitor":[1]}'):
             self.assertEqual(self._poll_during_config_change(invalid), 0)
-        self.assertIsNone(self.store.get_lead_event(flow_monitor.monitor_item_key(ch, ts)))
+        self.assertIsNone(self.store.event_disposition(flow_monitor.monitor_item_key(self.b, ch, ts)))
         self.b.config_path.write_text(json.dumps(self.config), encoding="utf-8")
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
         self.assertIn("- Delivery: Auto-post", self.swarm.started[0]["prompt"])
@@ -295,11 +316,9 @@ class BridgeMonitorTests(BridgeSwarmTests):
             monitor = {**self.config["monitor"], "reply_in_thread": at_enqueue}
             self.assertEqual(self._poll_during_config_change(json.dumps({**self.config, "monitor": monitor})), 1)
 
-            flow_ctl.spawn_chat(
-                self.config, self.store, self.swarm, source="slack_monitor",
-                item_key=flow_monitor.monitor_item_key(ch, ts), title="Monitor", role="chat", prompt_text="RCA",
-                source_url=slack_permalink(self.config["slack"]["workspace_url"], ch, ts),
-            )
+            self.swarm.snapshot["agents"][f"sess-{index}"][0]["state"] = "done"
+            if not at_intake or not at_enqueue:
+                self.assertIn("- Delivery: Deliver privately", self.swarm.started[-1]["prompt"])
             self.config["monitor"]["reply_in_thread"] = at_delivery
             self.b.config_path.write_text(json.dumps(self.config), encoding="utf-8")
             self.swarm.replies[f"sess-{len(self.swarm.started)}"] = "ACTION: RCA_ONLY\n\n## Thread Reply\nPrivate."
@@ -312,19 +331,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
     def test_monitor_delivery_fail_closed_and_privacy_latches(self) -> None:
         ch = "C0123456789"
         spike_ts = "1797213618.104159"
-        item_key = flow_monitor.monitor_item_key(ch, spike_ts)
-
-        flow_ctl.spawn_chat(
-            self.config,
-            self.store,
-            self.swarm,
-            source="slack_monitor",
-            item_key=item_key,
-            title="Monitor #alerts: llm failures",
-            role="chat",
-            prompt_text="Run RCA",
-            source_url=self.record_alert(ch, spike_ts),
-        )
+        self.start_alert(ch, spike_ts)
         self.b.poll_completions_once(now_unix_secs=1797213800)
 
         self.swarm.replies["sess-1"] = (
@@ -341,50 +348,28 @@ class BridgeMonitorTests(BridgeSwarmTests):
         self.assertIn("https://github.com/acme/demo/pull/3001", posted["text"])
         self.assertNotIn("PRIVATE_VERIFY_ONLY_MARKER", posted["text"])
 
-        # Follow-up from another source latches the chat private so it never posts back to the alert thread.
-        flow_ctl.followup_chat(
-            self.store,
-            self.swarm,
-            session_id="sess-1",
-            source="slack_mention",
-            item_key="slack_mention:C9999999999:1:2",
-            message_text="Check extra note",
-        )
-        self.swarm.replies["sess-1"] = "ACTION: RCA_ONLY\n\n## Thread Reply\nPrivate follow-up."
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797213950), 1)
-        self.assertEqual(self.composio.sent_slack[-1]["channel"], "D_SELF")
-
-        # Missing ## Thread Reply, NEEDS_INPUT, error chair, and unlisted valid channel ID all stay in self-DM.
-        for idx, (key, reply, state) in enumerate([
-            (flow_monitor.monitor_item_key(ch, "1797214000.000001"), "ACTION: NEEDS_INPUT\n\n## Thread Reply\nPrivate.", "done"),
-            (flow_monitor.monitor_item_key(ch, "1797214050.000001"), "ACTION: RCA_ONLY\nACTION: NEEDS_INPUT\n## Thread Reply\nPrivate.", "done"),
-            (flow_monitor.monitor_item_key(ch, "1797214100.000001"), "ACTION: RCA_ONLY\n\n## Verification\nRaw secret.", "done"),
-            (flow_monitor.monitor_item_key(ch, "1797214200.000001"), "ACTION: RCA_ONLY\n\n## Thread Reply\nErr.", "error"),
-            (flow_monitor.monitor_item_key("C0UNLISTED1", "1797214300.000001"), "ACTION: RCA_ONLY\n\n## Thread Reply\nUnlisted.", "done"),
+        # Only unambiguous final answers from an allowed channel go public.
+        for idx, (reply, state) in enumerate([
+            ("ACTION: NEEDS_INPUT\n\n## Thread Reply\nPrivate.", "done"),
+            ("ACTION: RCA_ONLY\nACTION: NEEDS_INPUT\n## Thread Reply\nPrivate.", "done"),
+            ("ACTION: RCA_ONLY\n\n## Verification\nRaw secret.", "done"),
+            ("ACTION: RCA_ONLY\n\n## Thread Reply\nErr.", "error"),
+            ("ACTION: RCA_ONLY\n\n## Thread Reply\nUnlisted.", "done"),
         ], start=2):
-            _, channel, ts = key.split(":")
-            flow_ctl.spawn_chat(
-                self.config, self.store, self.swarm, source="slack_monitor",
-                item_key=key, title=f"Monitor {idx}", role="chat", prompt_text="RCA",
-                source_url=self.record_alert(channel, ts),
-            )
-
+            self.start_alert(ch, f"1797214{idx}00.000001")
+            if idx == 6:
+                self.config["monitor"]["channel_ids"] = ["C0OTHER"]
             sid = f"sess-{idx}"
-            self.swarm.snapshot["agents"][sid] = [{"id": "orchestrator", "alive": True, "state": state}]
+            self.swarm.snapshot["agents"][sid][0]["state"] = state
             self.swarm.replies[sid] = reply
-            self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214400 + idx), 1)
+
+            self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214700 + idx), 1)
             self.assertEqual(self.composio.sent_slack[-1]["channel"], "D_SELF")
             self.assertIsNone(self.composio.sent_slack[-1]["thread_ts"])
+        self.config["monitor"]["channel_ids"] = [ch]
 
         # RCA_ONLY mentioning an older regression PR without RCA_AND_DRAFT_PR does not attach draft_pr_url.
-        rca_ts = "1797214500.000001"
-        rca_key = flow_monitor.monitor_item_key(ch, rca_ts)
-        flow_ctl.spawn_chat(
-            self.config, self.store, self.swarm, source="slack_monitor",
-            item_key=rca_key, title="Monitor outage", role="chat", prompt_text="RCA",
-            source_url=self.record_alert(ch, rca_ts),
-        )
-
+        rca_key = self.start_alert(ch, "1797214700.000001")
         self.swarm.replies["sess-7"] = (
             "ACTION: RCA_ONLY\n\n## Thread Reply\nUpstream 503.\n\n"
             "## Draft PR\nhttps://github.com/acme/demo/pull/1234\n\n"
@@ -396,12 +381,8 @@ class BridgeMonitorTests(BridgeSwarmTests):
         self.assertNotIn("Private query results", self.composio.sent_slack[-1]["text"])
 
         # ACTION: SKIP marks skipped and sends no message.
-        skip_key = flow_monitor.monitor_item_key(ch, "1797214700.000001")
         before_sent = len(self.composio.sent_slack)
-        flow_ctl.spawn_chat(
-            self.config, self.store, self.swarm, source="slack_monitor",
-            item_key=skip_key, title="Monitor dup", role="chat", prompt_text="RCA",
-        )
+        skip_key = self.start_alert(ch, "1797214800.000001")
         self.swarm.replies["sess-8"] = "ACTION: SKIP\nDuplicate of earlier spike."
         self.assertEqual(self.b.poll_completions_once(now_unix_secs=1797214800), 0)
         self.assertEqual(self.store.get_thread(skip_key)["status"], "skipped")

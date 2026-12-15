@@ -285,8 +285,8 @@ function MissingItemOverlay({ onMap, onList }: { onMap: () => void; onList: () =
   return (
     <div role="status" aria-live="polite" className="absolute inset-0 z-10 flex items-center justify-center p-6" onPointerDown={(e) => e.stopPropagation()}>
       <div className="flex max-w-md flex-col gap-3 rounded-xl border border-border bg-surface p-5 text-sm shadow-2">
-        <p className="font-semibold text-foreground">This Flow item is no longer active.</p>
-        <p className="text-xs text-muted-foreground">It may have moved to pre-Lead exits or aged out of the recent list.</p>
+        <p className="font-semibold text-foreground">This Flow item is unavailable.</p>
+        <p className="text-xs text-muted-foreground">Check the list for recent events. Flow cannot confirm a matching chat or decision.</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" onClick={onMap}>All-Flow map</Button>
           <Button type="button" size="sm" variant="outline" onClick={onList}>Back to List</Button>
@@ -340,7 +340,7 @@ function useSyncedMapSelection(target: CanvasTarget, model: FlowMachineModel) {
   // Keep map selection aligned and persisted when a pending row transitions to sent or a decision row while the map stays open.
   const activeMapRow = useMemo(() => resolveMapSelection(selectedMapRow, model), [selectedMapRow, model]);
   useEffect(() => {
-    if (selectedMapRow && activeMapRow && selectedMapRow.rowId !== activeMapRow.rowId) {
+    if (selectedMapRow && activeMapRow && (selectedMapRow.rowId !== activeMapRow.rowId || selectedMapRow.sessionId !== activeMapRow.sessionId)) {
       setSelectedMapRow(activeMapRow);
     }
   }, [selectedMapRow, activeMapRow]);
@@ -426,8 +426,8 @@ export function FlowCanvas({
   const { activeMapRow, setSelectedMapRow } = useSyncedMapSelection(target, model);
 
   const graph = useMemo(
-    () => buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, snapshot.lead_session_id, overrides),
-    [target, model, activeMapRow, snapshot.lead_session_id, overrides],
+    () => buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, overrides),
+    [target, model, activeMapRow, overrides],
   );
   const vp = useCanvasViewport(stageRef, isMap, graph.nodes, setFocusedId, setSelectedMapRow);
   const drag = useCanvasDrag(stageRef, layoutKey, tool, vp.viewportRef, vp.setViewport, overridesRef, setOverrides);
@@ -436,8 +436,8 @@ export function FlowCanvas({
     overridesRef.current = {};
     setOverrides({});
     saveCanvasLayout(layoutKey, {});
-    vp.fitNodes(buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, snapshot.lead_session_id, {}).nodes);
-  }, [layoutKey, target, model, activeMapRow, snapshot.lead_session_id, vp.fitNodes]);
+    vp.fitNodes(buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, {}).nodes);
+  }, [layoutKey, target, model, activeMapRow, vp.fitNodes]);
 
   const openChat = useCallback((id: string) => app.navigation.openChat(id), [app]);
 

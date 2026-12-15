@@ -4,10 +4,11 @@ import type { App } from "../core/app";
 import {
   bridgeBoxProps,
   chatsBoxProps,
-  queueChipText,
-  queueSummaryBox,
+  eventStatusMeta,
+  queueBoxProps,
   setupBoxProps,
   setupSummary,
+  sourceLabel,
   type FlowSnapshot,
   type SetupSummary,
 } from "../core/flow";
@@ -18,7 +19,6 @@ import {
   filterDecisionRows,
   type DecisionFilter,
   type FlowMachineModel,
-  type LeadChairLiveStatus,
   type PendingMachineRow,
 } from "../core/flow-machine";
 import { cn } from "../lib/utils";
@@ -42,11 +42,12 @@ import {
   DecisionMachineRowItem,
   EmptyStateMachine,
   PendingMachineRowItem,
-  PreLeadExitRowItem,
+  PreRuleExitRowItem,
   StageTrackHeader,
 } from "./flow-state-machine";
 import { Frame } from "./lifecycle-shared";
 import { PRESSED_PILL } from "./run-picker";
+import { StatusGlyph } from "./status";
 import { useFlow } from "./use-flow";
 
 const COMPLETED_EVENTS_ID = "flow-completed-events";
@@ -56,23 +57,19 @@ const FILTER_PILL = cn(PRESSED_PILL, "h-6 py-0 font-medium text-muted-foreground
 function FlowStatusGrid({
   snapshot,
   summary,
-  stalledCount,
-  leadStatus,
   setupLockedOpen,
   setupVisible,
   onToggleSetup,
 }: {
   snapshot: FlowSnapshot;
   summary: SetupSummary;
-  stalledCount: number;
-  leadStatus: LeadChairLiveStatus;
   setupLockedOpen: boolean;
   setupVisible: boolean;
   onToggleSetup: () => void;
 }) {
   const setupBox = setupBoxProps(summary, setupVisible);
   const bridgeBox = bridgeBoxProps(snapshot);
-  const queueBox = queueSummaryBox(snapshot, stalledCount, leadStatus === "blocked");
+  const queueBox = queueBoxProps(snapshot);
   const chatsBox = chatsBoxProps(snapshot.items, snapshot.waiting_total, snapshot.now_unix_secs);
 
   return (
@@ -80,25 +77,9 @@ function FlowStatusGrid({
       <StatusBox label="Setup" {...setupBox} expanded={setupVisible} controls={FLOW_SETUP_PANEL_ID}
         onClick={setupLockedOpen ? undefined : onToggleSetup} />
       <StatusBox label="Bridge" {...bridgeBox} />
-      <StatusBox label="Pending events" {...queueBox} />
+      <StatusBox label="Dispatch queue" {...queueBox} />
       <StatusBox label="Triggered chats" {...chatsBox} />
     </section>
-  );
-}
-
-function PendingSectionNotes({ snapshot, model }: { snapshot: FlowSnapshot; model: FlowMachineModel }) {
-  return (
-    <>
-      {model.pendingCount > snapshot.pending_events.length && (
-        <SectionNote>Showing oldest {snapshot.pending_events.length} of {model.pendingCount} pending events.</SectionNote>
-      )}
-      {model.sentCount > snapshot.sent_events.length && (
-        <SectionNote>Showing newest {snapshot.sent_events.length} of {model.sentCount} events awaiting Lead decision.</SectionNote>
-      )}
-      {model.sentCapped && (
-        <SectionNote>Older delivered handoffs were omitted at the resolution scan cap.</SectionNote>
-      )}
-    </>
   );
 }
 
@@ -110,9 +91,7 @@ function FlowPendingSection({
   showCompleted,
   onToggleRow,
   onToggleCompleted,
-  onOpenLead,
   onOpenCanvas,
-  onResend,
   onDismiss,
 }: {
   snapshot: FlowSnapshot;
@@ -122,31 +101,23 @@ function FlowPendingSection({
   showCompleted: boolean;
   onToggleRow: (id: string) => void;
   onToggleCompleted: () => void;
-  onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
-  onResend: (eventKey: string) => Promise<void>;
   onDismiss: (row: PendingMachineRow) => void;
 }) {
-  const totalLabel = model.sentCount > 0 ? queueChipText(model.pendingCount, model.sentCount) : null;
-
   return (
     <section className={cn(panel, "@container")} aria-labelledby="flow-events-title">
       <div className={sectionHead}>
-        <h2 className="text-md font-semibold" id="flow-events-title">Pending events</h2>
-        {totalLabel
-          ? <span className={cn("inline-block rounded-full bg-selected px-2 py-0.5 text-xs tabular-nums", model.pendingCount > 0 || model.stalledCount > 0 || model.leadStatus === "blocked" ? "text-waiting" : "text-muted-foreground")}>{totalLabel}</span>
-          : <Count value={model.pendingCount} />}
-        {model.pendingRows.length === 0 && (
-          <span className={cn("font-mono text-xs", model.sentCapped ? "text-waiting" : "text-muted-foreground")}>
-            {model.sentCapped ? "Queue capped" : "Queue clear"}
-          </span>
+        <h2 className="text-md font-semibold" id="flow-events-title">Dispatch queue</h2>
+        <Count value={model.pendingCount} />
+        {model.pendingCount === 0 && model.legacyRequests.length === 0 && (
+          <span className="font-mono text-xs text-muted-foreground">Queue clear</span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          {model.preLeadExits.length > 0 && (
+          {model.preRuleExits.length > 0 && (
             <Button type="button" size="sm" variant="ghost"
               aria-expanded={showCompleted} aria-controls={showCompleted ? COMPLETED_EVENTS_ID : undefined}
               onClick={onToggleCompleted}>
-              {showCompleted ? `Hide completed (${model.preLeadExits.length})` : `Show completed (${model.preLeadExits.length})`}
+              {showCompleted ? `Hide exits (${model.preRuleExits.length})` : `Show exits (${model.preRuleExits.length})`}
             </Button>
           )}
           <Button type="button" size="sm" variant="outline"
@@ -159,28 +130,52 @@ function FlowPendingSection({
       {model.pendingRows.length > 0 && (
         <>
           <StageTrackHeader />
-          <ul className={rowList} aria-label="Pending and sent Flow events">
+          <ul className={rowList} aria-label="Pending Flow events">
             {model.pendingRows.map((row) => (
               <PendingMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
-                expanded={expandedId === row.id} busy={busy} leadSessionId={snapshot.lead_session_id}
-                onToggle={onToggleRow} onOpenLead={onOpenLead} onOpenCanvas={onOpenCanvas}
-                onResend={onResend} onDismiss={onDismiss} />
+                expanded={expandedId === row.id} busy={busy}
+                onToggle={onToggleRow} onOpenCanvas={onOpenCanvas} onDismiss={onDismiss} />
             ))}
           </ul>
         </>
       )}
-      <PendingSectionNotes snapshot={snapshot} model={model} />
 
-      {showCompleted && model.preLeadExits.length > 0 && (
+      {model.pendingCount > snapshot.pending_events.length && (
+        <SectionNote>Showing {snapshot.pending_events.length} of {model.pendingCount} pending events. Events that need confirmation appear first.</SectionNote>
+      )}
+
+      {model.legacyRequests.length > 0 && (
+        <div className="border-t border-border">
+          <div className="bg-selected/30 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+            Legacy requests · Read-only
+          </div>
+
+          <ul className={rowList} aria-label="Legacy requests">
+            {model.legacyRequests.map((event) => {
+              const meta = eventStatusMeta(event.disposition);
+
+              return (
+                <li key={event.event_key} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
+                  <StatusGlyph status={meta.status} label={meta.label} />
+                  <span>{sourceLabel(event.source)}</span>
+                  <span className="min-w-0 flex-1 truncate">{event.title || event.item_key || event.event_key}</span>
+                  <span className="text-muted-foreground">{meta.label}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {showCompleted && model.preRuleExits.length > 0 && (
         <div id={COMPLETED_EVENTS_ID} className="border-t border-border">
           <div className="flex items-center gap-2 bg-selected/30 px-3 py-1.5 text-xs text-muted-foreground">
-            <span className="font-medium">Pre-Lead completed exits</span>
-            <Count value={model.preLeadExits.length} />
+            <span className="font-medium">Queue &amp; intake exits</span>
+            <Count value={model.preRuleExits.length} />
           </div>
-          <ul className={rowList} aria-label="Pre-Lead completed exits">
-            {model.preLeadExits.map((row) => (
-              <PreLeadExitRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
-                busy={busy} onResend={onResend} />
+          <ul className={rowList} aria-label="Queue and intake exits">
+            {model.preRuleExits.map((row) => (
+              <PreRuleExitRowItem key={row.id} row={row} now={snapshot.now_unix_secs} />
             ))}
           </ul>
         </div>
@@ -203,7 +198,7 @@ function FilterBar({
   onToggleHideSkipped: () => void;
 }) {
   return (
-    <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Filter triggered chats and decisions">
+    <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Filter triggered chats and rule outcomes">
       {DECISION_FILTERS.map((f) => (
         <button key={f.id} type="button" onClick={() => onFilter(f.id)}
           aria-pressed={filter === f.id} className={FILTER_PILL}>
@@ -229,7 +224,6 @@ function FlowDecisionsSection({
   onToggleHideSkipped,
   onShowAll,
   onOpenChat,
-  onOpenLead,
   onOpenCanvas,
 }: {
   snapshot: FlowSnapshot;
@@ -243,18 +237,17 @@ function FlowDecisionsSection({
   onToggleHideSkipped: () => void;
   onShowAll: () => void;
   onOpenChat: (id: string) => void;
-  onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
 }) {
   const filtered = filterDecisionRows(model.decisionRows, filter, hideSkipped);
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_ROWS);
   const hiddenCount = filtered.length - visible.length;
-  const hasAnyEvents = model.pendingRows.length > 0 || model.preLeadExits.length > 0 || model.eventsLoaded > 0;
+  const hasAnyEvents = model.pendingRows.length > 0 || model.preRuleExits.length > 0 || model.eventsLoaded > 0;
 
   return (
     <section className={cn(panel, "@container")} aria-labelledby="flow-items-title">
       <div className={sectionHead}>
-        <h2 className="text-md font-semibold" id="flow-items-title">Triggered chats &amp; decisions</h2>
+        <h2 className="text-md font-semibold" id="flow-items-title">Triggered chats &amp; rule outcomes</h2>
         <Count value={filtered.length} />
         <FilterBar model={model} filter={filter} hideSkipped={hideSkipped}
           onFilter={onFilter} onToggleHideSkipped={onToggleHideSkipped} />
@@ -269,12 +262,11 @@ function FlowDecisionsSection({
       ) : (
         <>
           <StageTrackHeader />
-          <ul className={rowList} aria-label="Triggered Swarm chats and Lead decisions">
+          <ul className={rowList} aria-label="Triggered Swarm chats and rule outcomes">
             {visible.map((row) => (
               <DecisionMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
-                expanded={expandedId === row.id} leadSessionId={snapshot.lead_session_id}
-                onToggle={onToggleRow} onOpenChat={onOpenChat} onOpenLead={onOpenLead}
-                onOpenCanvas={onOpenCanvas} />
+                expanded={expandedId === row.id}
+                onToggle={onToggleRow} onOpenChat={onOpenChat} onOpenCanvas={onOpenCanvas} />
             ))}
           </ul>
           {hiddenCount > 0 && (
@@ -302,18 +294,15 @@ function FlowHeader({
   model,
   busy,
   onOpenCanvas,
-  onOpenLead,
   onTogglePaused,
 }: {
   snapshot: FlowSnapshot | null;
   model: FlowMachineModel | null;
   busy: boolean;
   onOpenCanvas: (target: CanvasTarget) => void;
-  onOpenLead: (id: string) => void;
   onTogglePaused: (paused: boolean) => Promise<void>;
 }) {
   const config = snapshot?.config ?? null;
-  const leadSessionId = snapshot?.lead_session_id ?? null;
 
   return (
     <header className="shrink-0 border-b border-border px-4 py-3 sm:px-6">
@@ -326,11 +315,6 @@ function FlowHeader({
           <div className="flex flex-wrap items-center gap-2">
             {model && (
               <FlowViewSwitch mode="list" onSelect={() => onOpenCanvas(resolveInitialCanvasTarget(model))} />
-            )}
-            {leadSessionId && (
-              <Button type="button" size="sm" variant="outline" onClick={() => onOpenLead(leadSessionId)}>
-                Open Lead chat
-              </Button>
             )}
             <FlowPauseButton paused={snapshot.paused} busy={busy} onTogglePaused={onTogglePaused} />
           </div>
@@ -368,8 +352,57 @@ function isSetupLockedOpen(snapshot: FlowSnapshot | null, summary: SetupSummary 
     && (!snapshot.configured || summary.state === "needs_action" || summary.state === "error");
 }
 
+function dismissDescription(row: PendingMachineRow): string {
+  if (row.status === "uncertain") {
+    return `"${row.title}" may already have started or resumed a chat, or sent a message. ${row.detail}`;
+  }
+  return `Remove "${row.title}" from the dispatch queue? The event remains logged under Queue & intake exits.`;
+}
+
+type DismissTarget = { eventKey: string; uncertain: boolean };
+
+function FlowDismissDialog({ target, model, busy, onClose, onConfirm }: {
+  target: DismissTarget;
+  model: FlowMachineModel | null;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (eventKey: string, confirmUncertain: boolean) => Promise<void>;
+}) {
+  const current = model?.pendingRows.find((row) => row.eventKey === target.eventKey);
+
+  // A poll must not upgrade the original confirmation into consent to release a hold.
+  const canConfirm = current?.canDismiss && (current.status === "uncertain") === target.uncertain;
+  const title = canConfirm ? "Dismiss queued event?" : "The queue changed";
+  const description = current?.canDismiss ? dismissDescription(current) : "This event can no longer be dismissed.";
+
+  return (
+    <Frame
+      open
+      onClose={() => { if (!busy) onClose(); }}
+      title={title}
+      description={description}
+      testid="flow-dismiss-dialog"
+    >
+      <p role="status" className="sr-only">{canConfirm ? "" : `${title}. ${description}`}</p>
+
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+          {canConfirm ? "Cancel" : "Back to queue"}
+        </Button>
+        {canConfirm && (
+          <Button type="button" disabled={busy} onClick={() => {
+            onClose();
+            // The dialog can close now: useFlow.runWrite catches errors and shows a toast.
+            void onConfirm(target.eventKey, target.uncertain);
+          }}>Dismiss event</Button>
+        )}
+      </div>
+    </Frame>
+  );
+}
+
 export function Flow({ app }: { app: App }) {
-  const { snapshot, readError, busy, togglePaused, resendEvent, dismissEvent } = useFlow(app.flow);
+  const { snapshot, readError, busy, togglePaused, dismissEvent } = useFlow(app.flow);
   const swarmSnapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -379,7 +412,7 @@ export function Flow({ app }: { app: App }) {
   const [hideSkipped, setHideSkipped] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [canvasTarget, setCanvasTarget] = useState<CanvasTarget | null>(null);
-  const [dismissTarget, setDismissTarget] = useState<PendingMachineRow | null>(null);
+  const [dismissTarget, setDismissTarget] = useState<DismissTarget | null>(null);
   const setup = useFlowSetup(app.flow, busy || setupBusy, setSetupBusy);
 
   const openChat = useCallback((sessionId: string) => app.navigation.openChat(sessionId), [app]);
@@ -397,9 +430,10 @@ export function Flow({ app }: { app: App }) {
     [canvasTarget, model],
   );
 
-  // Persist the resolved canvas identity once a pending/sent handoff settles into a concrete decision row.
+  // Pin the first attached session even when the row and layout keys stay the same.
   useEffect(() => {
-    if (canvasTarget && resolvedTarget && canvasTargetKey(canvasTarget) !== canvasTargetKey(resolvedTarget)) {
+    if (canvasTarget?.kind === "item" && resolvedTarget?.kind === "item"
+      && (canvasTarget.rowId !== resolvedTarget.rowId || canvasTarget.sessionId !== resolvedTarget.sessionId)) {
       setCanvasTarget(resolvedTarget);
     }
   }, [canvasTarget, resolvedTarget]);
@@ -415,15 +449,15 @@ export function Flow({ app }: { app: App }) {
   return (
     <main className="min-h-0 min-w-0 flex-1 overflow-auto">
       <FlowHeader snapshot={snapshot} model={model} busy={busy || setupBusy}
-        onOpenCanvas={setCanvasTarget} onOpenLead={openChat} onTogglePaused={togglePaused} />
+        onOpenCanvas={setCanvasTarget} onTogglePaused={togglePaused} />
 
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
         <FlowAlerts snapshot={snapshot} readError={readError} />
 
         {snapshot && summary && model && (
           <div className="grid gap-4">
-            <FlowStatusGrid snapshot={snapshot} summary={summary} stalledCount={model.stalledCount}
-              leadStatus={model.leadStatus} setupLockedOpen={setupLockedOpen} setupVisible={setupVisible}
+            <FlowStatusGrid snapshot={snapshot} summary={summary}
+              setupLockedOpen={setupLockedOpen} setupVisible={setupVisible}
               onToggleSetup={() => setSetupOpen((open) => !open)} />
             <FlowSetupPanel setup={setup} summary={summary} visible={setupVisible}
               listenUrl={snapshot.bridge.listen_url}
@@ -431,35 +465,21 @@ export function Flow({ app }: { app: App }) {
             <FlowPendingSection snapshot={snapshot} model={model} expandedId={expandedId}
               busy={busy || setupBusy} showCompleted={showCompleted} onToggleRow={toggleRow}
               onToggleCompleted={() => setShowCompleted((open) => !open)}
-              onOpenLead={openChat} onOpenCanvas={setCanvasTarget}
-              onResend={resendEvent} onDismiss={setDismissTarget} />
+              onOpenCanvas={setCanvasTarget}
+              onDismiss={(row) => setDismissTarget({ eventKey: row.eventKey, uncertain: row.status === "uncertain" })} />
             <FlowDecisionsSection snapshot={snapshot} model={model} expandedId={expandedId}
               filter={filter} hideSkipped={hideSkipped} showAll={showAll}
               onToggleRow={toggleRow} onFilter={setFilter}
               onToggleHideSkipped={() => setHideSkipped((v) => !v)}
               onShowAll={() => setShowAll(true)}
-              onOpenChat={openChat} onOpenLead={openChat} onOpenCanvas={setCanvasTarget} />
+              onOpenChat={openChat} onOpenCanvas={setCanvasTarget} />
           </div>
         )}
       </div>
 
       {dismissTarget && (
-        <Frame
-          open
-          onClose={() => { if (!busy) setDismissTarget(null); }}
-          title="Dismiss pending event?"
-          description={`Remove "${dismissTarget.title}" from Pending events without recording a Lead decision. Recent dismissed events remain available under Completed exits to re-send later.`}
-          testid="flow-dismiss-dialog"
-        >
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" disabled={busy} onClick={() => setDismissTarget(null)}>Cancel</Button>
-            <Button type="button" disabled={busy} onClick={() => {
-              const key = dismissTarget.eventKey;
-              setDismissTarget(null);
-              void dismissEvent(key);
-            }}>Dismiss event</Button>
-          </div>
-        </Frame>
+        <FlowDismissDialog target={dismissTarget} model={model} busy={busy}
+          onClose={() => setDismissTarget(null)} onConfirm={dismissEvent} />
       )}
     </main>
   );
