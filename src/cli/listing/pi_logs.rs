@@ -4,6 +4,7 @@ use super::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use swarm::providers::pi_file_id;
 
 /// Keep rapid wakeups from repeating a search before Pi creates its file.
 const PI_LOG_RECHECK: Duration = Duration::from_secs(2);
@@ -16,29 +17,31 @@ impl ListingCache {
         listings: impl IntoIterator<Item = (&'a str, &'a mut AgentListOutput)>,
         deadline: Option<Instant>,
     ) {
-        self.pi_logs
-            .retain(|_, (at, _)| at.elapsed() < PI_LOG_RECHECK);
-
         let mut pending: HashMap<PathBuf, HashMap<String, &mut Option<String>>> = HashMap::new();
         for (session, listing) in listings {
             for agent in &mut listing.agents {
                 let Some(pane) = unreported_pi_pane(agent) else {
                     continue;
                 };
-                if deadline.is_some_and(|end| Instant::now() >= end) {
-                    return;
-                }
                 let id = pi_worker_id(root, session, &agent.id, pane);
 
                 if let Some((at, path)) = self.pi_logs.get_mut(&id) {
-                    let Some(file) = path else { continue };
-                    if Path::new(file).is_file() {
+                    if path.is_none() && at.elapsed() < PI_LOG_RECHECK {
+                        continue;
+                    }
+                    if let Some(file) = path
+                        && Path::new(file).is_file()
+                    {
                         *at = Instant::now();
                         agent.log = Some(file.clone());
                         continue;
                     }
                 }
 
+                // A slow screen read can use the search budget, but not invalidate a hit.
+                if deadline.is_some_and(|end| Instant::now() >= end) {
+                    continue;
+                }
                 if let Some(path) = pi_session_file(&id) {
                     agent.log = Some(path.to_string_lossy().into_owned());
                 } else if let Some(dir) = pi_worker_sessions(root, session, &agent.id, pane) {
@@ -46,6 +49,10 @@ impl ListingCache {
                 }
             }
         }
+
+        // Drop hits from panes no longer listed, after refreshing the live ones.
+        self.pi_logs
+            .retain(|_, (at, _)| at.elapsed() < PI_LOG_RECHECK);
 
         for (dir, mut wanted) in pending {
             if deadline.is_some_and(|end| Instant::now() >= end) {
@@ -79,7 +86,7 @@ impl ListingCache {
     }
 }
 
-fn unreported_pi_pane(agent: &swarm::bus::Agent) -> Option<&str> {
+pub(super) fn unreported_pi_pane(agent: &swarm::bus::Agent) -> Option<&str> {
     if agent.alive != Some(true)
         || agent.id == "orchestrator"
         || agent.role == "orchestrator"

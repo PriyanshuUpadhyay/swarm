@@ -342,6 +342,7 @@ pub(crate) fn launch(
         }
         swarm::store::set_chair_provider(connection, &session_id()?, kind)?;
     }
+    let mut pi_dir = None;
     match kind {
         Provider::Codex | Provider::Agy => match trust_target(&cwd, &user_home) {
             Ok(target) if kind == Provider::Codex => {
@@ -380,16 +381,16 @@ pub(crate) fn launch(
         Provider::Pi => {
             // pi has no hooks. It takes the session id swarm gives it, so its log is found by
             // that id, and it reads the host contract from its system prompt (ADR 0086).
-            let session = session_id()?;
             // A resume opens the stored session, which `session new` may have named.
             let id = match (&resume, &replacement) {
                 (Some((_, id)), _) => id.clone(),
                 (None, Some(failed)) => failed.launch_id.clone(),
                 (None, None) => format!("{session}-{agent_id}"),
             };
+            let dir = cwd.join(swarm::providers::pi_agent_dir(&user_home));
             let args = pi::launch_args(
                 root,
-                &cwd.join(swarm::providers::pi_agent_dir(&user_home)),
+                &dir,
                 &session,
                 agent_id,
                 &id,
@@ -398,6 +399,7 @@ pub(crate) fn launch(
                     .as_ref()
                     .is_some_and(|account| account.env.contains_key("PI_CODEX_HOME")),
             )?;
+            pi_dir = Some(dir);
             extra.splice(0..0, args);
             if agent_id == "orchestrator" {
                 swarm::store::set_chair(connection, &session, Some((kind.id(), &id)))?;
@@ -464,6 +466,7 @@ pub(crate) fn launch(
         role,
         SpawnOptions {
             provider: kind,
+            pi_dir: pi_dir.as_deref(),
             account: picked.as_ref(),
             command: &command,
             runner: &runner,
@@ -473,7 +476,7 @@ pub(crate) fn launch(
         account_deadline,
     )?;
 
-    let path = root.join(format!("runs/{session}/{agent_id}.profile.json"));
+    let path = profile_path(root, &session, agent_id);
     if ordinary_profile {
         let marker = ProfileRoute {
             pane,
@@ -494,7 +497,6 @@ pub(crate) fn launch(
 
     // A resumed chat is open again, and an imported one now has panes the app reaches.
     if resume.is_some() {
-        let session = session_id()?;
         swarm::store::set_sessions_archived(connection, std::slice::from_ref(&session), false)?;
         connection.execute(
             "UPDATE session SET adapter = ?2 WHERE id = ?1 AND adapter IS NULL",

@@ -87,7 +87,7 @@ impl<'a> FailedPane<'a> {
             return Err("swarm: only the app may replace a failed worker in this session".into());
         }
 
-        let path = root.join(format!("runs/{session}/{agent}.profile.json"));
+        let path = profile_path(root, session, agent);
         let lease = std::fs::File::open(path)?;
         lease
             .try_lock()
@@ -259,9 +259,7 @@ impl<'a> FailedPane<'a> {
 
     fn verify_pane(&self, adapter: &Adapter, staged: Option<&str>) -> CliResult {
         let (session, agent) = (self.session, &self.row.id);
-        let path = self
-            .root
-            .join(format!("runs/{session}/{agent}.profile.json"));
+        let path = profile_path(self.root, session, agent);
         if serde_json::from_slice::<ProfileRoute>(&std::fs::read(path)?)? != self.route {
             return Err("swarm: worker profile launch changed".into());
         }

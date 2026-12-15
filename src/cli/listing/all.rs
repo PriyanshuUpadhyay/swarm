@@ -20,7 +20,6 @@ pub(crate) fn all_agent_listings_kept(
 ) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
     let mut listings = std::collections::BTreeMap::new();
     let deadline = std::time::Instant::now() + budget;
-
     let mut sessions = Vec::new();
 
     for session in swarm::store::sessions(connection)? {
@@ -117,17 +116,39 @@ pub(crate) fn all_agent_listings_kept(
     // Only a session with a live pane reads its screen, so live sessions run first and share the
     // remaining budget ahead of dead sessions. A failed pane list reads no screen.
     let mut live = Vec::with_capacity(sessions.len());
+    let mut needs_pi_logs = false;
     for session in &sessions {
         let rows = swarm::store::agents(connection, &session.id)?;
-        live.push(match entry_of(session) {
-            Ok((_, Some(panes))) => rows.iter().any(|row| {
-                row.pane
-                    .as_deref()
-                    .is_some_and(|pane| swarm::adapter::listing_has_pane(panes, pane))
-            }),
-            Ok((_, None)) | Err(_) => false,
-        });
+        let Ok((_, Some(panes))) = entry_of(session) else {
+            live.push(false);
+            continue;
+        };
+        let mut has_pane = false;
+        for row in rows {
+            let Some(pane) = row.pane.as_deref() else {
+                continue;
+            };
+            if !swarm::adapter::listing_has_pane(panes, pane) {
+                continue;
+            }
+
+            has_pane = true;
+            let agent = swarm::bus::Agent::from_store(row, Some(true));
+            if needs_pi_logs || pi_logs::unreported_pi_pane(&agent).is_some() {
+                needs_pi_logs = true;
+                break;
+            }
+        }
+        live.push(has_pane);
     }
+
+    // Leave a quarter of the remaining time for a shared search, even if later screens stall.
+    const SEARCH_SHARE: u32 = 4;
+    let screen_deadline = if needs_pi_logs {
+        deadline - deadline.saturating_duration_since(std::time::Instant::now()) / SEARCH_SHARE
+    } else {
+        deadline
+    };
 
     let mut order: Vec<usize> = (0..sessions.len()).collect();
     order.sort_by_key(|&index| !live[index]);
@@ -152,7 +173,7 @@ pub(crate) fn all_agent_listings_kept(
                 adapter.session_id = Some(session.id.clone());
                 let now = std::time::Instant::now();
                 adapter.deadline =
-                    Some(now + deadline.saturating_duration_since(now) / sharers as u32);
+                    Some(now + screen_deadline.saturating_duration_since(now) / sharers as u32);
 
                 list_agents_from(
                     connection,
@@ -180,6 +201,7 @@ pub(crate) fn all_agent_listings_kept(
                 && matches!(entry, Ok((_, Some(list))) if swarm::adapter::listing_has_pane(list, pane))
         })
     });
+
     cache.discover_pi_logs(
         root,
         listings.iter_mut().map(|(id, list)| (id.as_str(), list)),

@@ -9,6 +9,15 @@ pub(crate) use replacement::{FailedPane, FailedTurn, replacement_runner};
 mod staged;
 pub(crate) use staged::{pane_marker, pi_worker_id, record_staged_exit, worker_log_path};
 
+pub(crate) fn profile_path(
+    root: &std::path::Path,
+    session: &str,
+    agent: &str,
+) -> std::path::PathBuf {
+    root.join(format!("runs/{session}/{agent}.profile.json"))
+}
+
+pub(crate) const PI_SESSIONS_MARKER: &str = "pi-sessions";
 pub(crate) const HANDOFF_HISTORY_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const WORKER_LOG_ABSENT: &str = "absent";
 
@@ -21,6 +30,7 @@ pub(crate) fn failure_digest(bytes: impl AsRef<[u8]>) -> String {
 /// What `launch` resolved for one agent's pane.
 pub(crate) struct SpawnOptions<'a> {
     pub(crate) provider: Provider,
+    pub(crate) pi_dir: Option<&'a std::path::Path>,
     pub(crate) account: Option<&'a swarm::profiles::Account>,
     pub(crate) command: &'a [String],
     pub(crate) runner: &'a swarm::config::Runner,
@@ -439,6 +449,19 @@ pub(crate) fn spawn_agent(
 
     if let Some(files) = acp_files {
         files.finish(connection, &session_id, agent_id, &pane);
+    }
+
+    // A one-off launch has no profile route, but its Pi home still belongs to this pane.
+    if let Some(dir) = options.pi_dir
+        && agent_id != "orchestrator"
+    {
+        let marker = pane_marker(root, &session, agent_id, &pane, PI_SESSIONS_MARKER);
+        let sessions = dir.join("sessions");
+        if let Some(path) = sessions.to_str()
+            && let Err(error) = swarm::paths::write_atomic(&marker, path)
+        {
+            eprintln!("swarm: could not record the Pi sessions directory: {error}");
+        }
     }
 
     if let Some(text) = ring {

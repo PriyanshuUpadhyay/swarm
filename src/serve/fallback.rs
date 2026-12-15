@@ -276,7 +276,7 @@ impl Failure {
         {
             return Err(conflict("Invalid profile launch identity"));
         }
-        Ok(root.join(format!("runs/{session}/{}.profile.json", self.agent)))
+        Ok(crate::cli::profile_path(root, session, &self.agent))
     }
 
     pub(super) async fn recover(self, app: &App, seq: i64) -> Result<Value, ApiError> {

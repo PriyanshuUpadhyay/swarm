@@ -42,6 +42,28 @@ mod cases {
     }
 
     #[test]
+    fn a_spent_search_budget_keeps_a_known_pi_transcript() {
+        let (root, db, session) = ring_session("pi-cache", Some("pi"), "ring = true", "");
+        let mut listing = ended_listing(&db, &session).unwrap();
+        let worker = listing.agents.iter_mut().find(|a| a.id == CODER).unwrap();
+        worker.alive = Some(true);
+        let path = root.join("worker.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+
+        let mut cache = ListingCache::default();
+        let now = std::time::Instant::now();
+        cache.pi_logs.insert(
+            format!("{session}-{CODER}"),
+            (now, Some(path.display().to_string())),
+        );
+        cache.discover_pi_logs(&root, [(session.as_str(), &mut listing)], Some(now));
+
+        let worker = listing.agents.iter().find(|a| a.id == CODER).unwrap();
+        assert_eq!(worker.log.as_deref(), path.to_str());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn the_listing_hides_the_kind_when_the_wait_is_stale() {
         let (root, mut connection, session) = ring_session(
             "listing-stale-kind",

@@ -257,7 +257,7 @@ fn retire_source(
     if agent != "orchestrator" || old == session {
         return Err("swarm: invalid chair handoff source".into());
     }
-    let path = root.join(format!("runs/{old}/orchestrator.profile.json"));
+    let path = profile_path(root, &old, agent);
     let route: ProfileRoute = serde_json::from_slice(&std::fs::read(&path)?)?;
     let guard = reserve_pane_input(root, &old, agent, &route.pane)?;
     if swarm::store::require_pane(connection, &old, agent)? != route.pane {

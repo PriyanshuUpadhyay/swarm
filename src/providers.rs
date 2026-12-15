@@ -532,6 +532,12 @@ pub fn pi_default_model() -> Option<String> {
     Some(format!("{provider}/{model}"))
 }
 
+/// The session id in Pi's `<timestamp>_<id>.jsonl` file name.
+pub fn pi_file_id(path: &std::path::Path) -> Option<&str> {
+    let stem = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+    stem.rsplit_once('_').map(|(_, id)| id)
+}
+
 /// The Pi user configuration directory, including its installed packages.
 pub fn pi_agent_dir(home: &std::path::Path) -> std::path::PathBuf {
     match std::env::var_os("PI_CODING_AGENT_DIR").filter(|dir| !dir.is_empty()) {

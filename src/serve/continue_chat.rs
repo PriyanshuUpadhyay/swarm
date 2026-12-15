@@ -369,7 +369,7 @@ pub(super) async fn execute_continue_timed(
                     if original != Some(carry::current_log_stamp(app, old).await?) {
                         return Err(error(StatusCode::CONFLICT,"The transcript changed during recovery. Check it before resuming."));
                     }
-                    pending.source = Some(app.root.join(format!("runs/{old}/orchestrator.profile.json")));
+                    pending.source = Some(crate::cli::profile_path(&app.root, old, "orchestrator"));
                     delivery.args.extend(["--handoff-pane".into(), pane, "--handoff-source".into(), old.clone()]);
                 }
 

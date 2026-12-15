@@ -3,6 +3,7 @@
 use super::*;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use swarm::providers::pi_file_id;
 
 pub(crate) fn claude_chair_log(id: &str) -> Option<std::path::PathBuf> {
     let config = env::var_os("CLAUDE_CONFIG_DIR")
@@ -38,19 +39,47 @@ pub(crate) fn codex_chair_log(id: &str, days: &[String; 3]) -> Option<std::path:
         })
 }
 
+fn read_worker_marker(path: PathBuf) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    let limit = swarm::paths::PREVIEW_BYTES;
+    file.take(limit + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= limit).then_some(text)
+}
+
 pub(crate) fn pi_worker_sessions(
     root: &Path,
     session: &str,
     agent: &str,
     pane: &str,
 ) -> Option<PathBuf> {
+    let valid = valid_session_id(session).is_ok() && swarm::bus::valid_agent_id(agent);
+    if valid && !pane.is_empty() {
+        let marker = pane_marker(root, session, agent, pane, PI_SESSIONS_MARKER);
+        if let Some(dir) = read_worker_marker(marker).map(PathBuf::from)
+            && dir.is_absolute()
+            && dir.ends_with("sessions")
+        {
+            return Some(dir);
+        }
+    }
+
+    // Older launches only saved the working directory of a profile-selected pane.
     let dir = swarm::providers::pi_agent_dir(&env::home_dir()?).join("sessions");
-    // A relative Pi home belongs to the worker's launch directory, not the listing process.
-    if dir.is_relative()
-        && valid_session_id(session).is_ok()
-        && swarm::bus::valid_agent_id(agent)
-        && let Ok(bytes) = std::fs::read(root.join(format!("runs/{session}/{agent}.profile.json")))
-        && let Ok(route) = serde_json::from_slice::<ProfileRoute>(&bytes)
+    if valid
+        && dir.is_relative()
+        && let Some(text) = read_worker_marker(profile_path(root, session, agent))
+        && let Ok(route) = serde_json::from_str::<ProfileRoute>(&text)
         && route.pane == pane
         && route.cwd.is_absolute()
     {
@@ -78,12 +107,6 @@ pub(crate) fn pi_session_files(
         .map(|entry| entry.path())
     };
     entries(dir).flat_map(move |subdir| entries(&subdir))
-}
-
-/// Pi names a file `<timestamp>_<id>.jsonl`. Worker names can contain underscores.
-pub(crate) fn pi_file_id(path: &Path) -> Option<&str> {
-    let stem = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
-    Some(stem.split_once('_')?.1)
 }
 
 /// Pi gives each tool command the file of its own session, so that comes first.

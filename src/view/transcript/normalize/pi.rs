@@ -119,11 +119,9 @@ impl Fact {
 }
 
 pub(crate) fn session_id_from_path(path: &str) -> String {
-    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    name.strip_suffix(".jsonl")
-        .and_then(|stem| stem.rsplit_once('_'))
-        .map(|(_, id)| id.to_owned())
+    crate::providers::pi_file_id(std::path::Path::new(path))
         .unwrap_or_default()
+        .to_owned()
 }
 
 pub(crate) fn parse_fact(line: &[u8]) -> Fact {

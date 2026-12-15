@@ -92,9 +92,10 @@ pub(crate) fn agents(
     connection: &mut rusqlite::Connection,
     mode: AgentListing,
 ) -> CliResult {
+    // SwarmCLIBus gives CapturedProcess 20 s; reserve 2 s for startup, DB work, and JSON.
+    const LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(18);
     if mode == AgentListing::All {
-        // SwarmCLIBus gives CapturedProcess 20 s; reserve 2 s for startup, DB work, and JSON.
-        let listings = all_agent_listings(connection, root, std::time::Duration::from_secs(18))?;
+        let listings = all_agent_listings(connection, root, LIST_BUDGET)?;
         return print_json(&listings);
     }
     let session_id = session_id()?;
@@ -104,7 +105,10 @@ pub(crate) fn agents(
     {
         return print_json(&ended_listing(connection, &session_id)?);
     }
-    let adapter = swarm::adapter::load(root, &adapter_name())?;
+    let mut adapter = swarm::adapter::load(root, &adapter_name())?;
+    if mode == AgentListing::Current {
+        adapter.deadline = Some(std::time::Instant::now() + LIST_BUDGET);
+    }
     let listing = session_listing(connection, root, &session_id, &adapter, mode)?;
     print_json(&listing)
 }
