@@ -10,7 +10,8 @@ extension AppDelegate {
               event.eventClass == AEEventClass(kCoreEventClass),
               event.eventID == AEEventID(kAEQuitApplication),
               event.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason)) == nil,
-              ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == "io.github.priyanshuupadhyay.swarm.hud",
+              let bundleID = Bundle.main.bundleIdentifier,
+              ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == bundleID,
               isFromLinkd(event), isLocallySigned else { return .terminateNow }
         return .terminateCancel
     }

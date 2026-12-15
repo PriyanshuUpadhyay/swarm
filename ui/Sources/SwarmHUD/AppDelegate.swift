@@ -48,7 +48,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var workingTimer: Timer?
     /// macOS Focus / Do Not Disturb tracking (AppDelegateFocus.swift).
     var focusActive = false
-    var focusTimer: Timer?
     var presentationObserver: NSKeyValueObservation?
     var hudHidden = true
     var shouldHideHUD: Bool {

@@ -16,7 +16,6 @@ extension AppDelegate {
         }
         timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
-        focusTimer = timer
     }
 
     func syncHUDVisibility() {

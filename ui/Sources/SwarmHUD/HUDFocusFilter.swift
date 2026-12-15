@@ -40,6 +40,8 @@ struct HUDFocusFilter: SetFocusFilterIntent {
         // A stalled system call must not accumulate another task on every poll.
         guard readTask == nil else { return }
         readTask = Task {
+            defer { readTask = nil }
+            guard !Task.isCancelled else { return }
             do {
                 let value = try await Self.current.isConfigured
                 guard !Task.isCancelled else { return }
@@ -48,7 +50,6 @@ struct HUDFocusFilter: SetFocusFilterIntent {
                 guard !Task.isCancelled else { return }
                 if lastValue == nil { NSLog("SwarmHUD: Focus filter unavailable at startup; will recheck") }
             }
-            readTask = nil
         }
     }
 
@@ -61,9 +62,8 @@ struct HUDFocusFilter: SetFocusFilterIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        // A read started before this change must not overwrite the new value.
+        // Cancellation is cooperative. Keep the slot occupied until the stale read exits.
         Self.readTask?.cancel()
-        Self.readTask = nil
         Self.publish(isConfigured)
         return .result()
     }
