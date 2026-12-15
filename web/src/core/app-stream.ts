@@ -2,7 +2,7 @@ import { decodeRow, hasLinkedHistory, sleep, snapshotReceivedAt, type Display, t
 import type { Usage } from "./composer";
 import { readSse, type SseEvent } from "./sse";
 import { mergeRows, units } from "./transcript";
-import { MAX_KEYS, type Chat, paneId } from "./app-types";
+import { MAX_KEYS, type Chat, paneId, parsePaneId } from "./app-types";
 import type { App } from "./app";
 
 /** How often live text types out, and in how many steps it catches up with the screen. */
@@ -55,8 +55,12 @@ export class AppStream {
 
     this.app.life?.reconcileRunPicks(snap);
     // A card stays busy until its question goes; the same question shown again is a new ask.
-    for (const [id, input] of this.app.inputs)
-      if (input.answering && this.app.composing.chair(id).prompt?.id !== input.answering.prompt) input.answering = null;
+    for (const [id, input] of this.app.inputs) {
+      if (!input.answering || this.app.composing.chair(id).prompt?.id === input.answering.prompt) continue;
+      if (!this.app.chats.has(id) && parsePaneId(id)) this.app.inputs.delete(id);
+      else input.answering = null;
+    }
+
     for (const chat of this.app.chats.values()) {
       if (chat.agent === "chair" && chat.linkedTail === false && hasLinkedHistory(snap, chat.sessionId))
         this.app.panes.loadChair(chat);

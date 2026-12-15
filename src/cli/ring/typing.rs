@@ -66,7 +66,9 @@ pub(crate) fn flow_chair(
     let Some(rows) = adapter.screen(&[("pane", pane)], PANE_READ_TIMEOUT) else {
         return Ok(Unverified);
     };
-    if swarm::screen::prompt(&rows).is_some() {
+    if swarm::screen::prompt(&rows).is_some()
+        || (provider == Provider::Codex && codex_question(&rows, &rows).is_some())
+    {
         return Ok(Unverified);
     }
 
@@ -207,11 +209,14 @@ fn retry_enter(
         std::thread::sleep(RING_POLL);
         let rows = capture_rows(adapter, pane);
 
-        // A missing or blank capture is not evidence that the draft left the box.
-        if provider == Provider::Codex && rows.trim().is_empty() {
-            return Err(crate::SendUnconfirmed.into());
-        }
         if !swarm::screen::holds(provider, &rows, text) {
+            // A clipped capture can lose the box without the draft ever leaving it.
+            if provider == Provider::Codex
+                && (!swarm::screen::codex_input_ready(&rows)
+                    || codex_question(&rows, &rows).is_some())
+            {
+                return Err(crate::SendUnconfirmed.into());
+            }
             break;
         }
 

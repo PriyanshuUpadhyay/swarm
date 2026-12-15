@@ -161,6 +161,37 @@ function harness(agents: Agent[] = [chair, agent("reviewer", { created_at: 1 }),
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const texts = (lines: { row: Row }[]) => lines.map((l) => l.row.text);
 
+it("keeps an unconfirmed child answer locked across chat switches until the question goes away", async () => {
+  const prompt = { id: "prompt-hash", question: "Run the tests?", choices: ["Yes", "No"] };
+  const { app, snapshot } = harness([chair, agent("reviewer", { provider: "codex", state: "blocked", prompt })]);
+  const attempts: (RequestInfo | URL)[] = [];
+  const api = new Api("test", (path) => {
+    attempts.push(path);
+    return Promise.resolve(Response.json({ error: "Answer unconfirmed", sendUnconfirmed: true }, { status: 409 }));
+  });
+  app.api.action = api.action.bind(api);
+  app.draft.snapshot?.sessions.push(session({ id: "other" }));
+  app.navigation.openChat("chat");
+  const id = paneId("chat", "reviewer");
+  await app.composing.answer(id, prompt, 1);
+
+  app.navigation.openChat("other");
+  const unchanged = app.state.snapshot;
+  if (!unchanged) throw new Error("Missing chat snapshot");
+  app.streaming.applySnapshot(unchanged);
+  app.navigation.openChat("chat");
+  await app.composing.answer(id, prompt, 0);
+  expect(attempts).toEqual(["/api/chat/answer"]);
+
+  // A later question can have the same prompt id, even if the first disappeared while away.
+  app.navigation.openChat("other");
+  snapshot([chair, agent("reviewer")]);
+  snapshot();
+  app.navigation.openChat("chat");
+  await app.composing.answer(id, prompt, 0);
+  expect(attempts).toHaveLength(2);
+});
+
 describe("child columns", () => {
   it("ignores a retired worker's tail when the old response arrives last", async () => {
     let reply!: (response: Response) => void;

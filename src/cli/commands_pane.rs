@@ -200,16 +200,50 @@ pub(crate) fn type_into(
         )
     };
 
-    if typed.is_err() {
-        swarm::store::mark_sent(connection, &session_id, agent_id, None)?;
+    if let Err(error) = typed {
+        return clear_failed_send(connection, &session_id, agent_id, error);
     }
-    if typed.is_ok()
-        && handoff_held(root, &session_id, agent_id, &pane)
+    if handoff_held(root, &session_id, agent_id, &pane)
         && let Err(err) = std::fs::remove_file(handoff_path(root, &session_id, agent_id, &pane))
     {
         eprintln!("swarm: could not release the handoff hold: {err}");
     }
-    typed
+    Ok(())
+}
+
+fn clear_failed_send(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+    agent_id: &str,
+    error: Box<dyn std::error::Error>,
+) -> CliResult {
+    if let Err(cleanup) = swarm::store::mark_sent(connection, session_id, agent_id, None) {
+        // A cleanup error must not make Flow retry text that may already have been sent.
+        if !error.is::<crate::SendUnconfirmed>() {
+            return Err(cleanup);
+        }
+        eprintln!("swarm: could not clear the sent marker: {cleanup}");
+    }
+    Err(error)
+}
+
+#[test]
+fn sent_marker_cleanup_failure_preserves_unconfirmed_send() -> CliResult {
+    let db = swarm::store::open(Path::new(":memory:"))?;
+    let session = swarm::store::create_session(&db, TalkMode::Lane, Path::new("/"), None, None)?;
+    swarm::store::add_agent(&db, &session, "coder", "coder")?;
+    swarm::store::mark_sent(&db, &session, "coder", Some(1))?;
+    db.execute_batch(
+        "CREATE TRIGGER refuse_cleanup BEFORE UPDATE OF sent_at ON agent
+         WHEN NEW.sent_at IS NULL BEGIN SELECT RAISE(ABORT, 'cleanup refused'); END;",
+    )?;
+
+    let result = clear_failed_send(&db, &session, "coder", crate::SendUnconfirmed.into());
+    assert!(
+        matches!(&result, Err(e) if e.is::<crate::SendUnconfirmed>()),
+        "{result:?}"
+    );
+    Ok(())
 }
 
 fn retire_source(

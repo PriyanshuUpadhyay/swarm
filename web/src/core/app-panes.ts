@@ -82,9 +82,13 @@ export class AppPanes {
     for (const chat of [...this.app.chats.values()])
       if (chat.agent !== "chair" && chat.sessionId !== next) {
         this.app.chats.delete(chat.id);
-        this.app.inputs.delete(chat.id);
         this.app.readers.delete(chat.id);
         this.app.pending.delete(chat.key);
+
+        // Only the answer lock outlives a child column, until a snapshot changes its prompt.
+        const answering = this.app.inputs.get(chat.id)?.answering;
+        this.app.inputs.delete(chat.id);
+        if (answering) this.app.composing.input(chat.id).answering = answering;
       }
     this.app.visible.clear();
     this.app.findId = null;

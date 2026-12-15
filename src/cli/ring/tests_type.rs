@@ -34,6 +34,21 @@ mod cases {
     }
 
     #[test]
+    fn flow_followup_refuses_a_codex_question_below_an_old_echo() {
+        let shipped = swarm::adapter::shipped("tmux-swarm").unwrap();
+        let mut adapter = swarm::adapter::parse("tmux-swarm", shipped).unwrap();
+        adapter.list = "echo '%2 codex session=swarm_test_orchestrator'".into();
+        let mut chair = |rows: &str| {
+            adapter.screen = Some(format!("echo '{rows}'"));
+            flow_chair(&adapter, "test", "%2", Provider::Codex).unwrap()
+        };
+
+        assert!(matches!(chair("› "), FlowChair::Ready));
+        let question = "› previous turn\n\n  Which branch should I use?\n\n  enter to submit answer · esc to cancel";
+        assert!(matches!(chair(question), FlowChair::Unverified));
+    }
+
+    #[test]
     fn typed_text_does_not_answer_a_codex_question() {
         let (dir, connection, session) = ring_session(
             "type-question",
@@ -192,6 +207,18 @@ mod cases {
         let (result, log) = delayed_codex_send(hooks, |_| {});
         assert_eq!(log, "ring\n");
         assert!(result.unwrap_err().to_string().contains("send unconfirmed"));
+    }
+
+    #[test]
+    fn clipped_codex_capture_does_not_confirm_a_send() {
+        let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
+        let (result, log) = delayed_codex_send(hooks, |adapter| {
+            adapter.ring = adapter
+                .ring
+                .replace("› $SWARM_TEXT", "  › $SWARM_TEXT\n\n  ? for shortcuts");
+        });
+        assert_eq!(log, "ring\n");
+        assert!(result.unwrap_err().is::<crate::SendUnconfirmed>());
     }
 
     #[test]
