@@ -108,22 +108,22 @@ import Testing
     let delegate = AppDelegate()
     var fullScreen = true
     delegate.model.isFullScreen = { fullScreen }
-    delegate.focus.updateNotification(true)
+    delegate.focusActive = true
     #expect(delegate.shouldHideHUD)
-    delegate.focus.updateNotification(false)
+    delegate.focusActive = false
     #expect(delegate.shouldHideHUD)
-    delegate.focus.updateNotification(true)
+    delegate.focusActive = true
     fullScreen = false
     #expect(delegate.shouldHideHUD)
-    delegate.focus.updateNotification(false)
+    delegate.focusActive = false
     #expect(!delegate.shouldHideHUD)
 }
 
 @MainActor
-@Test func configuredFilterHidesHUDWithoutControlCenterOrNotification() async throws {
+@Test func configuredFilterHidesHUDUntilItsParameterIsAbsent() async throws {
     let delegate = AppDelegate()
-    delegate.focus.filterEnabled = true
-    HUDFocusFilter.monitor { [weak delegate] in delegate?.focus.filterEnabled = $0 }
+    delegate.focusActive = true
+    HUDFocusFilter.monitor { [weak delegate] in delegate?.focusActive = $0 }
 
     // The first poll must release the startup guard even if the system read is still pending.
     HUDFocusFilter.poll()
@@ -133,9 +133,8 @@ import Testing
     filter.hideHUD = true
     _ = try await filter.perform()
     HUDFocusFilter.poll()
-    delegate.focus.updateControlCenter(false)
     #expect(delegate.shouldHideHUD)
-    #expect(delegate.focus.isActive)
+    #expect(delegate.focusActive)
 
     // macOS can supply false for a configured filter. Only an absent parameter ends it.
     filter.hideHUD = false
@@ -143,38 +142,6 @@ import Testing
     #expect(delegate.shouldHideHUD)
     _ = try await HUDFocusFilter().perform()
     #expect(!delegate.shouldHideHUD)
-}
-
-@Test func focusStateCombinesControlCenterAndNotificationsWithoutFalseHides() {
-    // "When Active" (18 or unset) reflects the Focus status item; "Always Show" (2) and "Don't Show" (8) are unknown.
-    #expect(DoNotDisturbState.controlCenterActive(focusModesSetting: 18, statusItemVisible: true) == true)
-    #expect(DoNotDisturbState.controlCenterActive(focusModesSetting: 18, statusItemVisible: false) == false)
-    #expect(DoNotDisturbState.controlCenterActive(focusModesSetting: nil, statusItemVisible: true) == true)
-    #expect(DoNotDisturbState.controlCenterActive(focusModesSetting: 2, statusItemVisible: true) == nil)
-    #expect(DoNotDisturbState.controlCenterActive(focusModesSetting: 8, statusItemVisible: false) == nil)
-
-    // Notification-only mode: a false Control Center poll does not undo an active notification.
-    var focus = DoNotDisturbState()
-    focus.updateControlCenter(false)
-    #expect(!focus.isActive)
-    focus.updateNotification(true)
-    #expect(focus.isActive)
-    focus.updateControlCenter(false)
-    #expect(focus.isActive)
-    focus.updateNotification(false)
-    #expect(!focus.isActive)
-
-    // Control Center transition from true to false clears a missed disabled notification.
-    focus.updateNotification(true)
-    focus.updateControlCenter(true)
-    #expect(focus.isActive)
-    focus.updateControlCenter(false)
-    #expect(!focus.isActive)
-
-    // Always-show Control Center (nil) never hides the HUD on its own.
-    var alwaysShow = DoNotDisturbState()
-    alwaysShow.updateControlCenter(nil)
-    #expect(!alwaysShow.isActive)
 }
 
 @MainActor
