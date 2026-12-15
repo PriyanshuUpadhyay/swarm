@@ -29,7 +29,36 @@ def globs_of(text):
 
 
 EXCEPTIONS_HEADING = "## Exceptions (do not flag)"
-EXCEPTIONS_SECTION = re.compile(r"(?ims)^##\s+Exceptions\s*\(do not flag\)\s*$(.*?)(?=^#{1,2}\s|\Z)")
+FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+SECTION_HEAD = re.compile(r"^#{1,2}\s")
+
+
+def _split_exceptions(text):
+    """Split markdown text into (non-exception text, non-empty exception section bodies), ignoring fenced code."""
+    kept, blocks, current, fence = [], [], None, None
+
+    def flush():
+        if current is not None and (body := "\n".join(current).strip()):
+            blocks.append(body)
+
+    for line in text.splitlines():
+        if fence:
+            if fence.match(line):
+                fence = None
+        elif (m := FENCE_OPEN.match(line)) and (m.group(1)[0] == "~" or "`" not in m.group(2)):
+            fence = re.compile(rf"^[ ]{{0,3}}{re.escape(m.group(1)[0])}{{{len(m.group(1))},}}[ \t]*$")
+        elif line.rstrip() == EXCEPTIONS_HEADING:
+            flush()
+            current = []
+            continue
+        elif current is not None and SECTION_HEAD.match(line):
+            flush()
+            current = None
+
+        (kept if current is None else current).append(line)
+
+    flush()
+    return "\n".join(kept), blocks
 
 
 def load_rules(files, repo_files=()):
@@ -39,7 +68,7 @@ def load_rules(files, repo_files=()):
     for f in files:
         aspect = "repo" if f in repo_files else "lens" if f.name == "lens.md" else "lang"
         default = ["**/*"]
-        text_body = EXCEPTIONS_SECTION.sub("", f.read_text(encoding="utf-8"))
+        text_body, _ = _split_exceptions(f.read_text(encoding="utf-8"))
 
         for line in text_body.splitlines():
             head = re.match(r"^Files: `([^`]+)`", line)
@@ -63,10 +92,9 @@ def load_rules(files, repo_files=()):
 
 
 def exceptions_of(files):
-    """Collect `## Exceptions (do not flag)` sections from repo/taste rule files so every seat sees them in rules.md."""
-    chunks = [body for f in files for m in EXCEPTIONS_SECTION.finditer(f.read_text(encoding="utf-8"))
-              if (body := m.group(1).strip())]
-    return "\n\n".join(chunks)
+    """Return the formatted exceptions section from repo/taste rule files, or '' when none exist."""
+    chunks = [body for f in files for body in _split_exceptions(f.read_text(encoding="utf-8"))[1]]
+    return f"\n{EXCEPTIONS_HEADING}\n\n" + "\n\n".join(chunks) + "\n" if chunks else ""
 
 
 

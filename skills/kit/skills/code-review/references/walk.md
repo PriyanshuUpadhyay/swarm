@@ -74,10 +74,12 @@ ready step. Each step file's line 1 is `Status: open | done <rev> | skipped <rea
    map explains and leaves judging to step 03. Findings belong to step 03.
 3. **Check.** Run check mode on `<Base>..<Head>` from `01-scope.md`, or `local` for a local
    target, with `--parent-loop review-walk:<run>`, where `<run>` is this walk run's folder name.
-   In a new round, add `--patch <run>/since-view.patch`, which holds what changed since
-   view and the whole diff of each file new to you; if `since-view.patch` is empty, mark
-   `03-check.md` `Status: skipped unchanged since view` (do not run `done` on it) so step 04 can
-   still run. Follow check mode to its verdict. Line 3 of
+   When `01-scope.md` names a prior run (`Previous run:` is not `none`), add
+   `--patch <run>/since-view.patch`, which holds what changed since view and the whole diff of
+   each file new to you; if `since-view.patch` is empty in that repeat round (no file changed since
+   view and no file is new to you), mark `03-check.md` `Status: skipped unchanged since view` (do
+   not run `done` on it) so step 04 can still run. When `Previous run: none`, run check mode on the
+   full range without `--patch`. Follow check mode to its verdict. Line 3 of
    `03-check.md` is line 3 of its `03-verdict.md`, and line 4 is `Run: <its run folder>`, relative
    to the repo root. An `INCOMPLETE` or `STALE` verdict keeps this step open. `status` prints a problem when
    the map skips a file or names one twice, or when line 3 does not match a done check run

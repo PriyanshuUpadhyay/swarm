@@ -13,7 +13,7 @@ def test_repo_exceptions_and_schema_c9():
 
         rules = Path.home() / ".review-check" / "rules" / "lens-exc.md"
         rules.parent.mkdir(parents=True, exist_ok=True)
-        rules.write_text("## Exceptions (do not flag)\n\n- `C-1` Coordinator classes are deliberate.\n",
+        rules.write_text("## Exceptions (do not flag)\n\n~~~sh\n# Expected in CI\n~~~\n\n- `C-1` Coordinator classes are deliberate.\n",
                          encoding="utf-8")
         rc.start(f"{base}..{head}")
 
@@ -21,10 +21,11 @@ def test_repo_exceptions_and_schema_c9():
         units = {u["file"]: u["id"] for u in json.loads((run / "units.json").read_text(encoding="utf-8"))}
         checklist = load_checklist(run)
         seats = json.loads((run / "checklist.json").read_text(encoding="utf-8"))["seats"]
+        rules_md = (run / "rules.md").read_text(encoding="utf-8")
 
         assert "repo" not in seats, f"exceptions must not create a repo seat: {seats}"
         assert checklist[units["service.ts"]]["owners"]["C-1"] == "lens", checklist[units["service.ts"]]["owners"]
-        assert "Coordinator classes are deliberate." in (run / "rules.md").read_text(encoding="utf-8")
+        assert "## Exceptions (do not flag)" in rules_md and "Coordinator classes are deliberate." in rules_md
         for schema in ("orders.proto", "rpc/orders.capnp", "schema/openapi.yaml"):
             assert "C-9" in checklist[units[schema]]["rules"], (schema, checklist[units[schema]])
             assert "C-1" not in checklist[units[schema]]["rules"], (schema, checklist[units[schema]])
