@@ -70,7 +70,15 @@ pub fn render(provider: &str, context: Option<&str>) -> String {
         ("claude", None) => String::new(),
         ("codex", Some(context)) => serde_json::json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}).to_string() + "\n",
         ("codex", None) => "{}\n".into(),
-        (_, context) => serde_json::json!({"injectSteps": context.map(|context| vec![serde_json::json!({"ephemeralMessage": context})]).unwrap_or_default()}).to_string() + "\n",
+        (_, context) => {
+            serde_json::json!({
+                "injectSteps": context
+                    .map(|context| vec![serde_json::json!({"systemMessage": {"systemMessage": context}})])
+                    .unwrap_or_default()
+            })
+            .to_string()
+                + "\n"
+        }
     }
 }
 
