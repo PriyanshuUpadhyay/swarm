@@ -248,28 +248,78 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "/pump and /resend-pr routes and Authorization: Bearer format must stay synced between probe.rs and bridge.py"
     );
 
+    let policy_rs = include_str!("resend_policy.rs");
     let queue_resend_py = std::fs::read_to_string(assets_dir.join("flow_queue_resend.py")).unwrap();
-    for status in super::db::RESENDABLE_THREAD_STATUSES {
+    for val in super::resend_policy::RESENDABLE_THREAD_STATUSES
+        .iter()
+        .chain(super::resend_policy::RESENDABLE_EXIT_DISPOSITIONS)
+    {
         assert!(
-            queue_resend_py.contains(&format!("\"{status}\"")),
-            "flow_queue_resend.py missing resendable thread status {status}"
-        );
-    }
-    for disp in super::db::RESENDABLE_EXIT_DISPOSITIONS {
-        assert!(
-            queue_resend_py.contains(&format!("\"{disp}\"")),
-            "flow_queue_resend.py missing resendable exit disposition {disp}"
+            queue_resend_py.contains(&format!("\"{val}\"")),
+            "flow_queue_resend.py missing resendable value {val}"
         );
     }
 
+    let queue_py = std::fs::read_to_string(assets_dir.join("flow_queue.py")).unwrap();
+    assert!(
+        queue_py.contains(&format!(
+            "f\"{}{{",
+            super::resend_policy::START_CONFIRMATION_PREFIX
+        )) && queue_py.contains("'{}'"),
+        "start_confirmation prefix and empty payload sentinel must stay synced between resend_policy.rs and flow_queue.py"
+    );
+
+    assert!(
+        bridge_py.contains("project_cwd=self.project_cwd()")
+            && bridge_py.contains("repository=self.repo()")
+            && policy_rs.contains("\"project_cwd\"")
+            && policy_rs.contains("\"repository\""),
+        "archived payload workspace keys must stay synced between bridge.py and resend_policy.rs"
+    );
+
+    let links_py = std::fs::read_to_string(assets_dir.join("flow_links.py")).unwrap();
+    assert!(
+        links_py.contains("f\"{cwd}\\0{repo}\"")
+            && store_py.contains("'verified_workspace'")
+            && policy_rs.contains("'verified_workspace'")
+            && super::resend_policy::workspace_id("/tmp/ws", "acme/demo").len() == 64,
+        "workspace_id formula and verified_workspace meta key must stay synced between Python and resend_policy.rs"
+    );
+
+    // Pin 3-tier resend timeout chain: gh fetch < Rust bridge wait < web client abort.
+    let gh_timeout: u64 = github_py
+        .lines()
+        .find_map(|l| l.strip_prefix("RESEND_GH_TIMEOUT_SECS = "))
+        .and_then(|s| s.trim().parse().ok())
+        .expect("RESEND_GH_TIMEOUT_SECS in flow_github.py");
+    let feed_ts = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/core/flow-feed.ts"),
+    )
+    .unwrap();
+
+    let web_timeout_ms: u64 = feed_ts
+        .lines()
+        .find_map(|l| l.strip_prefix("const RESEND_TIMEOUT_MS = "))
+        .and_then(|s| s.trim().trim_end_matches(';').replace('_', "").parse().ok())
+        .expect("RESEND_TIMEOUT_MS in web/src/core/flow-feed.ts");
+    assert!(
+        gh_timeout < super::setup::RESEND_PR_TIMEOUT_SECS
+            && super::setup::RESEND_PR_TIMEOUT_SECS * 1000 < web_timeout_ms,
+        "resend timeouts must stay ordered: gh({gh_timeout}s) < server({}s) < web({web_timeout_ms}ms)",
+        super::setup::RESEND_PR_TIMEOUT_SECS
+    );
+
     assert!(
         github_py.contains("f\"{item_key}:{head_oid[:12]}\"")
-            && super::db::github_pr_item_key_from_event_key("github_pr:42:abcdef012345").as_deref()
-                == Some("github_pr:42")
-            && super::db::github_pr_item_key_from_event_key("github_pr:42@ws:abcdef012345")
+            && super::resend_policy::github_pr_item_key_from_event_key("github_pr:42:abcdef012345")
                 .as_deref()
+                == Some("github_pr:42")
+            && super::resend_policy::github_pr_item_key_from_event_key(
+                "github_pr:42@ws:abcdef012345"
+            )
+            .as_deref()
                 == Some("github_pr:42@ws"),
-        "GitHub PR event_key format must stay synced between flow_github.py and db.rs"
+        "GitHub PR event_key format must stay synced between flow_github.py and resend_policy.rs"
     );
 
     // 4. FlowConfig JSON contains every key read by bridge.py and flow_rules.py.

@@ -2,7 +2,7 @@
 
 use super::StepError;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -11,7 +11,8 @@ use swarm::process::{Limit, Outcome};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const AUTODETECT_TIMEOUT: Duration = Duration::from_secs(12);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
-const RESEND_PR_TIMEOUT: Duration = Duration::from_secs(18);
+pub(in crate::serve::flow) const RESEND_PR_TIMEOUT_SECS: u64 = 18;
+const RESEND_PR_TIMEOUT: Duration = Duration::from_secs(RESEND_PR_TIMEOUT_SECS);
 const HEALTH_MAX_BYTES: usize = 4096;
 
 pub(in crate::serve::flow) fn probe_enabled() -> bool {
@@ -42,8 +43,12 @@ fn bridge_addr(host: &str, port: u16) -> Option<SocketAddr> {
 }
 
 enum BridgePostError {
-    NotLoopbackOrUnreachable,
-    TimedOutOrIncomplete,
+    InvalidHost,
+    NonLoopbackHost,
+    ConnectFailed,
+    WriteFailed,
+    TimedOut,
+    ReadFailed,
 }
 
 fn send_bridge_request_strict(
@@ -52,13 +57,13 @@ fn send_bridge_request_strict(
     timeout: Duration,
 ) -> Result<String, BridgePostError> {
     let deadline = Instant::now() + timeout;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|_| BridgePostError::NotLoopbackOrUnreachable)?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, timeout).map_err(|_| BridgePostError::ConnectFailed)?;
 
     let _ = stream.set_write_timeout(Some(timeout));
     stream
         .write_all(req.as_bytes())
-        .map_err(|_| BridgePostError::TimedOutOrIncomplete)?;
+        .map_err(|_| BridgePostError::WriteFailed)?;
 
     // Read headers and body across separate writes under one total wall-clock deadline.
     let mut buf = Vec::new();
@@ -66,25 +71,24 @@ fn send_bridge_request_strict(
 
     while buf.len() < HEALTH_MAX_BYTES {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(BridgePostError::TimedOutOrIncomplete);
+            return Err(BridgePostError::TimedOut);
         };
         if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
-            return Err(BridgePostError::TimedOutOrIncomplete);
+            return Err(BridgePostError::TimedOut);
         }
 
         let cap = (HEALTH_MAX_BYTES - buf.len()).min(chunk.len());
         match stream.read(&mut chunk[..cap]) {
             Ok(0) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(_) => return Err(BridgePostError::TimedOutOrIncomplete),
+            Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err(BridgePostError::TimedOut);
+            }
+            Err(_) => return Err(BridgePostError::ReadFailed),
         }
     }
 
     Ok(String::from_utf8_lossy(&buf).into_owned())
-}
-
-fn send_bridge_request(addr: SocketAddr, req: &str) -> Option<String> {
-    send_bridge_request_strict(addr, req, HEALTH_TIMEOUT).ok()
 }
 
 fn post_bridge_loopback(
@@ -95,19 +99,16 @@ fn post_bridge_loopback(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<String, BridgePostError> {
-    let Some(addr) = bridge_addr(host, port).filter(|a| a.ip().is_loopback()) else {
-        return Err(BridgePostError::NotLoopbackOrUnreachable);
-    };
+    let addr = bridge_addr(host, port).ok_or(BridgePostError::InvalidHost)?;
+    if !addr.ip().is_loopback() {
+        return Err(BridgePostError::NonLoopbackHost);
+    }
 
-    let req = match body {
-        Some(json_body) => format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
-            json_body.len()
-        ),
-        None => format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        ),
-    };
+    let payload = body.unwrap_or("");
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
 
     send_bridge_request_strict(addr, &req, timeout)
 }
@@ -117,7 +118,8 @@ pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool
         return false;
     };
     let req = format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-    send_bridge_request(addr, &req)
+    send_bridge_request_strict(addr, &req, HEALTH_TIMEOUT)
+        .ok()
         .is_some_and(|reply| reply.contains("200 OK") && reply.contains("\"mode\": \"swarm\""))
 }
 
@@ -133,6 +135,35 @@ pub(in crate::serve::flow) enum BridgeResendError {
     Failed(String),
 }
 
+impl From<BridgePostError> for BridgeResendError {
+    fn from(err: BridgePostError) -> Self {
+        match err {
+            BridgePostError::InvalidHost => {
+                Self::Failed("Flow bridge listen address is invalid.".into())
+            }
+            BridgePostError::NonLoopbackHost => Self::Failed(
+                "Flow bridge listen_host must be a loopback address to resend PRs.".into(),
+            ),
+            BridgePostError::ConnectFailed => Self::Unavailable(
+                "Local Flow bridge is not running. Start it in Setup to resend GitHub PR events."
+                    .into(),
+            ),
+
+            BridgePostError::WriteFailed => {
+                Self::Failed("Could not send resend request to the local Flow bridge.".into())
+            }
+            BridgePostError::TimedOut => Self::Failed(
+                "Timed out waiting for the Flow bridge to finish resending. Refresh Flow to check the dispatch queue."
+                    .into(),
+            ),
+            BridgePostError::ReadFailed => Self::Failed(
+                "Lost connection while reading Flow bridge resend response. Refresh Flow to check the dispatch queue."
+                    .into(),
+            ),
+        }
+    }
+}
+
 pub(in crate::serve::flow) fn request_bridge_resend_pr(
     host: &str,
     port: u16,
@@ -141,15 +172,13 @@ pub(in crate::serve::flow) fn request_bridge_resend_pr(
     item_key: &str,
     event_key: Option<&str>,
 ) -> Result<(), BridgeResendError> {
-    let mut payload = json!({
+    let body = json!({
         "pr_number": pr_number,
         "item_key": item_key,
-    });
-    if let Some(ev) = event_key {
-        payload["event_key"] = json!(ev);
-    }
+        "event_key": event_key,
+    })
+    .to_string();
 
-    let body = payload.to_string();
     let reply = post_bridge_loopback(
         host,
         port,
@@ -157,17 +186,7 @@ pub(in crate::serve::flow) fn request_bridge_resend_pr(
         token,
         Some(&body),
         RESEND_PR_TIMEOUT,
-    )
-    .map_err(|err| match err {
-        BridgePostError::NotLoopbackOrUnreachable => BridgeResendError::Unavailable(
-            "Local Flow bridge is not running. Start it in Setup to resend older GitHub PR events."
-                .into(),
-        ),
-        BridgePostError::TimedOutOrIncomplete => BridgeResendError::Failed(
-            "Timed out waiting for the Flow bridge to finish resending. Refresh Flow to check the dispatch queue."
-                .into(),
-        ),
-    })?;
+    )?;
 
     let status_code = reply
         .lines()

@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from flow_clients import SOURCE_GITHUB_PR
 
 if TYPE_CHECKING:
-    from bridge import Bridge
     from flow_queue import DispatchQueue
 
 RESENDABLE_THREAD_STATUSES = ("start_failed", "ended_empty", "missing")
@@ -28,19 +26,6 @@ class ResendRefused(Exception):
         self.message = message
 
 
-def build_payload_json(bridge: Bridge, payload: Any) -> str:
-    """Serialize a dispatch payload with the active workspace and delivery scope."""
-    return json.dumps(
-        dict(
-            payload,
-            project_cwd=bridge.project_cwd(),
-            repository=bridge.repo(),
-            delivery_scope=bridge.delivery_scope(),
-        ),
-        ensure_ascii=False,
-    )
-
-
 def insert_queue_and_archive(
     conn: sqlite3.Connection,
     *,
@@ -55,6 +40,7 @@ def insert_queue_and_archive(
     ready_after: int,
 ) -> None:
     """Insert a dispatch_queue row, mirror its payload to dispatch_archive, and bound retention."""
+
     conn.execute(
         "INSERT INTO dispatch_queue("
         "item_key, event_key, source, title, status, payload_json, "
@@ -64,19 +50,31 @@ def insert_queue_and_archive(
     )
 
     conn.execute(
-        "INSERT OR REPLACE INTO dispatch_archive("
+        "INSERT INTO dispatch_archive("
         "event_key, item_key, source, title, payload_json, archived_unix_secs"
-        ") VALUES(?, ?, ?, ?, ?, ?)",
+        ") VALUES(?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(event_key) DO UPDATE SET "
+        "item_key = excluded.item_key, source = excluded.source, title = excluded.title, "
+        "payload_json = excluded.payload_json, archived_unix_secs = excluded.archived_unix_secs",
         (event_key, item_key, source, title, payload_json, now),
     )
 
+    # Bound stored payloads while keeping empty-payload uncertain-dismissal tombstones intact.
     conn.execute(
-        "DELETE FROM dispatch_archive WHERE event_key IN ("
-        "SELECT event_key FROM dispatch_archive "
+        "DELETE FROM dispatch_archive WHERE payload_json != '' AND event_key IN ("
+        "SELECT event_key FROM dispatch_archive WHERE payload_json != '' "
         "ORDER BY archived_unix_secs DESC, event_key DESC LIMIT -1 OFFSET ?"
         ")",
         (ARCHIVE_MAX_ROWS,),
     )
+
+
+def _is_tombstoned(conn: sqlite3.Connection, event_key: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM dispatch_archive WHERE event_key = ? AND payload_json = '' LIMIT 1",
+        (event_key,),
+    ).fetchone()
+    return row is not None
 
 
 def validate_pr_resend(
@@ -121,6 +119,8 @@ def validate_pr_resend(
             raise ResendRefused(409, "PR fallback resend only applies to GitHub PR events.")
         if ev["disposition"] not in RESENDABLE_EXIT_DISPOSITIONS:
             raise ResendRefused(409, f"Cannot resend event in status '{ev['disposition']}'.")
+        if _is_tombstoned(conn, event_key):
+            raise ResendRefused(409, "Confirmed dismissal of an uncertain hold cannot be resent.")
         return None
 
     if thread is None:
@@ -144,13 +144,16 @@ def requeue_github_pr(
     now_unix_secs: float | None,
 ) -> str:
     """Atomically re-verify eligibility, clear failed-thread gates, and queue the PR."""
+
     now = int(time.time()) if now_unix_secs is None else int(now_unix_secs)
     with store.write_tx() as conn:
         already = validate_pr_resend(conn, item_key, exit_event_key)
         if already == STATUS_ALREADY_QUEUED:
             return STATUS_ALREADY_QUEUED
+        if _is_tombstoned(conn, head_event_key):
+            raise ResendRefused(409, "This PR head was dismissed as an uncertain hold and cannot be resent.")
 
-        # Thread existence and resendable status were validated above in this IMMEDIATE transaction.
+        # Thread, when present, was validated as resendable above in this IMMEDIATE transaction.
         conn.execute(
             "UPDATE threads SET github_head_oid = NULL, swarm_session_id = '' WHERE item_key = ?",
             (item_key,),

@@ -27,7 +27,6 @@ from flow_clients import (
     reply_hash,
 )
 from flow_queue import DISPATCH_BATCH_SIZE
-from flow_queue_resend import build_payload_json
 
 if TYPE_CHECKING:
     from bridge import Bridge
@@ -129,7 +128,7 @@ def enqueue_dispatch(
         event_key=event_key,
         source=source,
         title=title,
-        payload_json=build_payload_json(bridge, payload),
+        payload_json=bridge.dispatch_payload_json(payload),
         debounce_secs=debounce_secs,
         debounce_max_secs=debounce_max_secs,
         now_unix_secs=now,

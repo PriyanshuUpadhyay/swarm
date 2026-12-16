@@ -7,6 +7,7 @@ const MAX_BACKOFF_MS = 60_000;
 const AGE_REFRESH_SECS = 30;
 const READ_TIMEOUT_MS = 5_000;
 const WRITE_TIMEOUT_MS = 15_000;
+// Must stay above server RESEND_PR_TIMEOUT_SECS (18 s, src/serve/flow/setup/probe.rs) plus pump nudge; pinned in contract_tests.rs.
 const RESEND_TIMEOUT_MS = 28_000;
 const SETUP_READ_TIMEOUT_MS = 15_000;
 const SETUP_STEP_TIMEOUT_MS = 35_000;

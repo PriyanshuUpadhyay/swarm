@@ -8,7 +8,7 @@ import subprocess
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import SOURCE_GITHUB_PR, SUBPROCESS_TIMEOUT_SECS, sanitize_untrusted, truncate_text, wrap_untrusted
-from flow_queue_resend import ResendRefused, STATUS_ALREADY_QUEUED, build_payload_json, check_pr_resend, requeue_github_pr
+from flow_queue_resend import ResendRefused, STATUS_ALREADY_QUEUED, check_pr_resend, requeue_github_pr
 from flow_rules import (
     DEFAULT_PR_DEBOUNCE_MAX_SECS,
     DEFAULT_PR_DEBOUNCE_SECS,
@@ -221,10 +221,8 @@ def resend_github_pr(
     event_key: str | None = None,
     now_unix_secs: float | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Re-fetch a pre-archive failed GitHub PR and queue it immediately for dispatch."""
+    """Re-fetch a failed GitHub PR and queue it immediately for dispatch."""
     bridge.reload_config_if_changed()
-    if pr_number <= 0:
-        return 400, {"error": "Invalid pr_number."}
     if not bridge.repo():
         return 409, {"error": "GitHub repository is not configured."}
     if bridge.scoped_key(f"{SOURCE_GITHUB_PR}:{pr_number}") != item_key:
@@ -263,7 +261,7 @@ def resend_github_pr(
 
         _, _, head_event_key = _pr_event_key(bridge, pr)
         title, payload = _build_pr_payload(bridge, pr, "manual resend")
-        payload_json = build_payload_json(bridge, payload)
+        payload_json = bridge.dispatch_payload_json(payload)
 
         try:
             result = requeue_github_pr(

@@ -163,6 +163,18 @@ class Bridge:
             slack.get("workspace_url"), slack.get("draft_dm_channel_id"),
         ])
 
+    def dispatch_payload_json(self, payload: Any) -> str:
+        """Serialize a dispatch payload with the active workspace and delivery scope."""
+        return json.dumps(
+            dict(
+                payload,
+                project_cwd=self.project_cwd(),
+                repository=self.repo(),
+                delivery_scope=self.delivery_scope(),
+            ),
+            ensure_ascii=False,
+        )
+
     def scoped_key(self, key: str) -> str:
         scope = workspace_id(self.project_cwd(), self.repo())
         return key if scope == self.original_workspace else f"{key}@{scope}"

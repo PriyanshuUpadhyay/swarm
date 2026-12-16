@@ -1,12 +1,12 @@
 //! SQLite write actions (`dismiss`, `resend`) on the Flow `dispatch_queue` table.
 
-use super::db::{
-    PENDING_STATUS, RESENDABLE_EXIT_DISPOSITIONS, RESENDABLE_THREAD_STATUSES,
-    START_CONFIRMATION_PREFIX, db_err, github_pr_item_key_from_event_key,
-    github_pr_number_from_key, has_table, saved_payload_sql, thread_pr_number,
+use super::db::{PENDING_STATUS, db_err};
+use super::resend_policy::{
+    FlowTables, RESENDABLE_EXIT_DISPOSITIONS, RESENDABLE_THREAD_STATUSES,
+    START_CONFIRMATION_PREFIX, github_pr_item_key_from_event_key, github_pr_number_from_key,
+    item_in_flight_status_sql, payload_matches_workspace, saved_payload_sql, thread_pr_number,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
-use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
 
@@ -56,59 +56,42 @@ fn open_rw(db_path: &Path) -> Result<Connection, QueueActionError> {
     Ok(conn)
 }
 
-fn table_present(tx: &Transaction<'_>, name: &str) -> Result<bool, QueueActionError> {
-    has_table(tx, name).map_err(|e| QueueActionError::Db(db_err("inspect Flow schema", e)))
-}
-
-fn item_in_flight(
-    tx: &Transaction<'_>,
-    item_key: &str,
-    has_attempts: bool,
-) -> Result<Option<String>, QueueActionError> {
-    let queued: Option<String> = tx
-        .query_row(
-            &format!(
-                "SELECT {PENDING_STATUS} FROM dispatch_queue WHERE item_key = ?1 \
-                 ORDER BY (status = 'uncertain') DESC LIMIT 1"
-            ),
-            [item_key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| QueueActionError::Db(db_err("read Flow queue item", e)))?;
-    if queued.is_some() {
-        return Ok(queued);
-    }
-
-    if has_attempts {
-        let resuming: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM dispatch_attempts WHERE resume_item_key = ?1 LIMIT 1",
-                [item_key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| QueueActionError::Db(db_err("read Flow resume hold", e)))?;
-        if resuming.is_some() {
-            return Ok(Some("dispatching".into()));
-        }
-    }
-
-    Ok(None)
-}
-
 fn guard_item_in_flight(
     tx: &Transaction<'_>,
     item_key: &str,
-    has_attempts: bool,
+    tables: &FlowTables,
 ) -> Result<Option<ResendOutcome>, QueueActionError> {
-    match item_in_flight(tx, item_key, has_attempts)?.as_deref() {
+    let expr = item_in_flight_status_sql("?1", tables);
+    let state: Option<String> = tx
+        .query_row(&format!("SELECT {expr}"), [item_key], |row| row.get(0))
+        .map_err(|e| QueueActionError::Db(db_err("read Flow in-flight state", e)))?;
+
+    match state.as_deref() {
         Some("uncertain") => Err(QueueActionError::Conflict(
             "This item has an unconfirmed event in the dispatch queue.".into(),
         )),
         Some(_) => Ok(Some(ResendOutcome::AlreadyQueued)),
         None => Ok(None),
     }
+}
+
+fn is_tombstoned(
+    tx: &Transaction<'_>,
+    tables: &FlowTables,
+    event_key: &str,
+) -> Result<bool, QueueActionError> {
+    if !tables.archive {
+        return Ok(false);
+    }
+
+    tx.query_row(
+        "SELECT 1 FROM dispatch_archive WHERE event_key = ?1 AND payload_json = '' LIMIT 1",
+        [event_key],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|row| row.is_some())
+    .map_err(|e| QueueActionError::Db(db_err("read Flow archive tombstone", e)))
 }
 
 fn read_archived_row(
@@ -142,21 +125,11 @@ fn check_archived_workspace(
     payload_json: &str,
     active_workspace: Option<(&str, &str)>,
 ) -> Result<(), QueueActionError> {
-    let Some((project_cwd, repo)) = active_workspace else {
-        return Ok(());
-    };
-    let Ok(parsed) = serde_json::from_str::<Value>(payload_json) else {
-        return Ok(());
-    };
-
-    let saved_cwd = parsed["project_cwd"].as_str();
-    let saved_repo = parsed["repository"].as_str();
-    if saved_cwd.is_some_and(|cwd| cwd != project_cwd) || saved_repo.is_some_and(|r| r != repo) {
+    if !payload_matches_workspace(payload_json, active_workspace) {
         return Err(QueueActionError::Conflict(
             "This event belongs to a different Flow workspace or repository.".into(),
         ));
     }
-
     Ok(())
 }
 
@@ -165,19 +138,21 @@ fn enqueue_archived_row(
     row: &ArchivedRow,
     now_unix_secs: i64,
 ) -> Result<(), QueueActionError> {
+    let params = rusqlite::params![
+        row.item_key,
+        row.event_key,
+        row.source,
+        row.title,
+        row.payload_json,
+        now_unix_secs,
+    ];
+
     tx.execute(
         "INSERT INTO dispatch_queue \
          (item_key, event_key, source, title, status, payload_json, \
           first_seen_unix_secs, updated_unix_secs, ready_after_unix_secs) \
          VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?6, ?6)",
-        rusqlite::params![
-            row.item_key,
-            row.event_key,
-            row.source,
-            row.title,
-            row.payload_json,
-            now_unix_secs,
-        ],
+        params,
     )
     .map_err(|e| QueueActionError::Db(db_err("requeue Flow event", e)))?;
 
@@ -195,17 +170,26 @@ fn sync_archive_on_dismiss(
     event_key: &str,
     uncertain: bool,
 ) -> Result<(), QueueActionError> {
-    if !table_present(tx, "dispatch_archive")? {
+    if !tx
+        .table_exists(None, "dispatch_archive")
+        .map_err(|e| QueueActionError::Db(db_err("inspect Flow schema", e)))?
+    {
         return Ok(());
     }
 
-    // Confirmed dismissal of an uncertain hold must never remain replayable.
-    if uncertain || event_key.starts_with(START_CONFIRMATION_PREFIX) {
+    // Confirmed dismissal of an uncertain hold writes an empty-payload tombstone so neither
+    // archive replay nor GitHub PR fallback can re-trigger the dismissed hold.
+    if uncertain {
         tx.execute(
-            "DELETE FROM dispatch_archive WHERE event_key = ?1",
+            "INSERT INTO dispatch_archive \
+             (event_key, item_key, source, title, payload_json, archived_unix_secs) \
+             SELECT event_key, item_key, source, title, '', updated_unix_secs \
+             FROM dispatch_queue WHERE event_key = ?1 \
+             ON CONFLICT(event_key) DO UPDATE SET \
+             payload_json = '', archived_unix_secs = excluded.archived_unix_secs",
             [event_key],
         )
-        .map_err(|e| QueueActionError::Db(db_err("purge archived Flow hold", e)))?;
+        .map_err(|e| QueueActionError::Db(db_err("tombstone dismissed Flow hold", e)))?;
         return Ok(());
     }
 
@@ -234,7 +218,10 @@ pub(super) fn dismiss_queued_event(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| QueueActionError::Db(db_err("start Flow write transaction", e)))?;
 
-    if !table_present(&tx, "dispatch_queue")? {
+    if !tx
+        .table_exists(None, "dispatch_queue")
+        .map_err(|e| QueueActionError::Db(db_err("inspect Flow schema", e)))?
+    {
         return Err(QueueActionError::NotFound);
     }
 
@@ -296,37 +283,10 @@ pub(super) fn dismiss_queued_event(
     }
 }
 
-fn check_pr_thread_for_exit(
-    tx: &Transaction<'_>,
-    item_key: &str,
-) -> Result<bool, QueueActionError> {
-    let status: Option<String> = tx
-        .query_row(
-            "SELECT status FROM threads WHERE item_key = ?1",
-            [item_key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| QueueActionError::Db(db_err("read Flow chat row", e)))?;
-
-    let Some(status) = status else {
-        return Ok(false);
-    };
-
-    if !RESENDABLE_THREAD_STATUSES.contains(&status.as_str()) {
-        return Err(QueueActionError::Conflict(format!(
-            "Cannot resend PR event while its chat is in status '{status}'."
-        )));
-    }
-
-    Ok(true)
-}
-
 fn resend_by_event_key(
     tx: &Transaction<'_>,
     event_key: &str,
-    has_archive: bool,
-    has_attempts: bool,
+    tables: &FlowTables,
     active_workspace: Option<(&str, &str)>,
     now_unix_secs: i64,
 ) -> Result<ResendOutcome, QueueActionError> {
@@ -374,45 +334,45 @@ fn resend_by_event_key(
         )));
     }
 
-    if has_archive
+    if is_tombstoned(tx, tables, event_key)? {
+        return Err(QueueActionError::Conflict(
+            "Confirmed dismissal of an uncertain hold cannot be resent.".into(),
+        ));
+    }
+
+    // GitHub PR resends always go through the bridge to verify open/draft/repo state and current head.
+    if source == "github_pr" {
+        if let (Some(pr_number), Some(item_key)) = (
+            github_pr_number_from_key(event_key),
+            github_pr_item_key_from_event_key(event_key),
+        ) {
+            if let Some(early) = guard_item_in_flight(tx, &item_key, tables)? {
+                return Ok(early);
+            }
+
+            return Ok(ResendOutcome::NeedsGithubPrFallback {
+                pr_number,
+                item_key,
+                event_key: Some(event_key.to_owned()),
+            });
+        }
+
+        return Err(QueueActionError::Conflict(
+            "Cannot identify the GitHub PR number for this event.".into(),
+        ));
+    }
+
+    if tables.archive
         && let Some(archived) =
             read_archived_row(tx, "event_key = ?1", event_key, "read archived Flow event")?
     {
-        if let Some(early) = guard_item_in_flight(tx, &archived.item_key, has_attempts)? {
+        if let Some(early) = guard_item_in_flight(tx, &archived.item_key, tables)? {
             return Ok(early);
         }
 
         check_archived_workspace(&archived.payload_json, active_workspace)?;
-
-        if archived.source == "github_pr" && check_pr_thread_for_exit(tx, &archived.item_key)? {
-            tx.execute(
-                "UPDATE threads SET github_head_oid = NULL, swarm_session_id = '' WHERE item_key = ?1",
-                [&archived.item_key],
-            )
-            .map_err(|e| QueueActionError::Db(db_err("reset failed Flow chat state", e)))?;
-        }
-
         enqueue_archived_row(tx, &archived, now_unix_secs)?;
         return Ok(ResendOutcome::Enqueued);
-    }
-
-    if source == "github_pr"
-        && let (Some(pr_number), Some(item_key)) = (
-            github_pr_number_from_key(event_key),
-            github_pr_item_key_from_event_key(event_key),
-        )
-    {
-        if let Some(early) = guard_item_in_flight(tx, &item_key, has_attempts)? {
-            return Ok(early);
-        }
-
-        check_pr_thread_for_exit(tx, &item_key)?;
-
-        return Ok(ResendOutcome::NeedsGithubPrFallback {
-            pr_number,
-            item_key,
-            event_key: Some(event_key.to_owned()),
-        });
     }
 
     Err(QueueActionError::Conflict(
@@ -423,12 +383,11 @@ fn resend_by_event_key(
 fn resend_by_item_key(
     tx: &Transaction<'_>,
     item_key: &str,
-    has_archive: bool,
-    has_attempts: bool,
+    tables: &FlowTables,
     active_workspace: Option<(&str, &str)>,
     now_unix_secs: i64,
 ) -> Result<ResendOutcome, QueueActionError> {
-    if let Some(early) = guard_item_in_flight(tx, item_key, has_attempts)? {
+    if let Some(early) = guard_item_in_flight(tx, item_key, tables)? {
         return Ok(early);
     }
 
@@ -451,7 +410,22 @@ fn resend_by_item_key(
         )));
     }
 
-    if has_archive
+    // GitHub PR resends always go through the bridge to verify open/draft/repo state and current head.
+    if source == "github_pr" {
+        if let Some(pr_number) = thread_pr_number(github_pr_number, item_key) {
+            return Ok(ResendOutcome::NeedsGithubPrFallback {
+                pr_number,
+                item_key: item_key.to_owned(),
+                event_key: None,
+            });
+        }
+
+        return Err(QueueActionError::Conflict(
+            "Cannot identify the GitHub PR number for this chat.".into(),
+        ));
+    }
+
+    if tables.archive
         && let Some(archived) = read_archived_row(
             tx,
             "item_key = ?1",
@@ -463,23 +437,13 @@ fn resend_by_item_key(
 
         // Thread resendable status was validated above in this IMMEDIATE transaction.
         tx.execute(
-            "UPDATE threads SET github_head_oid = NULL, swarm_session_id = '' WHERE item_key = ?1",
+            "UPDATE threads SET swarm_session_id = '' WHERE item_key = ?1",
             [item_key],
         )
         .map_err(|e| QueueActionError::Db(db_err("reset failed Flow chat state", e)))?;
 
         enqueue_archived_row(tx, &archived, now_unix_secs)?;
         return Ok(ResendOutcome::Enqueued);
-    }
-
-    if source == "github_pr"
-        && let Some(pr_number) = thread_pr_number(github_pr_number, item_key)
-    {
-        return Ok(ResendOutcome::NeedsGithubPrFallback {
-            pr_number,
-            item_key: item_key.to_owned(),
-            event_key: None,
-        });
     }
 
     Err(QueueActionError::Conflict(
@@ -498,30 +462,20 @@ pub(super) fn resend_flow_event(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| QueueActionError::Db(db_err("start Flow write transaction", e)))?;
 
-    if !table_present(&tx, "dispatch_queue")? {
+    let tables = FlowTables::probe(&tx)
+        .map_err(|e| QueueActionError::Db(db_err("inspect Flow schema", e)))?;
+    if !tables.dispatch {
         return Err(QueueActionError::NotFound);
     }
 
-    let has_archive = table_present(&tx, "dispatch_archive")?;
-    let has_attempts = table_present(&tx, "dispatch_attempts")?;
-
     let outcome = match target {
-        ResendTarget::EventKey(event_key) => resend_by_event_key(
-            &tx,
-            event_key,
-            has_archive,
-            has_attempts,
-            active_workspace,
-            now_unix_secs,
-        )?,
-        ResendTarget::ItemKey(item_key) => resend_by_item_key(
-            &tx,
-            item_key,
-            has_archive,
-            has_attempts,
-            active_workspace,
-            now_unix_secs,
-        )?,
+        ResendTarget::EventKey(event_key) => {
+            resend_by_event_key(&tx, event_key, &tables, active_workspace, now_unix_secs)?
+        }
+
+        ResendTarget::ItemKey(item_key) => {
+            resend_by_item_key(&tx, item_key, &tables, active_workspace, now_unix_secs)?
+        }
     };
 
     if matches!(outcome, ResendOutcome::Enqueued) {

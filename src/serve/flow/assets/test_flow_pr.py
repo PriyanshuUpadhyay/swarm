@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
+import flow_queue_resend
 from test_bridge_fixtures import DispatchCase, make_pr
 
 
@@ -109,3 +112,44 @@ class FlowPrTests(DispatchCase):
             pr_number=888, item_key="github_pr:888", event_key="github_pr:999:aaaaaaaaaaaa", now_unix_secs=1200
         )
         self.assertEqual(code, 400)
+
+    def test_archive_retention_bounds_payloads_and_tombstone_blocks_pr_resend(self) -> None:
+        self.store.set_meta("github_seeded", "1")
+        self.store.record_event("github_pr:77:deadbeef0000", "github_pr", "dismissed", None, 900)
+        with self.store.write_tx() as conn:
+            conn.execute(
+                "INSERT INTO dispatch_archive(event_key, item_key, source, title, payload_json, archived_unix_secs) "
+                "VALUES('github_pr:77:deadbeef0000', 'github_pr:77', 'github_pr', 'PR #77', '', 100)"
+            )
+
+        with mock.patch.object(flow_queue_resend, "ARCHIVE_MAX_ROWS", 2):
+            for idx, num in enumerate((101, 102, 103), start=1):
+                self.github.prs = [make_pr(num, f"sha{num:09d}")]
+                self.b.run_github_poll_once(1000 + idx * 10)
+
+        self.assertIsNone(self._archived("github_pr:101:sha000000101"))
+        self.assertIsNotNone(self._archived("github_pr:102:sha000000102"))
+        self.assertIsNotNone(self._archived("github_pr:103:sha000000103"))
+        self.assertIsNotNone(self._archived("github_pr:77:deadbeef0000"))
+
+        # Tombstoned uncertain PR hold cannot be resent by event_key or by item_key at the same head.
+        self.store.save_thread(
+            item_key="github_pr:77",
+            source="github_pr",
+            status="start_failed",
+            github_pr_number=77,
+            github_head_oid="deadbeef0000",
+            chat_title="Review PR #77",
+            now_unix_secs=900,
+        )
+        self.github.prs = [make_pr(77, "deadbeef0000", title="PR #77")]
+
+        code, body = self.b.resend_github_pr(
+            pr_number=77, item_key="github_pr:77", event_key="github_pr:77:deadbeef0000", now_unix_secs=1300
+        )
+        self.assertEqual(code, 409)
+        self.assertIn("uncertain", body["error"])
+
+        code, body = self.b.resend_github_pr(pr_number=77, item_key="github_pr:77", now_unix_secs=1300)
+        self.assertEqual(code, 409)
+        self.assertIn("uncertain", body["error"])

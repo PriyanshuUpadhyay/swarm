@@ -4,8 +4,17 @@ use crate::serve::*;
 use rusqlite::Connection;
 use std::io::{Read, Write};
 
+fn find_row<'a>(snapshot: &'a Value, list: &str, key: &str, id: &str) -> &'a Value {
+    snapshot[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row[key] == id)
+        .unwrap_or_else(|| panic!("missing {list} row where {key}={id}"))
+}
+
 #[test]
-fn request_bridge_resend_pr_sends_bearer_token_and_parses_conflict() {
+fn request_bridge_resend_pr_sends_bearer_token_and_parses_errors() {
     let (tx, rx) = std::sync::mpsc::channel();
     let (port, server) = serve_once(move |stream| {
         let mut req = [0u8; 1024];
@@ -39,6 +48,19 @@ fn request_bridge_resend_pr_sends_bearer_token_and_parses_conflict() {
     );
     assert!(rx.recv().unwrap());
     server.join().unwrap();
+
+    let non_loopback = super::setup::request_bridge_resend_pr(
+        "0.0.0.0",
+        39015,
+        "secret-tok",
+        2605,
+        "github_pr:2605",
+        None,
+    )
+    .expect_err("expected non-loopback rejection");
+    assert!(
+        matches!(non_loopback, super::setup::BridgeResendError::Failed(msg) if msg.contains("loopback"))
+    );
 }
 
 #[tokio::test]
@@ -51,17 +73,17 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     let conn = Connection::open(&db_path).unwrap();
     conn.execute_batch(FLOW_SCHEMA).unwrap();
 
-    let payload = r#"{"prompt_template":"pr-review.md","role":"chat","head_oid":"abc123"}"#;
+    let payload = r#"{"prompt_template":"linear.md","role":"build","project_cwd":"/ws/a","repository":"acme/a"}"#;
     conn.execute_batch(&format!(
         "INSERT INTO threads(item_key, source, status, created_unix_secs, github_pr_number,
                              github_head_oid, swarm_session_id, chat_title) VALUES
-            ('github_pr:42', 'github_pr', 'start_failed', 100, 42, 'abc123', '', 'Review PR #42'),
+            ('linear:ENG-3', 'linear', 'start_failed', 100, NULL, NULL, 'old-sess', 'ENG-3: fix'),
             ('github_pr:43', 'github_pr', 'start_failed', 105, 43, 'def456', '', 'Pre-archive PR #43'),
             ('slack_monitor:C1:1.0', 'slack_monitor', 'delivery_failed', 110, NULL, NULL, 'sess-m', 'Alert'),
             ('linear:ENG-2', 'linear', 'send_unconfirmed', 115, NULL, NULL, 'sess-u', 'ENG-2');
 
          INSERT INTO events VALUES
-            ('github_pr:42:abc123', 'github_pr:42', 'github_pr', 100, 'rule_spawned'),
+            ('linear:ENG-3:ev', 'linear:ENG-3', 'linear', 100, 'rule_spawned'),
             ('github_pr:43:def456', 'github_pr:43', 'github_pr', 105, 'rule_spawned'),
             ('linear:ENG-1:ev', NULL, 'linear', 120, 'queued'),
             ('start_confirmation:st-1', 'linear:ENG-2', 'linear', 125, 'dismissed');
@@ -70,24 +92,36 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
             ('linear:ENG-1', 'linear:ENG-1:ev', 'linear', 'ENG-1: retry', 'queued', '{payload}', 120, 120, 120);
 
          INSERT INTO dispatch_archive VALUES
-            ('github_pr:42:abc123', 'github_pr:42', 'github_pr', 'Review PR #42', '{payload}', 100);"
+            ('linear:ENG-3:ev', 'linear:ENG-3', 'linear', 'ENG-3: fix', '{payload}', 100),
+            ('start_confirmation:st-1', 'linear:ENG-2', 'linear', 'Hold', '{payload}', 125);"
     ))
     .unwrap();
     drop(conn);
 
-    // 1. Snapshot exposes can_resend on failed chats (both archived and pre-archive GitHub PR),
+    // 1. Snapshot exposes can_resend on failed chats (archived Linear and GitHub PR),
     //    and keeps delivery_failed / send_unconfirmed / start_confirmation protected.
     let initial = super::read(State(fixture.app.clone())).await.unwrap().0;
-    let items = initial["items"].as_array().unwrap();
-    let item_resend = |key: &str| {
-        items.iter().find(|i| i["item_key"] == key).unwrap()["can_resend"]
-            .as_bool()
-            .unwrap()
-    };
-    assert!(item_resend("github_pr:42"));
-    assert!(item_resend("github_pr:43"));
-    assert!(!item_resend("slack_monitor:C1:1.0"));
-    assert!(!item_resend("linear:ENG-2"));
+    assert_eq!(
+        find_row(&initial, "items", "item_key", "linear:ENG-3")["can_resend"],
+        true
+    );
+    assert_eq!(
+        find_row(&initial, "items", "item_key", "github_pr:43")["can_resend"],
+        true
+    );
+
+    assert_eq!(
+        find_row(&initial, "items", "item_key", "slack_monitor:C1:1.0")["can_resend"],
+        false
+    );
+    assert_eq!(
+        find_row(&initial, "items", "item_key", "linear:ENG-2")["can_resend"],
+        false
+    );
+    assert_eq!(
+        find_row(&initial, "events", "event_key", "start_confirmation:st-1")["can_resend"],
+        false
+    );
 
     // 2. Dismissing a queued event preserves its payload in dispatch_archive so Resend works.
     let dismissed = post_route(
@@ -99,12 +133,7 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     .unwrap()
     .0;
 
-    let dismissed_ev = dismissed["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["event_key"] == "linear:ENG-1:ev")
-        .unwrap();
+    let dismissed_ev = find_row(&dismissed, "events", "event_key", "linear:ENG-1:ev");
     assert_eq!(dismissed_ev["can_resend"], true);
     assert_eq!(dismissed_ev["title"], "ENG-1: retry");
 
@@ -123,44 +152,54 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     );
     assert_eq!(resent_exit["pending_events"][0]["status"], "queued");
 
-    // 3. Resending an archived failed chat clears github_head_oid and queues immediately.
+    // 3. Resending an archived failed chat clears swarm_session_id and queues immediately;
+    //    GitHub PR resend routes through the bridge (503 when bridge is not configured).
     let resent_chat = post_route(
         &fixture.app,
         "/api/flow/events/resend",
-        json!({ "item_key": "github_pr:42" }),
+        json!({ "item_key": "linear:ENG-3" }),
     )
     .await
     .unwrap()
     .0;
 
     assert_eq!(resent_chat["pending_total"], 2);
-    let pr42 = resent_chat["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["item_key"] == "github_pr:42")
-        .unwrap();
-    assert_eq!(pr42["can_resend"], false);
+    assert_eq!(
+        find_row(&resent_chat, "items", "item_key", "linear:ENG-3")["can_resend"],
+        false
+    );
 
-    // Repeating resend while already queued is idempotent.
     let repeated = post_route(
         &fixture.app,
         "/api/flow/events/resend",
-        json!({ "item_key": "github_pr:42" }),
+        json!({ "item_key": "linear:ENG-3" }),
     )
     .await
     .unwrap()
     .0;
     assert_eq!(repeated["pending_total"], 2);
 
-    // 4. Confirmed dismissal of an uncertain hold purges dispatch_archive so it cannot replay.
+    let pr_no_bridge = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "item_key": "github_pr:43" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(pr_no_bridge.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // 4. Confirmed dismissal of uncertain holds (both Linear and GitHub PR) writes a tombstone so neither can replay.
     let conn = Connection::open(&db_path).unwrap();
     conn.execute_batch(&format!(
-        "INSERT INTO events VALUES ('linear:ENG-7:u', NULL, 'linear', 130, 'queued');
+        "INSERT INTO events VALUES
+            ('linear:ENG-7:u', NULL, 'linear', 130, 'queued'),
+            ('github_pr:55:uncertain123', NULL, 'github_pr', 132, 'queued');
          INSERT INTO dispatch_queue VALUES
-            ('linear:ENG-7', 'linear:ENG-7:u', 'linear', 'ENG-7', 'uncertain', '{payload}', 130, 130, 130);
+            ('linear:ENG-7', 'linear:ENG-7:u', 'linear', 'ENG-7', 'uncertain', '{payload}', 130, 130, 130),
+            ('github_pr:55', 'github_pr:55:uncertain123', 'github_pr', 'PR #55', 'uncertain', '{payload}', 132, 132, 132);
          INSERT INTO dispatch_archive VALUES
-            ('linear:ENG-7:u', 'linear:ENG-7', 'linear', 'ENG-7', '{payload}', 130);
+            ('linear:ENG-7:u', 'linear:ENG-7', 'linear', 'ENG-7', '{payload}', 130),
+            ('github_pr:55:uncertain123', 'github_pr:55', 'github_pr', 'PR #55', '{payload}', 132);
 
          INSERT INTO threads(item_key, source, status, created_unix_secs, github_pr_number,
                              github_head_oid, swarm_session_id, chat_title) VALUES
@@ -172,38 +211,48 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     .unwrap();
     drop(conn);
 
-    let after_uncertain = post_route(
+    for ev_key in ["linear:ENG-7:u", "github_pr:55:uncertain123"] {
+        let after = post_route(
+            &fixture.app,
+            "/api/flow/events/dismiss",
+            json!({ "event_key": ev_key, "confirm_uncertain": true }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            find_row(&after, "events", "event_key", ev_key)["can_resend"],
+            false
+        );
+    }
+
+    let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
+    assert_eq!(
+        find_row(&snap, "events", "event_key", "github_pr:50:oldhead12345")["can_resend"],
+        false
+    );
+
+    // 5. Guards: unconfirmed/delivery_failed chats, start_confirmation, and tombstoned uncertain holds are rejected.
+    let start_hold_err = post_route(
         &fixture.app,
-        "/api/flow/events/dismiss",
-        json!({ "event_key": "linear:ENG-7:u", "confirm_uncertain": true }),
+        "/api/flow/events/resend",
+        json!({ "event_key": "start_confirmation:st-1" }),
     )
     .await
-    .unwrap()
-    .0;
-    let uncertain_ev = after_uncertain["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["event_key"] == "linear:ENG-7:u")
-        .unwrap();
-    assert_eq!(uncertain_ev["can_resend"], false);
+    .unwrap_err();
+    assert_eq!(start_hold_err.status, StatusCode::CONFLICT);
+    assert!(
+        start_hold_err.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Unconfirmed start holds")
+    );
 
-    // Older PR exit cannot replay while the PR chat is open.
-    let stale_pr_ev = after_uncertain["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["event_key"] == "github_pr:50:oldhead12345")
-        .unwrap();
-    assert_eq!(stale_pr_ev["can_resend"], false);
-
-    // 5. Guards: unconfirmed/delivery_failed chats, purged uncertain holds, and stale PR exits are rejected.
     for body in [
         json!({ "item_key": "slack_monitor:C1:1.0" }),
         json!({ "item_key": "linear:ENG-2" }),
-        json!({ "event_key": "start_confirmation:st-1" }),
         json!({ "event_key": "linear:ENG-7:u" }),
-        json!({ "event_key": "github_pr:50:oldhead12345" }),
+        json!({ "event_key": "github_pr:55:uncertain123" }),
     ] {
         let err = post_route(&fixture.app, "/api/flow/events/resend", body)
             .await
@@ -231,16 +280,38 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     .unwrap_err();
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 
-    // 5. Verify github_head_oid was cleared and foreign keys remain intact.
+    // 6. Workspace mismatch hides can_resend in snapshot, and corrupt config fails closed with 500.
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"swarm":{"project_cwd":"/ws/other"},"github":{"repo":"acme/other"}}"#,
+    )
+    .unwrap();
+    let other_ws = super::read(State(fixture.app.clone())).await.unwrap().0;
+    assert_eq!(
+        find_row(&other_ws, "items", "item_key", "github_pr:43")["can_resend"],
+        false
+    );
+
+    std::fs::write(dir.join("config.json"), "{invalid json").unwrap();
+    let corrupt_err = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "item_key": "linear:ENG-3" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(corrupt_err.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // 7. Verify swarm_session_id was cleared on linear:ENG-3 and foreign keys remain intact.
     let conn = Connection::open(&db_path).unwrap();
-    let head_oid: Option<String> = conn
+    let sid: String = conn
         .query_row(
-            "SELECT github_head_oid FROM threads WHERE item_key = 'github_pr:42'",
+            "SELECT swarm_session_id FROM threads WHERE item_key = 'linear:ENG-3'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert!(head_oid.is_none());
+    assert!(sid.is_empty());
 
     let fk_violations: Vec<String> = conn
         .prepare("PRAGMA foreign_key_check")

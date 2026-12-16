@@ -7,6 +7,7 @@ mod db_actions;
 #[cfg(test)]
 mod db_tests;
 mod legacy;
+mod resend_policy;
 #[cfg(test)]
 mod resend_tests;
 mod setup;
@@ -128,8 +129,11 @@ fn read_snapshot_inner(app: &App, tolerant_config: bool) -> Result<Value, String
         setup::load_config(&dir)?
     };
     let paused = pause_path(&dir, cfg.as_ref()).exists();
+    let active_workspace = cfg
+        .as_ref()
+        .map(|c| (c.swarm.project_cwd.as_str(), c.github.repo.as_str()));
 
-    let mut db = read_sqlite(&dir.join("state.sqlite"))?;
+    let mut db = read_sqlite(&dir.join("state.sqlite"), active_workspace)?;
     attach_holding_workers(app, &mut db.items);
     let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
     let listen_host = cfg
@@ -158,7 +162,7 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
 
 fn fallback_pause_snapshot(dir: &Path, paused: bool) -> Value {
     let now = swarm::now();
-    let db = read_sqlite(&dir.join("state.sqlite")).unwrap_or_default();
+    let db = read_sqlite(&dir.join("state.sqlite"), None).unwrap_or_default();
     let listen_url = format!("http://{}:{}", setup::DEFAULT_HOST, setup::DEFAULT_PORT);
     snapshot_json(now, false, paused, &listen_url, false, None, db)
 }
@@ -172,6 +176,15 @@ fn read_pump_token(dir: &Path) -> Option<String> {
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
+}
+
+fn nudge_pump_if_enabled(dir: &Path, cfg: Option<&setup::FlowConfig>) {
+    if setup::probe_enabled()
+        && let Some(cfg) = cfg
+        && let Some(pump_token) = read_pump_token(dir)
+    {
+        setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
+    }
 }
 
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
@@ -199,9 +212,7 @@ pub(super) struct DismissBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ResendBody {
-    #[serde(default)]
     event_key: Option<String>,
-    #[serde(default)]
     item_key: Option<String>,
 }
 
@@ -269,6 +280,13 @@ fn map_bridge_resend_error(err: setup::BridgeResendError) -> ApiError {
     }
 }
 
+fn map_resend_action_error(err: QueueActionError) -> ApiError {
+    match err {
+        QueueActionError::NotFound => error(StatusCode::NOT_FOUND, "Flow event or chat not found."),
+        other => map_queue_action_error(other),
+    }
+}
+
 pub(super) async fn resend_event(
     State(app): State<App>,
     body: Result<Json<ResendBody>, JsonRejection>,
@@ -293,7 +311,8 @@ pub(super) async fn resend_event(
 
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
-        let cfg = setup::load_config(&dir).ok().flatten();
+        let cfg = setup::load_config(&dir)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))?;
         let active_workspace = cfg
             .as_ref()
             .map(|c| (c.swarm.project_cwd.as_str(), c.github.repo.as_str()));
@@ -304,17 +323,12 @@ pub(super) async fn resend_event(
             active_workspace,
             swarm::now() as i64,
         )
-        .map_err(map_queue_action_error)?;
+        .map_err(map_resend_action_error)?;
 
         match outcome {
             ResendOutcome::Enqueued | ResendOutcome::AlreadyQueued => {
-                let paused = pause_path(&dir, cfg.as_ref()).exists();
-                if !paused
-                    && setup::probe_enabled()
-                    && let Some(cfg) = cfg.as_ref()
-                    && let Some(pump_token) = read_pump_token(&dir)
-                {
-                    setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
+                if !pause_path(&dir, cfg.as_ref()).exists() {
+                    nudge_pump_if_enabled(&dir, cfg.as_ref());
                 }
             }
 
@@ -329,10 +343,11 @@ pub(super) async fn resend_event(
                         "Flow bridge is not configured.",
                     ));
                 };
+
                 let Some(pump_token) = read_pump_token(&dir) else {
                     return Err(error(
                         StatusCode::SERVICE_UNAVAILABLE,
-                        "Local Flow bridge is not running. Start it in Setup to resend older GitHub PR events.",
+                        "Local Flow bridge is not running. Start it in Setup to resend GitHub PR events.",
                     ));
                 };
 
@@ -401,12 +416,7 @@ pub(super) async fn resume(
             return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()));
         }
 
-        if setup::probe_enabled()
-            && let Some(cfg) = cfg.as_ref()
-            && let Some(pump_token) = read_pump_token(&dir)
-        {
-            setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
-        }
+        nudge_pump_if_enabled(&dir, cfg.as_ref());
 
         Ok(snapshot_after_pause(&app, &dir, false))
     })
