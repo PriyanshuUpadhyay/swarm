@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import subprocess
+import time
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import SOURCE_GITHUB_PR, SUBPROCESS_TIMEOUT_SECS, sanitize_untrusted, truncate_text, wrap_untrusted
@@ -15,6 +17,7 @@ from flow_rules import (
     DispatchPayload,
     enqueue_dispatch,
     evaluate_github_pr_rules,
+    is_ignored_draft_pr,
     pump_dispatch_queue_once,
 )
 
@@ -29,6 +32,7 @@ PR_COMMON_FIELDS = (
 PR_LIST_FIELDS = ",".join((*PR_COMMON_FIELDS, "updatedAt"))
 PR_VIEW_FIELDS = ",".join((*PR_COMMON_FIELDS, "state"))
 RESEND_GH_TIMEOUT_SECS = 12
+RESEND_DEADLINE_SECS = 15
 
 
 class GitHubClient:
@@ -221,20 +225,28 @@ def resend_github_pr(
     event_key: str | None = None,
     now_unix_secs: float | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Re-fetch a failed GitHub PR and queue it immediately for dispatch."""
+    """Re-fetch a failed GitHub PR and queue it immediately within the request deadline."""
+    deadline = time.monotonic() + RESEND_DEADLINE_SECS
     bridge.reload_config_if_changed()
     if not bridge.repo():
         return 409, {"error": "GitHub repository is not configured."}
     if bridge.scoped_key(f"{SOURCE_GITHUB_PR}:{pr_number}") != item_key:
         return 409, {"error": "PR item_key does not match the active Flow workspace."}
 
+    remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
     try:
-        if check_pr_resend(bridge.store, item_key, event_key) == STATUS_ALREADY_QUEUED:
+        if (
+            check_pr_resend(bridge.store, item_key, event_key, busy_timeout_ms=remaining_ms)
+            == STATUS_ALREADY_QUEUED
+        ):
             return 200, {"ok": True, "status": STATUS_ALREADY_QUEUED, "paused": bridge.is_paused(reload=False)}
     except ResendRefused as exc:
         return exc.code, {"error": exc.message}
+    except sqlite3.OperationalError:
+        return 503, {"error": "Flow bridge database is busy. Try again in a moment."}
 
-    pr, err = bridge.github.view_pr(pr_number, timeout=RESEND_GH_TIMEOUT_SECS)
+    gh_budget = max(1, min(RESEND_GH_TIMEOUT_SECS, int(deadline - time.monotonic())))
+    pr, err = bridge.github.view_pr(pr_number, timeout=gh_budget)
     if pr is None:
         return 502, {"error": f"Could not fetch PR #{pr_number} from GitHub: {err or 'unknown error'}"}
 
@@ -246,7 +258,11 @@ def resend_github_pr(
     if not head_oid:
         return 502, {"error": f"PR #{pr_number} did not return a head commit SHA."}
 
-    with bridge.ingest_lock:
+    lock_wait = deadline - time.monotonic()
+    if lock_wait <= 0 or not bridge.ingest_lock.acquire(timeout=lock_wait):
+        return 503, {"error": "Flow bridge is busy processing another event. Try again in a moment."}
+
+    try:
         bridge.reload_config_if_changed()
         if bridge.scoped_key(f"{SOURCE_GITHUB_PR}:{pr_number}") != item_key:
             return 409, {"error": "Flow workspace changed while fetching the PR."}
@@ -256,8 +272,12 @@ def resend_github_pr(
             return 409, {"error": f"PR #{pr_number} does not match the configured repository."}
 
         gh_cfg = bridge.config.get("github") or {}
-        if gh_cfg.get("ignore_drafts", True) and bool(pr.get("isDraft")):
+        if is_ignored_draft_pr(gh_cfg, pr):
             return 409, {"error": f"PR #{pr_number} is currently a draft."}
+
+        commit_budget = deadline - time.monotonic()
+        if commit_budget <= 0:
+            return 503, {"error": "Flow bridge timed out before queuing the resend. Try again."}
 
         _, _, head_event_key = _pr_event_key(bridge, pr)
         title, payload = _build_pr_payload(bridge, pr, "manual resend")
@@ -272,9 +292,15 @@ def resend_github_pr(
                 payload_json=payload_json,
                 exit_event_key=event_key,
                 now_unix_secs=now_unix_secs,
+                busy_timeout_ms=max(1, int(commit_budget * 1000)),
             )
         except ResendRefused as exc:
             return exc.code, {"error": exc.message}
+        except sqlite3.OperationalError:
+            return 503, {"error": "Flow bridge database is busy. Try again in a moment."}
+
+    finally:
+        bridge.ingest_lock.release()
 
     paused = bridge.is_paused(reload=False)
     if not paused:

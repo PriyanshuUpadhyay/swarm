@@ -1,4 +1,4 @@
-"""Shared queue archive, retention, and GitHub PR resend SQL for the Flow store."""
+"""GitHub PR resend validation and atomic requeue SQL for the Flow store."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import time
 from typing import TYPE_CHECKING
 
 from flow_clients import SOURCE_GITHUB_PR
+from flow_queue import insert_queue_and_archive
 
 if TYPE_CHECKING:
     from flow_queue import DispatchQueue
@@ -14,7 +15,6 @@ if TYPE_CHECKING:
 RESENDABLE_THREAD_STATUSES = ("start_failed", "ended_empty", "missing")
 RESENDABLE_EXIT_DISPOSITIONS = ("dispatch_failed", "dismissed")
 STATUS_ALREADY_QUEUED = "already_queued"
-ARCHIVE_MAX_ROWS = 500
 
 
 class ResendRefused(Exception):
@@ -24,49 +24,6 @@ class ResendRefused(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
-
-
-def insert_queue_and_archive(
-    conn: sqlite3.Connection,
-    *,
-    item_key: str,
-    event_key: str,
-    source: str,
-    title: str,
-    status: str,
-    payload_json: str,
-    first_seen: int,
-    now: int,
-    ready_after: int,
-) -> None:
-    """Insert a dispatch_queue row, mirror its payload to dispatch_archive, and bound retention."""
-
-    conn.execute(
-        "INSERT INTO dispatch_queue("
-        "item_key, event_key, source, title, status, payload_json, "
-        "first_seen_unix_secs, updated_unix_secs, ready_after_unix_secs"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (item_key, event_key, source, title, status, payload_json, first_seen, now, ready_after),
-    )
-
-    conn.execute(
-        "INSERT INTO dispatch_archive("
-        "event_key, item_key, source, title, payload_json, archived_unix_secs"
-        ") VALUES(?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(event_key) DO UPDATE SET "
-        "item_key = excluded.item_key, source = excluded.source, title = excluded.title, "
-        "payload_json = excluded.payload_json, archived_unix_secs = excluded.archived_unix_secs",
-        (event_key, item_key, source, title, payload_json, now),
-    )
-
-    # Bound stored payloads while keeping empty-payload uncertain-dismissal tombstones intact.
-    conn.execute(
-        "DELETE FROM dispatch_archive WHERE payload_json != '' AND event_key IN ("
-        "SELECT event_key FROM dispatch_archive WHERE payload_json != '' "
-        "ORDER BY archived_unix_secs DESC, event_key DESC LIMIT -1 OFFSET ?"
-        ")",
-        (ARCHIVE_MAX_ROWS,),
-    )
 
 
 def _is_tombstoned(conn: sqlite3.Connection, event_key: str) -> bool:
@@ -97,6 +54,8 @@ def validate_pr_resend(
     if resumed is not None:
         return STATUS_ALREADY_QUEUED
 
+    # Deliberate: PR resend resets chat state for a fresh review, so active/waiting/skipped/delivery_failed
+    # PR chats block PR resend (unlike non-PR exits, which replay as follow-ups).
     thread = conn.execute(
         "SELECT source, status FROM threads WHERE item_key = ?", (item_key,)
     ).fetchone()
@@ -128,8 +87,14 @@ def validate_pr_resend(
     return None
 
 
-def check_pr_resend(store: DispatchQueue, item_key: str, event_key: str | None) -> str | None:
-    with store.write_tx() as conn:
+def check_pr_resend(
+    store: DispatchQueue,
+    item_key: str,
+    event_key: str | None,
+    *,
+    busy_timeout_ms: int | None = None,
+) -> str | None:
+    with store.write_tx(busy_timeout_ms=busy_timeout_ms) as conn:
         return validate_pr_resend(conn, item_key, event_key)
 
 
@@ -142,11 +107,12 @@ def requeue_github_pr(
     payload_json: str,
     exit_event_key: str | None,
     now_unix_secs: float | None,
+    busy_timeout_ms: int | None = None,
 ) -> str:
     """Atomically re-verify eligibility, clear failed-thread gates, and queue the PR."""
 
     now = int(time.time()) if now_unix_secs is None else int(now_unix_secs)
-    with store.write_tx() as conn:
+    with store.write_tx(busy_timeout_ms=busy_timeout_ms) as conn:
         already = validate_pr_resend(conn, item_key, exit_event_key)
         if already == STATUS_ALREADY_QUEUED:
             return STATUS_ALREADY_QUEUED

@@ -120,6 +120,10 @@ fn snapshot_json(
     })
 }
 
+fn workspace_of(cfg: &setup::FlowConfig) -> (&str, &str) {
+    (cfg.swarm.project_cwd.trim(), cfg.github.repo.trim())
+}
+
 fn read_snapshot_inner(app: &App, tolerant_config: bool) -> Result<Value, String> {
     let dir = bridge_dir(app);
     let now = swarm::now();
@@ -129,11 +133,8 @@ fn read_snapshot_inner(app: &App, tolerant_config: bool) -> Result<Value, String
         setup::load_config(&dir)?
     };
     let paused = pause_path(&dir, cfg.as_ref()).exists();
-    let active_workspace = cfg
-        .as_ref()
-        .map(|c| (c.swarm.project_cwd.as_str(), c.github.repo.as_str()));
 
-    let mut db = read_sqlite(&dir.join("state.sqlite"), active_workspace)?;
+    let mut db = read_sqlite(&dir.join("state.sqlite"), cfg.as_ref().map(workspace_of))?;
     attach_holding_workers(app, &mut db.items);
     let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
     let listen_host = cfg
@@ -230,11 +231,9 @@ fn validate_key(raw: &str, field: &str) -> Result<String, ApiError> {
     Ok(key.to_owned())
 }
 
-fn map_queue_action_error(err: QueueActionError) -> ApiError {
+fn map_queue_action_error(err: QueueActionError, not_found: &str) -> ApiError {
     match err {
-        QueueActionError::NotFound => {
-            error(StatusCode::NOT_FOUND, "Flow event not found in queue.")
-        }
+        QueueActionError::NotFound => error(StatusCode::NOT_FOUND, not_found),
         QueueActionError::Conflict(msg) => error(StatusCode::CONFLICT, &msg),
         QueueActionError::Db(msg) => error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
     }
@@ -255,7 +254,7 @@ pub(super) async fn dismiss_event(
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
         dismiss_queued_event(&dir.join("state.sqlite"), &event_key, req.confirm_uncertain)
-            .map_err(map_queue_action_error)?;
+            .map_err(|err| map_queue_action_error(err, "Flow event not found in queue."))?;
 
         read_snapshot_inner(&app, true)
             .map(Json)
@@ -277,13 +276,6 @@ fn map_bridge_resend_error(err: setup::BridgeResendError) -> ApiError {
         setup::BridgeResendError::Conflict(msg) => error(StatusCode::CONFLICT, &msg),
         setup::BridgeResendError::Unavailable(msg) => error(StatusCode::SERVICE_UNAVAILABLE, &msg),
         setup::BridgeResendError::Failed(msg) => error(StatusCode::BAD_GATEWAY, &msg),
-    }
-}
-
-fn map_resend_action_error(err: QueueActionError) -> ApiError {
-    match err {
-        QueueActionError::NotFound => error(StatusCode::NOT_FOUND, "Flow event or chat not found."),
-        other => map_queue_action_error(other),
     }
 }
 
@@ -313,22 +305,25 @@ pub(super) async fn resend_event(
         let dir = bridge_dir(&app);
         let cfg = setup::load_config(&dir)
             .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))?;
-        let active_workspace = cfg
-            .as_ref()
-            .map(|c| (c.swarm.project_cwd.as_str(), c.github.repo.as_str()));
+        let Some(cfg) = cfg else {
+            return Err(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Flow bridge is not configured.",
+            ));
+        };
 
         let outcome = resend_flow_event(
             &dir.join("state.sqlite"),
             &target,
-            active_workspace,
+            workspace_of(&cfg),
             swarm::now() as i64,
         )
-        .map_err(map_resend_action_error)?;
+        .map_err(|err| map_queue_action_error(err, "Flow event or chat not found."))?;
 
         match outcome {
             ResendOutcome::Enqueued | ResendOutcome::AlreadyQueued => {
-                if !pause_path(&dir, cfg.as_ref()).exists() {
-                    nudge_pump_if_enabled(&dir, cfg.as_ref());
+                if !pause_path(&dir, Some(&cfg)).exists() {
+                    nudge_pump_if_enabled(&dir, Some(&cfg));
                 }
             }
 
@@ -337,13 +332,6 @@ pub(super) async fn resend_event(
                 item_key,
                 event_key,
             } => {
-                let Some(cfg) = cfg.as_ref() else {
-                    return Err(error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Flow bridge is not configured.",
-                    ));
-                };
-
                 let Some(pump_token) = read_pump_token(&dir) else {
                     return Err(error(
                         StatusCode::SERVICE_UNAVAILABLE,

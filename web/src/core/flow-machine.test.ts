@@ -188,13 +188,19 @@ describe("Flow requests that need attention", () => {
       disposition: "dismissed", title: "ENG-9", can_resend: true,
     });
 
+    const skippedRule = makeFlowEvent({
+      event_key: "github_pr:2607:abc", source: "github_pr", received_unix_secs: NOW - 5,
+      disposition: "rule_skipped: draft PR", title: "Draft PR #2607",
+    });
+
     const model = buildFlowMachine(makeFlowSnapshot({
       items: [failedChat, queuedChat],
-      events: [dismissedExit],
+      events: [dismissedExit, skippedRule],
     }), null);
 
     expect(rowByKey(model.decisionRows, "github_pr:2605").canResend).toBe(true);
     expect(rowByKey(model.decisionRows, "github_pr:2606").canResend).toBe(false);
+    expect(model.decisionRows.find((r) => r.kind === "rule_skip")?.canResend).toBe(false);
     expect(model.preRuleExits[0]).toMatchObject({ eventKey: "linear:ENG-9:ev", canResend: true });
   });
 

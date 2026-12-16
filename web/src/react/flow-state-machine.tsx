@@ -393,6 +393,7 @@ function DecisionRowActions({
     : null;
 
   const sessionId = row.sessionId;
+
   if (sessionId) {
     return (
       <>

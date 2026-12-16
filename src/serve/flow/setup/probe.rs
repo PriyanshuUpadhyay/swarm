@@ -13,7 +13,8 @@ const AUTODETECT_TIMEOUT: Duration = Duration::from_secs(12);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 pub(in crate::serve::flow) const RESEND_PR_TIMEOUT_SECS: u64 = 18;
 const RESEND_PR_TIMEOUT: Duration = Duration::from_secs(RESEND_PR_TIMEOUT_SECS);
-const HEALTH_MAX_BYTES: usize = 4096;
+const BRIDGE_REPLY_MAX_BYTES: usize = 4096;
+const REFRESH_HINT: &str = "Refresh Flow to check the dispatch queue.";
 
 pub(in crate::serve::flow) fn probe_enabled() -> bool {
     !cfg!(test)
@@ -51,7 +52,7 @@ enum BridgePostError {
     ReadFailed,
 }
 
-fn send_bridge_request_strict(
+fn send_bridge_request(
     addr: SocketAddr,
     req: &str,
     timeout: Duration,
@@ -69,7 +70,7 @@ fn send_bridge_request_strict(
     let mut buf = Vec::new();
     let mut chunk = [0u8; 512];
 
-    while buf.len() < HEALTH_MAX_BYTES {
+    while buf.len() < BRIDGE_REPLY_MAX_BYTES {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             return Err(BridgePostError::TimedOut);
         };
@@ -77,7 +78,7 @@ fn send_bridge_request_strict(
             return Err(BridgePostError::TimedOut);
         }
 
-        let cap = (HEALTH_MAX_BYTES - buf.len()).min(chunk.len());
+        let cap = (BRIDGE_REPLY_MAX_BYTES - buf.len()).min(chunk.len());
         match stream.read(&mut chunk[..cap]) {
             Ok(0) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
@@ -110,7 +111,7 @@ fn post_bridge_loopback(
         payload.len()
     );
 
-    send_bridge_request_strict(addr, &req, timeout)
+    send_bridge_request(addr, &req, timeout)
 }
 
 pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool {
@@ -118,7 +119,7 @@ pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool
         return false;
     };
     let req = format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-    send_bridge_request_strict(addr, &req, HEALTH_TIMEOUT)
+    send_bridge_request(addr, &req, HEALTH_TIMEOUT)
         .ok()
         .is_some_and(|reply| reply.contains("200 OK") && reply.contains("\"mode\": \"swarm\""))
 }
@@ -152,14 +153,12 @@ impl From<BridgePostError> for BridgeResendError {
             BridgePostError::WriteFailed => {
                 Self::Failed("Could not send resend request to the local Flow bridge.".into())
             }
-            BridgePostError::TimedOut => Self::Failed(
-                "Timed out waiting for the Flow bridge to finish resending. Refresh Flow to check the dispatch queue."
-                    .into(),
-            ),
-            BridgePostError::ReadFailed => Self::Failed(
-                "Lost connection while reading Flow bridge resend response. Refresh Flow to check the dispatch queue."
-                    .into(),
-            ),
+            BridgePostError::TimedOut => Self::Failed(format!(
+                "Timed out waiting for the Flow bridge to finish resending. {REFRESH_HINT}"
+            )),
+            BridgePostError::ReadFailed => Self::Failed(format!(
+                "Lost connection while reading Flow bridge resend response. {REFRESH_HINT}"
+            )),
         }
     }
 }
@@ -212,12 +211,16 @@ pub(in crate::serve::flow) fn request_bridge_resend_pr(
 
     match status_code {
         400 => Err(BridgeResendError::BadRequest(err_msg)),
-        404 => Err(BridgeResendError::NotFound(err_msg)),
-        409 => Err(BridgeResendError::Conflict(err_msg)),
-        0 => Err(BridgeResendError::Failed(
-            "Flow bridge closed the connection before confirming resend. Refresh Flow to check the dispatch queue."
+        404 if err_msg == "not found" => Err(BridgeResendError::Unavailable(
+            "Flow bridge needs an update. Open Setup and update the bridge to resend GitHub PR events."
                 .into(),
         )),
+        404 => Err(BridgeResendError::NotFound(err_msg)),
+        409 => Err(BridgeResendError::Conflict(err_msg)),
+        503 => Err(BridgeResendError::Unavailable(err_msg)),
+        0 => Err(BridgeResendError::Failed(format!(
+            "Flow bridge closed the connection before confirming resend. {REFRESH_HINT}"
+        ))),
         _ => Err(BridgeResendError::Failed(err_msg)),
     }
 }

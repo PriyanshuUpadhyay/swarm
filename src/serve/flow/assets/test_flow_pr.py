@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import threading
 from unittest import mock
 
-import flow_queue_resend
+import flow_github
+import flow_queue
 from test_bridge_fixtures import DispatchCase, make_pr
 
 
@@ -122,7 +124,7 @@ class FlowPrTests(DispatchCase):
                 "VALUES('github_pr:77:deadbeef0000', 'github_pr:77', 'github_pr', 'PR #77', '', 100)"
             )
 
-        with mock.patch.object(flow_queue_resend, "ARCHIVE_MAX_ROWS", 2):
+        with mock.patch.object(flow_queue, "ARCHIVE_MAX_ROWS", 2):
             for idx, num in enumerate((101, 102, 103), start=1):
                 self.github.prs = [make_pr(num, f"sha{num:09d}")]
                 self.b.run_github_poll_once(1000 + idx * 10)
@@ -153,3 +155,36 @@ class FlowPrTests(DispatchCase):
         code, body = self.b.resend_github_pr(pr_number=77, item_key="github_pr:77", now_unix_secs=1300)
         self.assertEqual(code, 409)
         self.assertIn("uncertain", body["error"])
+
+        # Busy ingest_lock times out with 503 within the bounded deadline.
+        self.store.save_thread(
+            item_key="github_pr:78",
+            source="github_pr",
+            status="start_failed",
+            github_pr_number=78,
+            github_head_oid="cafebabe0000",
+            chat_title="Review PR #78",
+            now_unix_secs=900,
+        )
+        self.github.prs = [make_pr(78, "cafebabe0000", title="PR #78")]
+
+        with mock.patch.object(flow_github, "RESEND_DEADLINE_SECS", 0.05):
+            held = threading.Event()
+            release = threading.Event()
+
+            def hold_lock() -> None:
+                with self.b.ingest_lock:
+                    held.set()
+                    release.wait(timeout=2.0)
+
+            holder = threading.Thread(target=hold_lock)
+            holder.start()
+            self.assertTrue(held.wait(timeout=2.0))
+
+            try:
+                code, body = self.b.resend_github_pr(pr_number=78, item_key="github_pr:78", now_unix_secs=1300)
+            finally:
+                release.set()
+                holder.join(timeout=2.0)
+        self.assertEqual(code, 503)
+        self.assertIn("busy", body["error"])

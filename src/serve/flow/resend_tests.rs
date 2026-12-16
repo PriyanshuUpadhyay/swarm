@@ -49,6 +49,32 @@ fn request_bridge_resend_pr_sends_bearer_token_and_parses_errors() {
     assert!(rx.recv().unwrap());
     server.join().unwrap();
 
+    // Old bridge without /resend-pr returns 404 "not found" -> actionable Setup update error.
+    let (stale_port, stale_server) = serve_once(move |stream| {
+        let mut req = [0u8; 1024];
+        let _ = stream.read(&mut req);
+        let body = "{\"error\":\"not found\"}";
+        let reply = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+
+    let stale_err = super::setup::request_bridge_resend_pr(
+        "127.0.0.1",
+        stale_port,
+        "secret-tok",
+        2605,
+        "github_pr:2605",
+        None,
+    )
+    .expect_err("expected stale bridge unavailable");
+    assert!(
+        matches!(stale_err, super::setup::BridgeResendError::Unavailable(msg) if msg.contains("Setup"))
+    );
+    stale_server.join().unwrap();
+
     let non_loopback = super::setup::request_bridge_resend_pr(
         "0.0.0.0",
         39015,
@@ -73,9 +99,12 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     let conn = Connection::open(&db_path).unwrap();
     conn.execute_batch(FLOW_SCHEMA).unwrap();
 
+    let ws_hash = super::resend_policy::workspace_id("/ws/a", "acme/a");
     let payload = r#"{"prompt_template":"linear.md","role":"build","project_cwd":"/ws/a","repository":"acme/a"}"#;
     conn.execute_batch(&format!(
-        "INSERT INTO threads(item_key, source, status, created_unix_secs, github_pr_number,
+        "INSERT INTO meta VALUES ('verified_workspace', '{ws_hash}');
+
+         INSERT INTO threads(item_key, source, status, created_unix_secs, github_pr_number,
                              github_head_oid, swarm_session_id, chat_title) VALUES
             ('linear:ENG-3', 'linear', 'start_failed', 100, NULL, NULL, 'old-sess', 'ENG-3: fix'),
             ('github_pr:43', 'github_pr', 'start_failed', 105, 43, 'def456', '', 'Pre-archive PR #43'),
@@ -98,7 +127,33 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     .unwrap();
     drop(conn);
 
-    // 1. Snapshot exposes can_resend on failed chats (archived Linear and GitHub PR),
+    // 0. Unconfigured Flow fails closed: snapshot hides Resend and resend route returns 503.
+    let unconfigured = super::read(State(fixture.app.clone())).await.unwrap().0;
+    assert_eq!(
+        find_row(&unconfigured, "items", "item_key", "linear:ENG-3")["can_resend"],
+        false
+    );
+    assert_eq!(
+        find_row(&unconfigured, "items", "item_key", "github_pr:43")["can_resend"],
+        false
+    );
+
+    let uncfg_err = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "item_key": "linear:ENG-3" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(uncfg_err.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"swarm":{"project_cwd":"/ws/a"},"github":{"repo":"acme/a"}}"#,
+    )
+    .unwrap();
+
+    // 1. Configured snapshot exposes can_resend on matching failed chats,
     //    and keeps delivery_failed / send_unconfirmed / start_confirmation protected.
     let initial = super::read(State(fixture.app.clone())).await.unwrap().0;
     assert_eq!(
@@ -153,7 +208,7 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     assert_eq!(resent_exit["pending_events"][0]["status"], "queued");
 
     // 3. Resending an archived failed chat clears swarm_session_id and queues immediately;
-    //    GitHub PR resend routes through the bridge (503 when bridge is not configured).
+    //    GitHub PR resend routes through the bridge (503 when bridge pump-token is absent).
     let resent_chat = post_route(
         &fixture.app,
         "/api/flow/events/resend",
@@ -188,16 +243,20 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     .unwrap_err();
     assert_eq!(pr_no_bridge.status, StatusCode::SERVICE_UNAVAILABLE);
 
-    // 4. Confirmed dismissal of uncertain holds (both Linear and GitHub PR) writes a tombstone so neither can replay.
+    // 4. Confirmed dismissal of uncertain holds writes a tombstone that blocks event AND item resend.
     let conn = Connection::open(&db_path).unwrap();
     conn.execute_batch(&format!(
-        "INSERT INTO events VALUES
-            ('linear:ENG-7:u', NULL, 'linear', 130, 'queued'),
+        "INSERT INTO threads(item_key, source, status, created_unix_secs, swarm_session_id, chat_title) VALUES
+            ('linear:ENG-7', 'linear', 'ended_empty', 120, 'sess-7', 'ENG-7');
+         INSERT INTO events VALUES
+            ('linear:ENG-7:ev1', 'linear:ENG-7', 'linear', 120, 'rule_spawned'),
+            ('linear:ENG-7:u', 'linear:ENG-7', 'linear', 130, 'queued'),
             ('github_pr:55:uncertain123', NULL, 'github_pr', 132, 'queued');
          INSERT INTO dispatch_queue VALUES
             ('linear:ENG-7', 'linear:ENG-7:u', 'linear', 'ENG-7', 'uncertain', '{payload}', 130, 130, 130),
             ('github_pr:55', 'github_pr:55:uncertain123', 'github_pr', 'PR #55', 'uncertain', '{payload}', 132, 132, 132);
          INSERT INTO dispatch_archive VALUES
+            ('linear:ENG-7:ev1', 'linear:ENG-7', 'linear', 'ENG-7', '{payload}', 120),
             ('linear:ENG-7:u', 'linear:ENG-7', 'linear', 'ENG-7', '{payload}', 130),
             ('github_pr:55:uncertain123', 'github_pr:55', 'github_pr', 'PR #55', '{payload}', 132);
 
@@ -228,11 +287,16 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
 
     let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
     assert_eq!(
+        find_row(&snap, "items", "item_key", "linear:ENG-7")["can_resend"],
+        false
+    );
+
+    assert_eq!(
         find_row(&snap, "events", "event_key", "github_pr:50:oldhead12345")["can_resend"],
         false
     );
 
-    // 5. Guards: unconfirmed/delivery_failed chats, start_confirmation, and tombstoned uncertain holds are rejected.
+    // 5. Guards: unconfirmed/delivery_failed chats, start_confirmation, and tombstoned holds are rejected.
     let start_hold_err = post_route(
         &fixture.app,
         "/api/flow/events/resend",
@@ -251,6 +315,7 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     for body in [
         json!({ "item_key": "slack_monitor:C1:1.0" }),
         json!({ "item_key": "linear:ENG-2" }),
+        json!({ "item_key": "linear:ENG-7" }),
         json!({ "event_key": "linear:ENG-7:u" }),
         json!({ "event_key": "github_pr:55:uncertain123" }),
     ] {

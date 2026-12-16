@@ -46,6 +46,10 @@ def _now_ts(now_unix_secs: float | None) -> int:
     return int(time.time() if now_unix_secs is None else now_unix_secs)
 
 
+def is_ignored_draft_pr(gh_cfg: dict[str, Any], pr: dict[str, Any]) -> bool:
+    return bool(gh_cfg.get("ignore_drafts", True)) and bool(pr.get("isDraft"))
+
+
 def evaluate_github_pr_rules(
     gh_cfg: dict[str, Any], base_branch: str, pr: dict[str, Any]
 ) -> tuple[str | None, str]:
@@ -56,7 +60,7 @@ def evaluate_github_pr_rules(
       - ("ignore_transient", reason) for Draft PRs (do not burn event_key so marking Ready still triggers)
       - ("rule_skip", reason) for release/FF PRs (record rule_skipped:<reason> once per head commit)
     """
-    if gh_cfg.get("ignore_drafts", True) and bool(pr.get("isDraft")):
+    if is_ignored_draft_pr(gh_cfg, pr):
         return "ignore_transient", "draft PR"
 
     if not gh_cfg.get("ignore_release_prs", True):

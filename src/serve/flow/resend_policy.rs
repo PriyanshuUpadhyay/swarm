@@ -3,8 +3,9 @@
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 
+pub(super) const SOURCE_GITHUB_PR: &str = "github_pr";
+pub(super) const SOURCE_GITHUB_PR_PREFIX: &str = "github_pr:";
 pub(super) const RESENDABLE_THREAD_STATUSES: &[&str] = &["start_failed", "ended_empty", "missing"];
 pub(super) const RESENDABLE_EXIT_DISPOSITIONS: &[&str] = &["dispatch_failed", "dismissed"];
 pub(super) const START_CONFIRMATION_PREFIX: &str = "start_confirmation:";
@@ -31,66 +32,65 @@ pub(super) fn saved_payload_sql(col: &str) -> String {
     format!("{col} != '' AND {col} != '{{}}'")
 }
 
+pub(super) fn is_saved_payload(payload_json: &str) -> bool {
+    !payload_json.is_empty() && payload_json != "{}"
+}
+
 // Single source of truth for in-flight item checks across snapshots and resend guards.
 pub(super) fn item_in_flight_status_sql(item_expr: &str, tables: &FlowTables) -> String {
-    match (tables.dispatch, tables.attempts) {
-        (true, true) => format!(
-            "COALESCE(\
-               (SELECT CASE WHEN status = 'uncertain' THEN 'uncertain' ELSE 'busy' END \
-                FROM dispatch_queue q WHERE q.item_key = {item_expr} \
-                ORDER BY (status = 'uncertain') DESC LIMIT 1), \
-               (SELECT 'busy' FROM dispatch_attempts da \
-                WHERE da.resume_item_key = {item_expr} LIMIT 1)\
-             )"
-        ),
+    if !tables.dispatch {
+        return "NULL".to_owned();
+    }
 
-        (true, false) => format!(
-            "(SELECT CASE WHEN status = 'uncertain' THEN 'uncertain' ELSE 'busy' END \
-              FROM dispatch_queue q WHERE q.item_key = {item_expr} \
-              ORDER BY (status = 'uncertain') DESC LIMIT 1)"
-        ),
-        _ => "NULL".to_owned(),
+    let queue = format!(
+        "(SELECT CASE WHEN status = 'uncertain' THEN 'uncertain' ELSE 'busy' END \
+          FROM dispatch_queue q WHERE q.item_key = {item_expr} \
+          ORDER BY (status = 'uncertain') DESC LIMIT 1)"
+    );
+    if tables.attempts {
+        format!(
+            "COALESCE({queue}, \
+             (SELECT 'busy' FROM dispatch_attempts da WHERE da.resume_item_key = {item_expr} LIMIT 1))"
+        )
+    } else {
+        queue
     }
 }
 
+// Fails closed on unconfigured Flow, malformed JSON, or mismatched workspace keys, matching flow_rules.py.
 pub(super) fn payload_matches_workspace(
     payload_json: &str,
     active_workspace: Option<(&str, &str)>,
 ) -> bool {
     let Some((project_cwd, repo)) = active_workspace else {
-        return true;
+        return false;
     };
-    // Unparsable legacy payloads are backstopped at dispatch by flow_rules.py workspace verification.
     let Ok(parsed) = serde_json::from_str::<Value>(payload_json) else {
-        return true;
+        return false;
     };
 
-    let saved_cwd = parsed["project_cwd"].as_str();
-    let saved_repo = parsed["repository"].as_str();
-    saved_cwd.is_none_or(|cwd| cwd == project_cwd) && saved_repo.is_none_or(|r| r == repo)
+    parsed["project_cwd"].as_str() == Some(project_cwd)
+        && parsed["repository"].as_str() == Some(repo)
 }
 
 pub(super) fn workspace_id(cwd: &str, repo: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(cwd.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(repo.as_bytes());
-
-    let mut hex = String::with_capacity(64);
-    for byte in hasher.finalize() {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
+    format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(cwd.as_bytes())
+            .chain_update(b"\0")
+            .chain_update(repo.as_bytes())
+            .finalize()
+    )
 }
 
 enum PrScope {
-    Any,
     Unconfigured,
     ExactSuffix(String),
 }
 
 pub(super) struct WorkspaceScope<'a> {
-    pub(super) active: Option<(&'a str, &'a str)>,
+    active: Option<(&'a str, &'a str)>,
     pr: PrScope,
 }
 
@@ -101,8 +101,7 @@ impl<'a> WorkspaceScope<'a> {
         active: Option<(&'a str, &'a str)>,
     ) -> rusqlite::Result<Self> {
         let pr = match active {
-            None => PrScope::Any,
-            Some((_, "")) => PrScope::Unconfigured,
+            None | Some((_, "")) => PrScope::Unconfigured,
 
             Some((cwd, repo)) => {
                 let scope = workspace_id(cwd, repo);
@@ -128,17 +127,29 @@ impl<'a> WorkspaceScope<'a> {
         Ok(Self { active, pr })
     }
 
-    pub(super) fn matches_pr(&self, pr_number: i64, item_key: &str) -> bool {
-        match &self.pr {
-            PrScope::Any => true,
-            PrScope::Unconfigured => false,
-            PrScope::ExactSuffix(suffix) => item_key == format!("github_pr:{pr_number}{suffix}"),
+    pub(super) fn is_replayable(
+        &self,
+        source: &str,
+        pr_item_key: Option<&str>,
+        pr_number: Option<i64>,
+        archived_payload: Option<&str>,
+    ) -> bool {
+        if source == SOURCE_GITHUB_PR {
+            return match (&self.pr, pr_number, pr_item_key) {
+                (PrScope::ExactSuffix(suffix), Some(num), Some(item_key)) => {
+                    item_key == format!("{SOURCE_GITHUB_PR_PREFIX}{num}{suffix}")
+                }
+                _ => false,
+            };
         }
+
+        archived_payload
+            .is_some_and(|p| is_saved_payload(p) && payload_matches_workspace(p, self.active))
     }
 }
 
 pub(super) fn github_pr_number_from_key(key: &str) -> Option<i64> {
-    let rest = key.strip_prefix("github_pr:")?;
+    let rest = key.strip_prefix(SOURCE_GITHUB_PR_PREFIX)?;
     let digits = rest.split([':', '@']).next()?;
     let num: i64 = digits.parse().ok()?;
     (num > 0).then_some(num)

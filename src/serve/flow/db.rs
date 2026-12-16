@@ -1,10 +1,10 @@
 //! SQLite read projection for `/api/flow`: threads, deterministic dispatch queue, and recent events.
 
 use super::resend_policy::{
-    FlowTables, RESENDABLE_EXIT_DISPOSITIONS, RESENDABLE_THREAD_STATUSES,
-    START_CONFIRMATION_PREFIX, WorkspaceScope, github_pr_item_key_from_event_key,
-    github_pr_number_from_key, item_in_flight_status_sql, payload_matches_workspace,
-    saved_payload_sql, thread_pr_number,
+    FlowTables, RESENDABLE_EXIT_DISPOSITIONS, RESENDABLE_THREAD_STATUSES, SOURCE_GITHUB_PR,
+    SOURCE_GITHUB_PR_PREFIX, START_CONFIRMATION_PREFIX, WorkspaceScope,
+    github_pr_item_key_from_event_key, github_pr_number_from_key, item_in_flight_status_sql,
+    thread_pr_number,
 };
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::{Value, json};
@@ -110,14 +110,13 @@ fn thread_row_json(row: &Row<'_>, scope: &WorkspaceScope<'_>) -> rusqlite::Resul
     let archived_payload: Option<String> = row.get(13)?;
     let has_pending: bool = row.get::<_, i64>(14)? != 0;
 
-    let replayable = if source == "github_pr" {
-        thread_pr_number(github_pr_number, &item_key)
-            .is_some_and(|n| scope.matches_pr(n, &item_key))
-    } else {
-        archived_payload
-            .as_deref()
-            .is_some_and(|p| payload_matches_workspace(p, scope.active))
-    };
+    let pr_number = thread_pr_number(github_pr_number, &item_key);
+    let replayable = scope.is_replayable(
+        &source,
+        Some(&item_key),
+        pr_number,
+        archived_payload.as_deref(),
+    );
     let can_resend =
         RESENDABLE_THREAD_STATUSES.contains(&status.as_str()) && !has_pending && replayable;
 
@@ -157,13 +156,13 @@ fn read_threads(
         |row| row.get::<_, i64>(0),
     )?;
 
+    // Read the newest archive row (including empty-string tombstones) so a confirmed uncertain hold
+    // supersedes older saved payloads for the same item.
     let archive_expr = if tables.archive {
-        let valid_payload = saved_payload_sql("a.payload_json");
-        format!(
-            "(SELECT a.payload_json FROM dispatch_archive a \
-              WHERE a.item_key = threads.item_key AND {valid_payload} \
-              ORDER BY a.archived_unix_secs DESC LIMIT 1)"
-        )
+        "(SELECT a.payload_json FROM dispatch_archive a \
+          WHERE a.item_key = threads.item_key \
+          ORDER BY a.archived_unix_secs DESC, a.event_key DESC LIMIT 1)"
+            .to_owned()
     } else {
         "NULL".to_owned()
     };
@@ -234,7 +233,7 @@ fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)>
 
 // Events recorded before a thread exists cannot store its foreign key.
 fn historical_item<'a>(key: &'a str, disposition: &str) -> Option<&'a str> {
-    if key.starts_with("github_pr:") && disposition == "rule_superseded" {
+    if key.starts_with(SOURCE_GITHUB_PR_PREFIX) && disposition == "rule_superseded" {
         return key.rsplit_once(':').map(|(item, _)| item);
     }
     let old = key
@@ -314,9 +313,9 @@ fn read_events(
     };
 
     let title_cols = [
-        tables.archive.then_some("a.title"),
         has_lead.then_some("old.title"),
         Some("t.chat_title"),
+        tables.archive.then_some("a.title"),
     ]
     .into_iter()
     .flatten()
@@ -378,40 +377,38 @@ fn read_events(
             let display_item = item
                 .as_deref()
                 .or_else(|| historical_item(&key, &display_disposition));
-            let pr_item = (source == "github_pr")
+            let pr_item = (source == SOURCE_GITHUB_PR)
                 .then(|| github_pr_item_key_from_event_key(&key))
                 .flatten();
 
             let tombstoned = archived_payload.as_deref() == Some("");
-            let eligible_disp = RESENDABLE_EXIT_DISPOSITIONS.contains(&raw_disposition.as_str())
+            let can_retry_disposition = RESENDABLE_EXIT_DISPOSITIONS
+                .contains(&raw_disposition.as_str())
                 && !key.starts_with(START_CONFIRMATION_PREFIX)
                 && !tombstoned;
 
-            let can_resend = if eligible_disp {
+            let can_resend = if can_retry_disposition {
+                // Deliberate: PR resend resets chat state for a fresh review, so active/waiting/skipped/
+                // delivery_failed PR chats block PR exit resend (non-PR exits replay as follow-ups).
                 let blocked = if item.is_some() {
                     in_flight_hit
-                        || (source == "github_pr"
+                        || (source == SOURCE_GITHUB_PR
                             && thread_status
                                 .as_deref()
                                 .is_some_and(|s| !RESENDABLE_THREAD_STATUSES.contains(&s)))
-                } else if let Some(pr_ik) = pr_item.as_deref() {
-                    pr_exit_item_blocked(conn, pr_ik, tables)?
+                } else if let Some(pr_item_key) = pr_item.as_deref() {
+                    pr_exit_item_blocked(conn, pr_item_key, tables)?
                 } else {
                     false
                 };
 
-                let replayable = if source == "github_pr" {
-                    pr_item
-                        .as_deref()
-                        .and_then(|ik| {
-                            github_pr_number_from_key(ik).map(|n| scope.matches_pr(n, ik))
-                        })
-                        .unwrap_or(false)
-                } else {
-                    archived_payload.as_deref().is_some_and(|p| {
-                        !p.is_empty() && p != "{}" && payload_matches_workspace(p, scope.active)
-                    })
-                };
+                let pr_number = pr_item.as_deref().and_then(github_pr_number_from_key);
+                let replayable = scope.is_replayable(
+                    &source,
+                    pr_item.as_deref(),
+                    pr_number,
+                    archived_payload.as_deref(),
+                );
 
                 !blocked && replayable
             } else {

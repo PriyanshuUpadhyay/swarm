@@ -286,12 +286,29 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "workspace_id formula and verified_workspace meta key must stay synced between Python and resend_policy.rs"
     );
 
-    // Pin 3-tier resend timeout chain: gh fetch < Rust bridge wait < web client abort.
+    let db_actions_rs = include_str!("db_actions.rs");
+    assert!(
+        db_actions_rs.contains("payload_json = ''")
+            && queue_py.contains("payload_json != ''")
+            && queue_resend_py.contains("payload_json = ''")
+            && policy_rs.contains("ORDER BY (status = 'uncertain') DESC LIMIT 1")
+            && queue_resend_py.contains("ORDER BY (status = 'uncertain') DESC LIMIT 1")
+            && policy_rs.contains("resume_item_key = ")
+            && queue_resend_py.contains("resume_item_key = ?"),
+        "uncertain-hold tombstone marker and in-flight query shape must stay synced between Rust and Python"
+    );
+
+    // Pin resend timeout chain: gh fetch < bridge deadline < Rust bridge wait < web client abort.
     let gh_timeout: u64 = github_py
         .lines()
         .find_map(|l| l.strip_prefix("RESEND_GH_TIMEOUT_SECS = "))
         .and_then(|s| s.trim().parse().ok())
         .expect("RESEND_GH_TIMEOUT_SECS in flow_github.py");
+    let bridge_deadline: u64 = github_py
+        .lines()
+        .find_map(|l| l.strip_prefix("RESEND_DEADLINE_SECS = "))
+        .and_then(|s| s.trim().parse().ok())
+        .expect("RESEND_DEADLINE_SECS in flow_github.py");
     let feed_ts = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/core/flow-feed.ts"),
     )
@@ -303,9 +320,10 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         .and_then(|s| s.trim().trim_end_matches(';').replace('_', "").parse().ok())
         .expect("RESEND_TIMEOUT_MS in web/src/core/flow-feed.ts");
     assert!(
-        gh_timeout < super::setup::RESEND_PR_TIMEOUT_SECS
+        gh_timeout < bridge_deadline
+            && bridge_deadline < super::setup::RESEND_PR_TIMEOUT_SECS
             && super::setup::RESEND_PR_TIMEOUT_SECS * 1000 < web_timeout_ms,
-        "resend timeouts must stay ordered: gh({gh_timeout}s) < server({}s) < web({web_timeout_ms}ms)",
+        "resend timeouts must stay ordered: gh({gh_timeout}s) < deadline({bridge_deadline}s) < server({}s) < web({web_timeout_ms}ms)",
         super::setup::RESEND_PR_TIMEOUT_SECS
     );
 
