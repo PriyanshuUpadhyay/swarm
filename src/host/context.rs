@@ -62,6 +62,14 @@ pub fn run_by_pi(env: impl Fn(&str) -> Option<String>) -> bool {
     env("PI_CODING_AGENT").is_some_and(|value| !value.is_empty())
 }
 
+/// True when AGY invoked `host-context` from `PreInvocation` (whose payload carries
+/// `invocationNum`) instead of `SessionStart`.
+pub fn is_agy_pre_invocation(payload: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .is_some_and(|value| value.get("invocationNum").is_some())
+}
+
 /// The hook output each provider reads. Codex takes only `additionalContext` into the
 /// conversation (`systemMessage` goes to the user), and prints `{}` outside a host.
 pub fn render(provider: &str, context: Option<&str>) -> String {

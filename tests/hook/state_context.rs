@@ -317,6 +317,7 @@ fn host_context_names_the_seat_and_its_stored_role() {
         ("SWARM_SESSION_ID", session.as_str()),
         ("SWARM_AGENT_ID", "rev-1"),
     ];
+
     for provider in ["claude", "codex", "agy"] {
         let output = swarm(
             &home,
@@ -333,6 +334,15 @@ fn host_context_names_the_seat_and_its_stored_role() {
             stdout(&output)
         );
     }
+
+    let pre = swarm(
+        &home,
+        &seat,
+        &["host-context", "--provider", "agy"],
+        r#"{"invocationNum": 0}"#,
+    );
+    assert!(pre.status.success(), "{pre:?}");
+    assert_eq!(stdout(&pre), "{\"injectSteps\":[]}\n");
 }
 
 /// A seat's start hook in a home with no swarm database prints its context and makes no database.
