@@ -89,26 +89,31 @@ class Bridge:
         except OSError:
             return None
 
-    def reload_config_if_changed(self) -> None:
-        """Reload workspace, Swarm URL/token, repo, role, filter, and tool path edits live.
-
-        Poll intervals and listen_host/listen_port are read at startup and require a LaunchAgent restart.
-        """
+    def reload_config_if_changed(self, *, lock_timeout: float | None = None) -> bool:
+        """Reload live config edits; returns False only if lock_timeout expires."""
         if self.config_path is None:
-            return
+            return True
         mtime = self._read_mtime_ns(self.config_path)
         if mtime is None or mtime == self._config_mtime_ns:
-            return
+            return True
 
         try:
             updated = json.loads(self.config_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             LOG.warning("config reload failed, keeping previous config: %s", exc)
-            return
+            return True
 
-        with self.ingest_lock:
+        if lock_timeout is not None and lock_timeout <= 0:
+            return False
+        if not self.ingest_lock.acquire(timeout=-1 if lock_timeout is None else lock_timeout):
+            return False
+
+        try:
             if mtime == self._read_mtime_ns(self.config_path) and mtime != self._config_mtime_ns:
                 self._apply_config(updated, mtime)
+        finally:
+            self.ingest_lock.release()
+        return True
 
     def _apply_config(self, updated: dict[str, Any], mtime: int) -> None:
         self.config = updated
@@ -346,6 +351,8 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(encoded)))
+            if status == 503:
+                self.send_header("Retry-After", "2")
             self.end_headers()
             self.wfile.write(encoded)
 
@@ -369,10 +376,12 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
             return self.rfile.read(length)
 
         def do_POST(self) -> None:
-            if self.path == "/pump":
+            if self.path in ("/pump", "/resend-pr"):
                 if not bridge.verify_pump_auth(self.headers.get("Authorization") or ""):
                     self._send_json(401, {"error": "unauthorized"})
                     return
+
+            if self.path == "/pump":
                 if bridge.is_paused():
                     self._send_json(200, {"ok": True, "paused": True})
                     return
@@ -381,10 +390,6 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
                 return
 
             if self.path == "/resend-pr":
-                if not bridge.verify_pump_auth(self.headers.get("Authorization") or ""):
-                    self._send_json(401, {"error": "unauthorized"})
-                    return
-
                 raw_body = self._read_body()
                 if raw_body is None:
                     return

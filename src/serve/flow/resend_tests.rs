@@ -245,10 +245,12 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
 
     // 4. Confirmed dismissal of uncertain holds writes a tombstone that blocks event AND item resend.
     let conn = Connection::open(&db_path).unwrap();
+
     conn.execute_batch(&format!(
         "INSERT INTO threads(item_key, source, status, created_unix_secs, swarm_session_id, chat_title) VALUES
             ('linear:ENG-7', 'linear', 'ended_empty', 120, 'sess-7', 'ENG-7');
          INSERT INTO events VALUES
+            ('linear:ENG-1:ev2', NULL, 'linear', 119, 'dismissed'),
             ('linear:ENG-7:ev1', 'linear:ENG-7', 'linear', 120, 'rule_spawned'),
             ('linear:ENG-7:u', 'linear:ENG-7', 'linear', 130, 'queued'),
             ('github_pr:55:uncertain123', NULL, 'github_pr', 132, 'queued');
@@ -256,6 +258,7 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
             ('linear:ENG-7', 'linear:ENG-7:u', 'linear', 'ENG-7', 'uncertain', '{payload}', 130, 130, 130),
             ('github_pr:55', 'github_pr:55:uncertain123', 'github_pr', 'PR #55', 'uncertain', '{payload}', 132, 132, 132);
          INSERT INTO dispatch_archive VALUES
+            ('linear:ENG-1:ev2', 'linear:ENG-1', 'linear', 'ENG-1: older', '{payload}', 119),
             ('linear:ENG-7:ev1', 'linear:ENG-7', 'linear', 'ENG-7', '{payload}', 120),
             ('linear:ENG-7:u', 'linear:ENG-7', 'linear', 'ENG-7', '{payload}', 130),
             ('github_pr:55:uncertain123', 'github_pr:55', 'github_pr', 'PR #55', '{payload}', 132);
@@ -316,6 +319,7 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
         json!({ "item_key": "slack_monitor:C1:1.0" }),
         json!({ "item_key": "linear:ENG-2" }),
         json!({ "item_key": "linear:ENG-7" }),
+        json!({ "event_key": "linear:ENG-1:ev2" }),
         json!({ "event_key": "linear:ENG-7:u" }),
         json!({ "event_key": "github_pr:55:uncertain123" }),
     ] {

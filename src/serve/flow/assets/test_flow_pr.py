@@ -156,6 +156,14 @@ class FlowPrTests(DispatchCase):
         self.assertEqual(code, 409)
         self.assertIn("uncertain", body["error"])
 
+        # Tombstoned older exit stays rejected even when the PR has moved to a newer head commit.
+        self.github.prs = [make_pr(77, "newhead00000", title="PR #77")]
+        code, body = self.b.resend_github_pr(
+            pr_number=77, item_key="github_pr:77", event_key="github_pr:77:deadbeef0000", now_unix_secs=1300
+        )
+        self.assertEqual(code, 409)
+        self.assertIn("uncertain", body["error"])
+
         # Busy ingest_lock times out with 503 within the bounded deadline.
         self.store.save_thread(
             item_key="github_pr:78",
@@ -188,3 +196,34 @@ class FlowPrTests(DispatchCase):
                 holder.join(timeout=2.0)
         self.assertEqual(code, 503)
         self.assertIn("busy", body["error"])
+
+        # Busy store._lock also honors the bounded deadline and returns 503 without blocking.
+        with mock.patch.object(flow_github, "RESEND_DEADLINE_SECS", 0.05):
+            held = threading.Event()
+            release = threading.Event()
+
+            def hold_store_lock() -> None:
+                with self.store._lock:
+                    held.set()
+                    release.wait(timeout=2.0)
+
+            holder = threading.Thread(target=hold_store_lock)
+            holder.start()
+            self.assertTrue(held.wait(timeout=2.0))
+
+            try:
+                code, body = self.b.resend_github_pr(pr_number=78, item_key="github_pr:78", now_unix_secs=1300)
+            finally:
+                release.set()
+                holder.join(timeout=2.0)
+        self.assertEqual(code, 503)
+        self.assertIn("busy", body["error"])
+
+        # Non-busy SQLite OperationalError (e.g. read-only DB) logs and returns 500, not 503 busy.
+        self.store._conn.execute("PRAGMA query_only = ON")
+        try:
+            code, body = self.b.resend_github_pr(pr_number=78, item_key="github_pr:78", now_unix_secs=1300)
+        finally:
+            self.store._conn.execute("PRAGMA query_only = OFF")
+        self.assertEqual(code, 500)
+        self.assertIn("database error", body["error"])

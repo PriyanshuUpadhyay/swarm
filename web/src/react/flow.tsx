@@ -386,7 +386,7 @@ function FlowDismissDialog({ target, model, busy, onClose, onConfirm }: {
 }
 
 export function Flow({ app }: { app: App }) {
-  const { snapshot, readError, busy, togglePaused, dismissEvent, resendEvent } = useFlow(app.flow);
+  const { snapshot, readError, busy, pausing, togglePaused, dismissEvent, resendEvent } = useFlow(app.flow);
   const swarmSnapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -426,14 +426,14 @@ export function Flow({ app }: { app: App }) {
   if (resolvedTarget && snapshot && model) {
     return (
       <FlowCanvas key={canvasTargetKey(resolvedTarget)} app={app} snapshot={snapshot} model={model} target={resolvedTarget}
-        readError={readError} busy={anyBusy} onTarget={setCanvasTarget}
+        readError={readError} busy={pausing} onTarget={setCanvasTarget}
         onBackToList={() => setCanvasTarget(null)} onTogglePaused={togglePaused} />
     );
   }
 
   return (
     <main className="min-h-0 min-w-0 flex-1 overflow-auto">
-      <FlowHeader snapshot={snapshot} model={model} busy={anyBusy}
+      <FlowHeader snapshot={snapshot} model={model} busy={pausing}
         onOpenCanvas={setCanvasTarget} onTogglePaused={togglePaused} />
 
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">

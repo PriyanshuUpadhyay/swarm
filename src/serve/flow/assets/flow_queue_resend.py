@@ -92,9 +92,9 @@ def check_pr_resend(
     item_key: str,
     event_key: str | None,
     *,
-    busy_timeout_ms: int | None = None,
+    deadline: float | None = None,
 ) -> str | None:
-    with store.write_tx(busy_timeout_ms=busy_timeout_ms) as conn:
+    with store.write_tx(deadline=deadline) as conn:
         return validate_pr_resend(conn, item_key, event_key)
 
 
@@ -107,12 +107,12 @@ def requeue_github_pr(
     payload_json: str,
     exit_event_key: str | None,
     now_unix_secs: float | None,
-    busy_timeout_ms: int | None = None,
+    deadline: float | None = None,
 ) -> str:
     """Atomically re-verify eligibility, clear failed-thread gates, and queue the PR."""
 
     now = int(time.time()) if now_unix_secs is None else int(now_unix_secs)
-    with store.write_tx(busy_timeout_ms=busy_timeout_ms) as conn:
+    with store.write_tx(deadline=deadline) as conn:
         already = validate_pr_resend(conn, item_key, exit_event_key)
         if already == STATUS_ALREADY_QUEUED:
             return STATUS_ALREADY_QUEUED

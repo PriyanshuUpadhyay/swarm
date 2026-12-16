@@ -8,7 +8,9 @@ export function useFlow(feed: FlowFeed) {
   const [snapshot, setSnapshot] = useState<FlowSnapshot | null>(feed.snapshot);
   const [readError, setReadError] = useState(feed.readError);
   const [busy, setBusy] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const busyRef = useRef(false);
+  const pausingRef = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -29,17 +31,19 @@ export function useFlow(feed: FlowFeed) {
     };
   }, [feed]);
 
-  const runWrite = useCallback(async (
+  const runOp = useCallback(async (
+    lockRef: { current: boolean },
+    setLock: (locked: boolean) => void,
     op: (signal: AbortSignal) => Promise<FlowSnapshot | undefined>,
     fallbackError: string,
     onDone: (next: FlowSnapshot | undefined) => void,
   ) => {
     const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || busyRef.current) return;
+    if (!signal || signal.aborted || lockRef.current) return;
     const active = () => !signal.aborted;
 
-    busyRef.current = true;
-    setBusy(true);
+    lockRef.current = true;
+    setLock(true);
 
     try {
       const next = await op(signal);
@@ -50,12 +54,14 @@ export function useFlow(feed: FlowFeed) {
         toast.error(msg);
       }
     } finally {
-      busyRef.current = false;
-      if (active()) setBusy(false);
+      lockRef.current = false;
+      if (active()) setLock(false);
     }
   }, []);
 
-  const togglePaused = useCallback((pause: boolean) => runWrite(
+  const togglePaused = useCallback((pause: boolean) => runOp(
+    pausingRef,
+    setPausing,
     (signal) => (pause ? feed.pause(signal) : feed.resume(signal)),
     "Could not update Flow pause state.",
     (next) => {
@@ -67,9 +73,11 @@ export function useFlow(feed: FlowFeed) {
         toast("Flow resumed.");
       }
     },
-  ), [feed, runWrite]);
+  ), [feed, runOp]);
 
-  const dismissEvent = useCallback((eventKey: string, confirmUncertain: boolean) => runWrite(
+  const dismissEvent = useCallback((eventKey: string, confirmUncertain: boolean) => runOp(
+    busyRef,
+    setBusy,
     (signal) => feed.dismissEvent(eventKey, signal, confirmUncertain),
     "Could not dismiss Flow event.",
     (next) => {
@@ -79,9 +87,11 @@ export function useFlow(feed: FlowFeed) {
         toast("Event dismissed from dispatch queue.");
       }
     },
-  ), [feed, runWrite]);
+  ), [feed, runOp]);
 
-  const resendEvent = useCallback((target: FlowResendTarget) => runWrite(
+  const resendEvent = useCallback((target: FlowResendTarget) => runOp(
+    busyRef,
+    setBusy,
     (signal) => feed.resendEvent(target, signal),
     "Could not resend Flow event.",
     (next) => {
@@ -93,7 +103,7 @@ export function useFlow(feed: FlowFeed) {
         toast("Event queued to resend.");
       }
     },
-  ), [feed, runWrite]);
+  ), [feed, runOp]);
 
-  return { snapshot, readError, busy, togglePaused, dismissEvent, resendEvent };
+  return { snapshot, readError, busy, pausing, togglePaused, dismissEvent, resendEvent };
 }

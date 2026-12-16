@@ -120,10 +120,6 @@ fn snapshot_json(
     })
 }
 
-fn workspace_of(cfg: &setup::FlowConfig) -> (&str, &str) {
-    (cfg.swarm.project_cwd.trim(), cfg.github.repo.trim())
-}
-
 fn read_snapshot_inner(app: &App, tolerant_config: bool) -> Result<Value, String> {
     let dir = bridge_dir(app);
     let now = swarm::now();
@@ -134,7 +130,10 @@ fn read_snapshot_inner(app: &App, tolerant_config: bool) -> Result<Value, String
     };
     let paused = pause_path(&dir, cfg.as_ref()).exists();
 
-    let mut db = read_sqlite(&dir.join("state.sqlite"), cfg.as_ref().map(workspace_of))?;
+    let mut db = read_sqlite(
+        &dir.join("state.sqlite"),
+        cfg.as_ref().map(setup::FlowConfig::workspace),
+    )?;
     attach_holding_workers(app, &mut db.items);
     let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
     let listen_host = cfg
@@ -315,7 +314,7 @@ pub(super) async fn resend_event(
         let outcome = resend_flow_event(
             &dir.join("state.sqlite"),
             &target,
-            workspace_of(&cfg),
+            cfg.workspace(),
             swarm::now() as i64,
         )
         .map_err(|err| map_queue_action_error(err, "Flow event or chat not found."))?;

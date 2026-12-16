@@ -30,6 +30,7 @@ export class FlowFeed {
   private writeSeq = 0;
   private reading = false;
   private writing = false;
+  private pausing = false;
   private resumeAfterWrite = false;
   private lastKey = "";
   private listeners = new Set<() => void>();
@@ -86,11 +87,11 @@ export class FlowFeed {
   }
 
   pause(signal: AbortSignal) {
-    return this.write((deadline) => this.api.flowPause(deadline), signal);
+    return this.writePause((deadline) => this.api.flowPause(deadline), signal);
   }
 
   resume(signal: AbortSignal) {
-    return this.write((deadline) => this.api.flowResume(deadline), signal);
+    return this.writePause((deadline) => this.api.flowResume(deadline), signal);
   }
 
   async dismissEvent(eventKey: string, signal: AbortSignal, confirmUncertain: boolean) {
@@ -115,6 +116,28 @@ export class FlowFeed {
     return next;
   }
 
+  // Keep the Pause/Resume kill switch usable even while a slow PR resend holds the write slot.
+  private async writePause(
+    call: (signal: AbortSignal) => Promise<FlowSnapshot>,
+    signal: AbortSignal,
+  ) {
+    const lifetime = this.lifetime;
+    if (this.pausing || !lifetime || lifetime.aborted || signal.aborted) return;
+
+    this.pausing = true;
+    try {
+      const deadline = AbortSignal.any([lifetime, signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
+      const next = await call(deadline);
+      if (deadline.aborted) throw deadline.reason;
+      this.writeSeq++;
+      this.publish(next, true);
+      return next;
+    } finally {
+      this.pausing = false;
+      if (!this.writing) this.finishWrite(lifetime);
+    }
+  }
+
   private async write(
     call: (signal: AbortSignal) => Promise<FlowSnapshot>,
     signal: AbortSignal,
@@ -135,14 +158,14 @@ export class FlowFeed {
       if (error instanceof ApiError && error.status === 409) this.resumeAfterWrite = true;
       throw error;
     } finally {
-      this.finishWrite(lifetime);
+      this.writing = false;
+      if (!this.pausing) this.finishWrite(lifetime);
     }
   }
 
   private finishWrite(lifetime: AbortSignal) {
     const resume = this.resumeAfterWrite;
     this.resumeAfterWrite = false;
-    this.writing = false;
     if (lifetime.aborted || this.reading || isHidden()) return;
     if (resume) {
       // read catches rejections, updates readError, and schedules the next poll.

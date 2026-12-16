@@ -28,6 +28,9 @@ impl FlowTables {
     }
 }
 
+pub(super) const LATEST_ARCHIVE_ORDER: &str =
+    "ORDER BY archived_unix_secs DESC, event_key DESC LIMIT 1";
+
 pub(super) fn saved_payload_sql(col: &str) -> String {
     format!("{col} != '' AND {col} != '{{}}'")
 }

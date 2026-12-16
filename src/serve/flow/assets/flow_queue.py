@@ -36,45 +36,31 @@ class _ClaimDeferred(Exception):
     """Roll back the provisional reservation and any delivery revocation."""
 
 
-def insert_queue_and_archive(
-    conn: sqlite3.Connection,
-    *,
-    item_key: str,
-    event_key: str,
-    source: str,
-    title: str,
-    status: str,
-    payload_json: str,
-    first_seen: int,
-    now: int,
-    ready_after: int,
-) -> None:
-    """Insert a dispatch_queue row, mirror its payload to dispatch_archive, and bound retention."""
+class StoreBusyError(Exception):
+    """Store lock or SQLite busy wait exceeded a request deadline."""
 
+
+def insert_queue_and_archive(
+    conn: sqlite3.Connection, *, item_key: str, event_key: str, source: str, title: str,
+    status: str, payload_json: str, first_seen: int, now: int, ready_after: int,
+) -> None:
+    """Insert into dispatch_queue, archive payload_json, and prune oldest non-tombstone rows."""
     conn.execute(
-        "INSERT INTO dispatch_queue("
-        "item_key, event_key, source, title, status, payload_json, "
-        "first_seen_unix_secs, updated_unix_secs, ready_after_unix_secs"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO dispatch_queue(item_key, event_key, source, title, status, payload_json, "
+        "first_seen_unix_secs, updated_unix_secs, ready_after_unix_secs) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (item_key, event_key, source, title, status, payload_json, first_seen, now, ready_after),
     )
-
     conn.execute(
-        "INSERT INTO dispatch_archive("
-        "event_key, item_key, source, title, payload_json, archived_unix_secs"
-        ") VALUES(?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(event_key) DO UPDATE SET "
-        "item_key = excluded.item_key, source = excluded.source, title = excluded.title, "
-        "payload_json = excluded.payload_json, archived_unix_secs = excluded.archived_unix_secs",
+        "INSERT INTO dispatch_archive(event_key, item_key, source, title, payload_json, archived_unix_secs) "
+        "VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(event_key) DO UPDATE SET item_key = excluded.item_key, "
+        "source = excluded.source, title = excluded.title, payload_json = excluded.payload_json, "
+        "archived_unix_secs = excluded.archived_unix_secs",
         (event_key, item_key, source, title, payload_json, now),
     )
-
-    # Bound stored payloads while keeping empty-payload uncertain-dismissal tombstones intact.
     conn.execute(
         "DELETE FROM dispatch_archive WHERE payload_json != '' AND event_key IN ("
         "SELECT event_key FROM dispatch_archive WHERE payload_json != '' "
-        "ORDER BY archived_unix_secs DESC, event_key DESC LIMIT -1 OFFSET ?"
-        ")",
+        "ORDER BY archived_unix_secs DESC, event_key DESC LIMIT -1 OFFSET ?)",
         (ARCHIVE_MAX_ROWS,),
     )
 
@@ -112,16 +98,30 @@ class DispatchQueue:
             self._conn.isolation_level = prev_iso
 
     @contextmanager
-    def write_tx(self, *, busy_timeout_ms: int | None = None) -> Iterator[sqlite3.Connection]:
-        with self._lock:
-            if busy_timeout_ms is not None:
-                self._conn.execute(f"PRAGMA busy_timeout = {max(1, int(busy_timeout_ms))}")
+    def write_tx(self, *, deadline: float | None = None) -> Iterator[sqlite3.Connection]:
+        if deadline is None:
+            with self._lock, self._immediate_tx():
+                yield self._conn
+            return
+
+        wait = deadline - time.monotonic()
+        if wait <= 0 or not self._lock.acquire(timeout=wait):
+            raise StoreBusyError("store lock busy")
+
+        try:
+            remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+            self._conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
             try:
                 with self._immediate_tx():
                     yield self._conn
+            except sqlite3.OperationalError as exc:
+                if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                    raise StoreBusyError(str(exc)) from exc
+                raise
             finally:
-                if busy_timeout_ms is not None:
-                    self._conn.execute(f"PRAGMA busy_timeout = {int(SQLITE_BUSY_TIMEOUT_SECS * 1000)}")
+                self._conn.execute(f"PRAGMA busy_timeout = {int(SQLITE_BUSY_TIMEOUT_SECS * 1000)}")
+        finally:
+            self._lock.release()
 
     def _supersede_pending_pr(self, item_key: str, keep_event_key: str | None = None) -> sqlite3.Row | None:
         # Do not discard a POST in progress: only a definite rejection may
@@ -184,16 +184,8 @@ class DispatchQueue:
                 self._put_dispatch_event(event_key, SOURCE_GITHUB_PR, now, f"rule_skipped: {skip_reason}")
 
     def upsert_dispatch_event(
-        self,
-        *,
-        item_key: str,
-        event_key: str,
-        source: str,
-        title: str,
-        payload_json: str,
-        debounce_secs: int = 0,
-        debounce_max_secs: int,
-        now_unix_secs: int | None = None,
+        self, *, item_key: str, event_key: str, source: str, title: str, payload_json: str,
+        debounce_secs: int = 0, debounce_max_secs: int, now_unix_secs: int | None = None,
     ) -> tuple[bool, str, str | None]:
         """Keep independent messages in arrival order. Only PR heads replace pending work.
 
@@ -219,15 +211,8 @@ class DispatchQueue:
                 return False, "duplicate", superseded
 
             insert_queue_and_archive(
-                self._conn,
-                item_key=item_key,
-                event_key=event_key,
-                source=source,
-                title=title,
-                status=status,
-                payload_json=payload_json,
-                first_seen=first_seen,
-                now=now,
+                self._conn, item_key=item_key, event_key=event_key, source=source, title=title,
+                status=status, payload_json=payload_json, first_seen=first_seen, now=now,
                 ready_after=ready_after,
             )
             return True, status, superseded

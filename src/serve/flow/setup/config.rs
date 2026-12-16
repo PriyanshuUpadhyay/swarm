@@ -310,8 +310,13 @@ pub(in crate::serve::flow) fn default_pause_file(dir: &Path) -> PathBuf {
 }
 
 impl FlowConfig {
+    pub(in crate::serve::flow) fn workspace(&self) -> (&str, &str) {
+        (self.swarm.project_cwd.trim(), self.github.repo.trim())
+    }
+
     pub(super) fn has_workspace(&self) -> bool {
-        !self.swarm.project_cwd.trim().is_empty() && !self.github.repo.trim().is_empty()
+        let (cwd, repo) = self.workspace();
+        !cwd.is_empty() && !repo.is_empty()
     }
 
     pub(in crate::serve::flow) fn default_for(env: &FlowEnv) -> Self {

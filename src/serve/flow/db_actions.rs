@@ -2,10 +2,10 @@
 
 use super::db::{PENDING_STATUS, db_err};
 use super::resend_policy::{
-    FlowTables, RESENDABLE_EXIT_DISPOSITIONS, RESENDABLE_THREAD_STATUSES, SOURCE_GITHUB_PR,
-    START_CONFIRMATION_PREFIX, github_pr_item_key_from_event_key, github_pr_number_from_key,
-    is_saved_payload, item_in_flight_status_sql, payload_matches_workspace, saved_payload_sql,
-    thread_pr_number,
+    FlowTables, LATEST_ARCHIVE_ORDER, RESENDABLE_EXIT_DISPOSITIONS, RESENDABLE_THREAD_STATUSES,
+    SOURCE_GITHUB_PR, START_CONFIRMATION_PREFIX, github_pr_item_key_from_event_key,
+    github_pr_number_from_key, is_saved_payload, item_in_flight_status_sql,
+    payload_matches_workspace, saved_payload_sql, thread_pr_number,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::Path;
@@ -117,8 +117,7 @@ fn read_latest_archived_row(
     let sql = format!(
         "SELECT event_key, item_key, source, title, payload_json \
          FROM dispatch_archive \
-         WHERE {where_clause} \
-         ORDER BY archived_unix_secs DESC, event_key DESC LIMIT 1"
+         WHERE {where_clause} {LATEST_ARCHIVE_ORDER}"
     );
 
     tx.query_row(&sql, [key], |row| {
@@ -190,16 +189,15 @@ fn sync_archive_on_dismiss(
         return Ok(());
     }
 
-    // Confirmed dismissal of an uncertain hold writes an empty-payload tombstone so neither
-    // archive replay nor GitHub PR fallback can re-trigger the dismissed hold.
+    // Confirmed dismissal of an uncertain hold writes an empty-payload tombstone keyed by arrival
+    // time (first_seen_unix_secs) so retries never outrank later events for the same item.
     if uncertain {
         tx.execute(
             "INSERT INTO dispatch_archive \
              (event_key, item_key, source, title, payload_json, archived_unix_secs) \
-             SELECT event_key, item_key, source, title, '', updated_unix_secs \
+             SELECT event_key, item_key, source, title, '', first_seen_unix_secs \
              FROM dispatch_queue WHERE event_key = ?1 \
-             ON CONFLICT(event_key) DO UPDATE SET \
-             payload_json = '', archived_unix_secs = excluded.archived_unix_secs",
+             ON CONFLICT(event_key) DO UPDATE SET payload_json = ''",
             [event_key],
         )
         .map_err(|e| QueueActionError::Db(db_err("tombstone dismissed Flow hold", e)))?;
@@ -366,8 +364,13 @@ fn resend_by_event_key(
             read_latest_archived_row(tx, "event_key = ?1", event_key, "read archived Flow event")?
         && is_saved_payload(&archived.payload_json)
     {
-        if let Some(early) = guard_item_in_flight(tx, &archived.item_key, tables)? {
-            return Ok(early);
+        // This event's own queue row was already checked above; any other in-flight event for the
+        // same non-PR item must return Conflict instead of silently claiming AlreadyQueued.
+        if guard_item_in_flight(tx, &archived.item_key, tables)?.is_some() {
+            return Err(QueueActionError::Conflict(
+                "Another event for this item is already in flight. Resend after it finishes."
+                    .into(),
+            ));
         }
 
         check_archived_workspace(&archived.payload_json, active_workspace)?;

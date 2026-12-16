@@ -244,8 +244,16 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             && probe_rs.contains("\"/resend-pr\"")
             && bridge_py.contains("\"/resend-pr\"")
             && probe_rs.contains("Authorization: Bearer ")
-            && bridge_py.contains("Bearer {"),
-        "/pump and /resend-pr routes and Authorization: Bearer format must stay synced between probe.rs and bridge.py"
+            && bridge_py.contains("Bearer {")
+            && probe_rs.contains("\"pr_number\"")
+            && bridge_py.contains("body.get(\"pr_number\")")
+            && probe_rs.contains("\"item_key\"")
+            && bridge_py.contains("body.get(\"item_key\")")
+            && probe_rs.contains("\"event_key\"")
+            && bridge_py.contains("body.get(\"event_key\")")
+            && probe_rs.contains("err_msg == \"not found\"")
+            && bridge_py.contains("{\"error\": \"not found\"}"),
+        "/pump and /resend-pr routes, JSON keys, 404 sentinel, and Authorization: Bearer format must stay synced between probe.rs and bridge.py"
     );
 
     let policy_rs = include_str!("resend_policy.rs");
@@ -282,7 +290,8 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         links_py.contains("f\"{cwd}\\0{repo}\"")
             && store_py.contains("'verified_workspace'")
             && policy_rs.contains("'verified_workspace'")
-            && super::resend_policy::workspace_id("/tmp/ws", "acme/demo").len() == 64,
+            && super::resend_policy::workspace_id("/tmp/ws", "acme/demo")
+                == "cb824a7517861c324788861e83b0a032113fb0b29438cb1aa328ed7e82ad720c",
         "workspace_id formula and verified_workspace meta key must stay synced between Python and resend_policy.rs"
     );
 

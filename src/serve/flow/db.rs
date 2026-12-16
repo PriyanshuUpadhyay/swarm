@@ -1,8 +1,8 @@
 //! SQLite read projection for `/api/flow`: threads, deterministic dispatch queue, and recent events.
 
 use super::resend_policy::{
-    FlowTables, RESENDABLE_EXIT_DISPOSITIONS, RESENDABLE_THREAD_STATUSES, SOURCE_GITHUB_PR,
-    SOURCE_GITHUB_PR_PREFIX, START_CONFIRMATION_PREFIX, WorkspaceScope,
+    FlowTables, LATEST_ARCHIVE_ORDER, RESENDABLE_EXIT_DISPOSITIONS, RESENDABLE_THREAD_STATUSES,
+    SOURCE_GITHUB_PR, SOURCE_GITHUB_PR_PREFIX, START_CONFIRMATION_PREFIX, WorkspaceScope,
     github_pr_item_key_from_event_key, github_pr_number_from_key, item_in_flight_status_sql,
     thread_pr_number,
 };
@@ -159,10 +159,10 @@ fn read_threads(
     // Read the newest archive row (including empty-string tombstones) so a confirmed uncertain hold
     // supersedes older saved payloads for the same item.
     let archive_expr = if tables.archive {
-        "(SELECT a.payload_json FROM dispatch_archive a \
-          WHERE a.item_key = threads.item_key \
-          ORDER BY a.archived_unix_secs DESC, a.event_key DESC LIMIT 1)"
-            .to_owned()
+        format!(
+            "(SELECT payload_json FROM dispatch_archive \
+              WHERE item_key = threads.item_key {LATEST_ARCHIVE_ORDER})"
+        )
     } else {
         "NULL".to_owned()
     };
@@ -242,6 +242,10 @@ fn historical_item<'a>(key: &'a str, disposition: &str) -> Option<&'a str> {
     Some(old.rsplit_once('@').map_or(old, |(item, _)| item))
 }
 
+fn pr_thread_blocks_exit(thread_status: Option<&str>) -> bool {
+    thread_status.is_some_and(|s| !RESENDABLE_THREAD_STATUSES.contains(&s))
+}
+
 fn pr_exit_item_blocked(
     conn: &Connection,
     item_key: &str,
@@ -257,10 +261,7 @@ fn pr_exit_item_blocked(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
 
-    Ok(in_flight_hit != 0
-        || thread_status
-            .as_deref()
-            .is_some_and(|s| !RESENDABLE_THREAD_STATUSES.contains(&s)))
+    Ok(in_flight_hit != 0 || pr_thread_blocks_exit(thread_status.as_deref()))
 }
 
 fn read_events(
@@ -393,9 +394,7 @@ fn read_events(
                 let blocked = if item.is_some() {
                     in_flight_hit
                         || (source == SOURCE_GITHUB_PR
-                            && thread_status
-                                .as_deref()
-                                .is_some_and(|s| !RESENDABLE_THREAD_STATUSES.contains(&s)))
+                            && pr_thread_blocks_exit(thread_status.as_deref()))
                 } else if let Some(pr_item_key) = pr_item.as_deref() {
                     pr_exit_item_blocked(conn, pr_item_key, tables)?
                 } else {

@@ -10,6 +10,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import SOURCE_GITHUB_PR, SUBPROCESS_TIMEOUT_SECS, sanitize_untrusted, truncate_text, wrap_untrusted
+from flow_queue import StoreBusyError
 from flow_queue_resend import ResendRefused, STATUS_ALREADY_QUEUED, check_pr_resend, requeue_github_pr
 from flow_rules import (
     DEFAULT_PR_DEBOUNCE_MAX_SECS,
@@ -227,23 +228,23 @@ def resend_github_pr(
 ) -> tuple[int, dict[str, Any]]:
     """Re-fetch a failed GitHub PR and queue it immediately within the request deadline."""
     deadline = time.monotonic() + RESEND_DEADLINE_SECS
-    bridge.reload_config_if_changed()
+    if not bridge.reload_config_if_changed(lock_timeout=deadline - time.monotonic()):
+        return 503, {"error": "Flow bridge is busy processing another event. Try again in a moment."}
     if not bridge.repo():
         return 409, {"error": "GitHub repository is not configured."}
     if bridge.scoped_key(f"{SOURCE_GITHUB_PR}:{pr_number}") != item_key:
         return 409, {"error": "PR item_key does not match the active Flow workspace."}
 
-    remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
     try:
-        if (
-            check_pr_resend(bridge.store, item_key, event_key, busy_timeout_ms=remaining_ms)
-            == STATUS_ALREADY_QUEUED
-        ):
+        if check_pr_resend(bridge.store, item_key, event_key, deadline=deadline) == STATUS_ALREADY_QUEUED:
             return 200, {"ok": True, "status": STATUS_ALREADY_QUEUED, "paused": bridge.is_paused(reload=False)}
     except ResendRefused as exc:
         return exc.code, {"error": exc.message}
-    except sqlite3.OperationalError:
+    except StoreBusyError:
         return 503, {"error": "Flow bridge database is busy. Try again in a moment."}
+    except sqlite3.OperationalError:
+        LOG.exception("database error checking PR #%s resend", pr_number)
+        return 500, {"error": "Flow bridge database error. Check the bridge log."}
 
     gh_budget = max(1, min(RESEND_GH_TIMEOUT_SECS, int(deadline - time.monotonic())))
     pr, err = bridge.github.view_pr(pr_number, timeout=gh_budget)
@@ -275,8 +276,7 @@ def resend_github_pr(
         if is_ignored_draft_pr(gh_cfg, pr):
             return 409, {"error": f"PR #{pr_number} is currently a draft."}
 
-        commit_budget = deadline - time.monotonic()
-        if commit_budget <= 0:
+        if deadline - time.monotonic() <= 0:
             return 503, {"error": "Flow bridge timed out before queuing the resend. Try again."}
 
         _, _, head_event_key = _pr_event_key(bridge, pr)
@@ -292,12 +292,15 @@ def resend_github_pr(
                 payload_json=payload_json,
                 exit_event_key=event_key,
                 now_unix_secs=now_unix_secs,
-                busy_timeout_ms=max(1, int(commit_budget * 1000)),
+                deadline=deadline,
             )
         except ResendRefused as exc:
             return exc.code, {"error": exc.message}
-        except sqlite3.OperationalError:
+        except StoreBusyError:
             return 503, {"error": "Flow bridge database is busy. Try again in a moment."}
+        except sqlite3.OperationalError:
+            LOG.exception("database error queuing PR #%s resend", pr_number)
+            return 500, {"error": "Flow bridge database error. Check the bridge log."}
 
     finally:
         bridge.ingest_lock.release()
