@@ -456,4 +456,29 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             "FlowConfig.github missing key {key}"
         );
     }
+
+    // 5. Every placeholder in each bundled prompt template is emitted by its Python producer,
+    // and every bundled template has a safe {headline} fallback in flow_clients.py.
+    assert!(
+        rules_py.contains("prompt_vars[\"related_chats\"]"),
+        "flow_rules.py must populate related_chats"
+    );
+    for (name, content) in super::setup::PROMPT_FILES {
+        let emitter = match name {
+            "pr-review.md" => &github_py,
+            "slack-monitor.md" => &monitor_py,
+            "slack-mention.md" | "linear-task.md" => &intake_py,
+            other => panic!("unmapped bundled prompt template {other}"),
+        };
+        assert!(
+            clients_py.contains(&format!("\"{name}\"")),
+            "flow_clients.py missing default_headline branch for {name}"
+        );
+        for key in super::setup::template_placeholders(content) {
+            assert!(
+                key == "related_chats" || emitter.contains(&format!("\"{key}\":")),
+                "bundled prompt {name} references {{{key}}} not emitted by its Python producer"
+            );
+        }
+    }
 }

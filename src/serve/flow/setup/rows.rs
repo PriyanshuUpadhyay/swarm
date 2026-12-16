@@ -2,7 +2,7 @@
 
 use super::FlowEnv;
 use super::config::{FlowConfig, effective_composio_project, is_draft_dm_channel, load_config};
-use super::install::{LISTENER_LABEL, PROMPT_FILES, bridge_assets_current};
+use super::install::{LISTENER_LABEL, PROMPT_FILES, bridge_assets_current, prompt_template_issues};
 use super::probe::{
     ComposioCliState, probe_bridge_health, probe_composio_cli, probe_gh_user,
     probe_keychain_secret, probe_launchd_running,
@@ -397,13 +397,9 @@ fn monitor_row(cfg: &FlowConfig) -> Value {
 
 fn prompts_row(prompts_dir: &Path) -> Value {
     const TITLE: &str = "8. Multi-agent prompts";
-    let missing: Vec<&str> = PROMPT_FILES
-        .iter()
-        .filter(|(name, _)| !prompts_dir.join(name).is_file())
-        .map(|(name, _)| *name)
-        .collect();
+    let (missing, invalid) = prompt_template_issues(prompts_dir);
 
-    if missing.is_empty() {
+    if missing.is_empty() && invalid.is_empty() {
         return row_json(
             "prompts",
             TITLE,
@@ -416,12 +412,29 @@ fn prompts_row(prompts_dir: &Path) -> Value {
         );
     }
 
+    let mut details = Vec::new();
+    if !missing.is_empty() {
+        details.push(format!("Missing prompt files: {}", missing.join(", ")));
+    }
+    if !invalid.is_empty() {
+        details.push(format!(
+            "Unknown prompt placeholders: {}",
+            invalid.join(", ")
+        ));
+    }
+
+    let label = if invalid.is_empty() {
+        "Write defaults"
+    } else {
+        "Review / reset"
+    };
+
     row_json(
         "prompts",
         TITLE,
         "needs_action",
-        format!("Missing prompt files: {}", missing.join(", ")),
-        ("prompts", "Write defaults"),
+        details.join(" · "),
+        ("prompts", label),
     )
 }
 

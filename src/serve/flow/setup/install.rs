@@ -3,6 +3,7 @@
 use super::StepError;
 use super::config::{DEFAULT_HOST, FlowConfig};
 use rusqlite::{Connection, OpenFlags};
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +20,7 @@ const LEGACY_LABELS: [&str; 3] = [
     "io.github.priyanshuupadhyay.swarm.flow-proxy",
 ];
 
-pub(super) const PROMPT_FILES: [(&str, &str); 4] = [
+pub(in crate::serve::flow) const PROMPT_FILES: [(&str, &str); 4] = [
     (
         "slack-mention.md",
         include_str!("../assets/prompts/slack-mention.md"),
@@ -148,6 +149,72 @@ pub(super) fn write_prompts(dir: &Path, overwrite: bool) -> Result<usize, StepEr
         }
     }
     Ok(written)
+}
+
+pub(in crate::serve::flow) fn template_placeholders(text: &str) -> BTreeSet<String> {
+    let bytes = text.as_bytes();
+    let mut keys = BTreeSet::new();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] != b'{' {
+            i += 1;
+            continue;
+        }
+        // Ignore shell variables (${VAR}) and escaped double braces ({{key}}).
+        let prev = i.checked_sub(1).map(|idx| bytes[idx]);
+        if matches!(prev, Some(b'$' | b'{')) {
+            i += 1;
+            continue;
+        }
+
+        let start = i + 1;
+        let mut end = start;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            end += 1;
+        }
+
+        if end > start && end < bytes.len() && bytes[end] == b'}' {
+            if bytes.get(end + 1).copied() != Some(b'}') {
+                keys.insert(text[start..end].to_owned());
+            }
+            i = end + 1;
+        } else {
+            i = start;
+        }
+    }
+
+    keys
+}
+
+pub(super) fn prompt_template_issues(prompts_dir: &Path) -> (Vec<&'static str>, Vec<String>) {
+    let mut missing = Vec::new();
+    let mut invalid = Vec::new();
+
+    for (name, default_content) in PROMPT_FILES {
+        let path = prompts_dir.join(name);
+        if !path.is_file() {
+            missing.push(name);
+            continue;
+        }
+
+        match std::fs::read_to_string(&path) {
+            Ok(actual) => {
+                let allowed = template_placeholders(default_content);
+                let unknown: Vec<String> = template_placeholders(&actual)
+                    .into_iter()
+                    .filter(|key| !allowed.contains(key))
+                    .map(|key| format!("{{{key}}}"))
+                    .collect();
+                if !unknown.is_empty() {
+                    invalid.push(format!("{name} ({})", unknown.join(", ")));
+                }
+            }
+            Err(_) => invalid.push(format!("{name} (unreadable)")),
+        }
+    }
+
+    (missing, invalid)
 }
 
 fn legacy_queue_busy(path: &Path) -> rusqlite::Result<bool> {

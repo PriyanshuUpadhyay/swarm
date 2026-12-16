@@ -9,7 +9,6 @@ import logging
 import math
 from pathlib import Path
 import random
-import shlex
 import re
 import time
 from urllib.error import HTTPError, URLError
@@ -23,7 +22,7 @@ from flow_clients import (
     SOURCE_GITHUB_PR,
     SOURCE_SLACK_MONITOR,
     fresh_config,
-    render_template,
+    render_prompt_template,
     reply_hash,
 )
 from flow_queue import DISPATCH_BATCH_SIZE
@@ -265,11 +264,11 @@ def _dispatch_followup(
 
 
 def _spawn_prompt(bridge: Bridge, payload: dict[str, Any], prior: list[dict[str, Any]]) -> str:
+    template_name = str(payload["prompt_template"])
     prompt_vars = dict(payload.get("prompt_vars") or {})
     prompt_vars["related_chats"] = format_related_chats(bridge, prior)
-    template = bridge.load_prompt_template(str(payload["prompt_template"]))
-    template = template.replace("@FLOW_BASE_ARG@", shlex.quote(bridge.base_branch()))
-    return render_template(template, prompt_vars)
+    template = bridge.load_prompt_template(template_name)
+    return render_prompt_template(template_name, template, bridge.base_branch(), prompt_vars)
 
 
 def _dispatch_spawn(

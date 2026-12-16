@@ -9,6 +9,7 @@ import json
 import logging
 import pathlib
 import re
+import shlex
 import subprocess
 import time
 import urllib.error
@@ -205,6 +206,38 @@ def truncate_text(text: str, limit: int) -> str:
 def render_template(template_text: str, values: dict[str, str]) -> str:
     """Single-pass {key} substitution so inserted values are never re-expanded."""
     return TEMPLATE_VAR_RE.sub(lambda m: values.get(m.group(1), m.group(0)), template_text)
+
+
+def _single_line(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+def default_headline(template_name: str, prompt_vars: dict[str, str]) -> str:
+    """Safe fallback for legacy templates that still reference {headline}."""
+    if template_name == "pr-review.md":
+        num = _single_line(prompt_vars.get("pr_number"))
+        return f"Review PR #{num}" if num else "Review PR"
+    if template_name == "slack-mention.md":
+        ch = _single_line(prompt_vars.get("channel_name"))
+        return f"Slack mention in {ch}" if ch else "Slack mention"
+    if template_name == "linear-task.md":
+        key = _single_line(prompt_vars.get("linear_key"))
+        return f"Linear {key}" if key else "Linear task"
+    if template_name == "slack-monitor.md":
+        ch = _single_line(prompt_vars.get("channel_name"))
+        return f"Monitor RCA · {ch}" if ch else "Monitor RCA"
+    return "Flow task"
+
+
+def render_prompt_template(
+    template_name: str, template_text: str, base_branch: str, prompt_vars: dict[str, str]
+) -> str:
+    """Render a Flow prompt with shell-quoted base branch and safe legacy {headline} fallback."""
+    values = dict(prompt_vars)
+    if not values.get("headline"):
+        values["headline"] = default_headline(template_name, values)
+    expanded = template_text.replace("@FLOW_BASE_ARG@", shlex.quote(base_branch))
+    return render_template(expanded, values)
 
 
 def extract_section(text: str, heading: str, max_chars: int = 1600) -> str | None:

@@ -14,8 +14,9 @@ use std::sync::Mutex;
 #[cfg(test)]
 pub(super) use config::MAX_MONITOR_CHANNELS;
 pub(super) use config::{DEFAULT_HOST, DEFAULT_PORT, FlowConfig, default_pause_file, load_config};
+pub(super) use install::PROMPT_FILES;
 #[cfg(test)]
-pub(super) use install::BRIDGE_FILES;
+pub(super) use install::{BRIDGE_FILES, template_placeholders};
 #[cfg(test)]
 pub(super) use probe::RESEND_PR_TIMEOUT_SECS;
 pub(super) use probe::{
@@ -31,10 +32,9 @@ use config::{
 #[cfg(test)]
 use install::RELOAD_PENDING_FILE;
 use install::{
-    BRIDGE_LABEL, LISTENER_LABEL, PROMPT_FILES, bridge_assets_current, bridge_program_args,
-    clear_reload_pending, has_obsolete_bridge_files, launch_agents_dir, require_drained,
-    uninstall_launch_agent, uninstall_legacy_agents, write_bridge_files, write_prompts,
-    write_reload_pending,
+    BRIDGE_LABEL, LISTENER_LABEL, bridge_assets_current, bridge_program_args, clear_reload_pending,
+    has_obsolete_bridge_files, launch_agents_dir, require_drained, uninstall_launch_agent,
+    uninstall_legacy_agents, write_bridge_files, write_prompts, write_reload_pending,
 };
 use probe::autodetect_slack;
 use steps::{

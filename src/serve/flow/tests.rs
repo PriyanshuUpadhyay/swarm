@@ -540,3 +540,59 @@ async fn flow_dismiss_route_updates_dispatch_queue_and_validates_inputs() {
         .collect();
     assert!(fk_violations.is_empty(), "FK violations: {fk_violations:?}");
 }
+
+#[tokio::test]
+async fn flow_setup_flags_unknown_prompt_placeholders_and_clears_on_reset() {
+    let fixture = Fixture::new();
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/setup",
+        json!({ "step": "prompts", "overwrite": true }),
+    )
+    .await
+    .unwrap();
+
+    let prompts_dir = super::bridge_dir(&fixture.app).join("prompts");
+    std::fs::write(
+        prompts_dir.join("pr-review.md"),
+        "{headline}\n\nUse ${BASE_BRANCH} and {{literal}} for PR #{pr_number}.\n",
+    )
+    .unwrap();
+
+    let setup = super::setup_read(State(fixture.app.clone()))
+        .await
+        .unwrap()
+        .0;
+    let row = setup["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "prompts")
+        .unwrap();
+    assert_eq!(row["state"], "needs_action", "got {row}");
+    let detail = row["detail"].as_str().unwrap();
+    assert!(detail.contains("pr-review.md"), "detail={detail}");
+    assert!(detail.contains("{headline}"), "detail={detail}");
+    assert!(!detail.contains("BASE_BRANCH"), "detail={detail}");
+    assert!(!detail.contains("literal"), "detail={detail}");
+
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/setup",
+        json!({ "step": "prompts", "overwrite": true }),
+    )
+    .await
+    .unwrap();
+
+    let after = super::setup_read(State(fixture.app.clone()))
+        .await
+        .unwrap()
+        .0;
+    let row_after = after["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "prompts")
+        .unwrap();
+    assert_eq!(row_after["state"], "ok", "got {row_after}");
+}
