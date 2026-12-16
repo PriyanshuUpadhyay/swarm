@@ -401,66 +401,50 @@ fn prompts_row(prompts_dir: &Path) -> Value {
     const TITLE: &str = "8. Multi-agent prompts";
     let issues = inspect_prompt_templates(prompts_dir);
 
-    if !issues.missing.is_empty() || !issues.unreadable.is_empty() {
-        let mut details = Vec::new();
-        if !issues.missing.is_empty() {
-            details.push(format!(
-                "Missing prompt files: {}",
-                issues.missing.join(", ")
-            ));
+    let mut parts = Vec::new();
+    for (heading, items) in [
+        ("Missing prompt files", issues.missing.join(", ")),
+        ("Unreadable prompt files", issues.unreadable.join(", ")),
+        ("Unknown prompt placeholders", issues.unknown.join(", ")),
+    ] {
+        if !items.is_empty() {
+            parts.push(format!("{heading}: {items}"));
         }
-        if !issues.unreadable.is_empty() {
-            details.push(format!(
-                "Unreadable prompt files: {}",
-                issues.unreadable.join(", ")
-            ));
-        }
-        if !issues.unknown.is_empty() {
-            details.push(format!(
-                "Unknown prompt placeholders: {}",
-                issues.unknown.join(", ")
-            ));
-        }
-
-        let label = if issues.unreadable.is_empty() && issues.unknown.is_empty() {
-            "Write defaults"
-        } else {
-            "Review / reset"
-        };
-
-        return row_json(
-            "prompts",
-            TITLE,
-            "needs_action",
-            details.join(" · "),
-            ("prompts", label),
-        );
     }
 
-    if !issues.unknown.is_empty() {
-        return row_json(
-            "prompts",
-            TITLE,
+    let blocked = !issues.missing.is_empty() || !issues.unreadable.is_empty();
+
+    let (state, detail, label) = match (blocked, !parts.is_empty()) {
+        (true, _) => {
+            let action = if issues.unreadable.is_empty() && issues.unknown.is_empty() {
+                "Write defaults"
+            } else {
+                "Review / reset"
+            };
+            ("needs_action", parts.join(" · "), action)
+        }
+
+        (false, true) => (
             "ok",
             format!(
-                "Unknown prompt placeholders: {} · Editable prompts in {}",
-                issues.unknown.join(", "),
+                "{} · Editable prompts in {}",
+                parts.join(" · "),
                 prompts_dir.display()
             ),
-            ("prompts", "Review / reset"),
-        );
-    }
-
-    row_json(
-        "prompts",
-        TITLE,
-        "ok",
-        format!(
-            "Editable Chair -> Coder -> Checker -> Reviewer prompts in {}",
-            prompts_dir.display()
+            "Review / reset",
         ),
-        ("prompts", "Manage"),
-    )
+
+        (false, false) => (
+            "ok",
+            format!(
+                "Editable Chair -> Coder -> Checker -> Reviewer prompts in {}",
+                prompts_dir.display()
+            ),
+            "Manage",
+        ),
+    };
+
+    row_json("prompts", TITLE, state, detail, ("prompts", label))
 }
 
 fn bridge_row(

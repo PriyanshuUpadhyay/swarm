@@ -464,26 +464,33 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             .contains(r#"TEMPLATE_VAR_RE = re.compile(r"(?<![${])\{([a-zA-Z0-9_]+)\}(?!\})")"#),
         "flow_clients.py TEMPLATE_VAR_RE must stay synced with install::template_placeholders"
     );
+
     assert_eq!(
         super::setup::template_placeholders("${repo} {{pr_number}} {pr_number}} {pr_number}"),
         BTreeSet::from(["pr_number".to_owned()]),
         "template_placeholders must skip shell/double-brace forms and keep plain keys"
     );
+
     assert!(
         rules_py.contains("prompt_vars[\"related_chats\"]"),
         "flow_rules.py must populate related_chats"
     );
+
     for (name, content) in super::setup::PROMPT_FILES {
-        let emitter = match name {
-            "pr-review.md" => &github_py,
-            "slack-monitor.md" => &monitor_py,
-            "slack-mention.md" | "linear-task.md" => &intake_py,
+        let (emitter, fallback_key) = match name {
+            "pr-review.md" => (&github_py, "pr_number"),
+            "slack-monitor.md" => (&monitor_py, "channel_name"),
+            "slack-mention.md" => (&intake_py, "channel_name"),
+            "linear-task.md" => (&intake_py, "linear_key"),
             other => panic!("unmapped bundled prompt template {other}"),
         };
+
         assert!(
-            clients_py.contains(&format!("\"{name}\"")),
-            "flow_clients.py missing default_headline branch for {name}"
+            clients_py.contains(&format!("\"{name}\": (\"{fallback_key}\","))
+                && emitter.contains(&format!("\"{fallback_key}\":")),
+            "flow_clients.py _HEADLINE_FALLBACKS key {fallback_key} for {name} must stay synced with its producer"
         );
+
         for key in super::setup::template_placeholders(content) {
             assert!(
                 key == "related_chats" || emitter.contains(&format!("\"{key}\":")),
