@@ -98,6 +98,7 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     .await
     .unwrap()
     .0;
+
     let dismissed_ev = dismissed["events"]
         .as_array()
         .unwrap()
@@ -131,6 +132,7 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     .await
     .unwrap()
     .0;
+
     assert_eq!(resent_chat["pending_total"], 2);
     let pr42 = resent_chat["items"]
         .as_array()
@@ -141,19 +143,67 @@ async fn flow_resend_route_requeues_exits_and_failed_chats_while_guarding_holds(
     assert_eq!(pr42["can_resend"], false);
 
     // Repeating resend while already queued is idempotent.
-    let _ = post_route(
+    let repeated = post_route(
         &fixture.app,
         "/api/flow/events/resend",
         json!({ "item_key": "github_pr:42" }),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .0;
+    assert_eq!(repeated["pending_total"], 2);
 
-    // 4. Guards: unconfirmed/delivery_failed chats and start_confirmation events are rejected.
+    // 4. Confirmed dismissal of an uncertain hold purges dispatch_archive so it cannot replay.
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO events VALUES ('linear:ENG-7:u', NULL, 'linear', 130, 'queued');
+         INSERT INTO dispatch_queue VALUES
+            ('linear:ENG-7', 'linear:ENG-7:u', 'linear', 'ENG-7', 'uncertain', '{payload}', 130, 130, 130);
+         INSERT INTO dispatch_archive VALUES
+            ('linear:ENG-7:u', 'linear:ENG-7', 'linear', 'ENG-7', '{payload}', 130);
+
+         INSERT INTO threads(item_key, source, status, created_unix_secs, github_pr_number,
+                             github_head_oid, swarm_session_id, chat_title) VALUES
+            ('github_pr:50', 'github_pr', 'open', 140, 50, 'newhead12345', 'sess-50', 'PR #50');
+         INSERT INTO events VALUES ('github_pr:50:oldhead12345', NULL, 'github_pr', 135, 'dismissed');
+         INSERT INTO dispatch_archive VALUES
+            ('github_pr:50:oldhead12345', 'github_pr:50', 'github_pr', 'PR #50', '{payload}', 135);"
+    ))
+    .unwrap();
+    drop(conn);
+
+    let after_uncertain = post_route(
+        &fixture.app,
+        "/api/flow/events/dismiss",
+        json!({ "event_key": "linear:ENG-7:u", "confirm_uncertain": true }),
+    )
+    .await
+    .unwrap()
+    .0;
+    let uncertain_ev = after_uncertain["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event_key"] == "linear:ENG-7:u")
+        .unwrap();
+    assert_eq!(uncertain_ev["can_resend"], false);
+
+    // Older PR exit cannot replay while the PR chat is open.
+    let stale_pr_ev = after_uncertain["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event_key"] == "github_pr:50:oldhead12345")
+        .unwrap();
+    assert_eq!(stale_pr_ev["can_resend"], false);
+
+    // 5. Guards: unconfirmed/delivery_failed chats, purged uncertain holds, and stale PR exits are rejected.
     for body in [
         json!({ "item_key": "slack_monitor:C1:1.0" }),
         json!({ "item_key": "linear:ENG-2" }),
         json!({ "event_key": "start_confirmation:st-1" }),
+        json!({ "event_key": "linear:ENG-7:u" }),
+        json!({ "event_key": "github_pr:50:oldhead12345" }),
     ] {
         let err = post_route(&fixture.app, "/api/flow/events/resend", body)
             .await

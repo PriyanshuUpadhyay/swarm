@@ -1,5 +1,6 @@
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useCallback, useState } from "react";
+import { readStore, writeStore } from "../core/app-types";
 import { eventStatusMeta, sourceLabel, type FlowEvent } from "../core/flow";
 import { cn } from "../lib/utils";
 import { Count, focusRing, panel, rowList, sectionHead } from "./flow-rows";
@@ -8,31 +9,13 @@ import { StatusGlyph } from "./status";
 const LEGACY_EVENTS_ID = "flow-legacy-events";
 const LEGACY_OPEN_STORAGE_KEY = "swarm.flow.legacy-open.v1";
 
-function readLegacyOpen(): boolean {
-  try {
-    return localStorage.getItem(LEGACY_OPEN_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeLegacyOpen(open: boolean): void {
-  try {
-    localStorage.setItem(LEGACY_OPEN_STORAGE_KEY, open ? "1" : "0");
-  } catch {
-    // Ignore storage quota or private-mode failures.
-  }
-}
-
 export function FlowLegacySection({ events }: { events: readonly FlowEvent[] }) {
-  const [open, setOpen] = useState(readLegacyOpen);
+  const [open, setOpen] = useState(() => readStore(LEGACY_OPEN_STORAGE_KEY) === "1");
   const toggle = useCallback(() => {
-    setOpen((cur) => {
-      const next = !cur;
-      writeLegacyOpen(next);
-      return next;
-    });
-  }, []);
+    const next = !open;
+    setOpen(next);
+    writeStore(LEGACY_OPEN_STORAGE_KEY, next ? "1" : "0");
+  }, [open]);
 
   if (events.length === 0) return null;
 

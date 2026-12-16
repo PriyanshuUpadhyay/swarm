@@ -205,13 +205,16 @@ pub(super) struct ResendBody {
     item_key: Option<String>,
 }
 
-fn validate_event_key(raw: &str) -> Result<String, ApiError> {
+fn validate_key(raw: &str, field: &str) -> Result<String, ApiError> {
     let key = raw.trim();
     if key.is_empty()
         || key.len() > MAX_EVENT_KEY_BYTES
         || key.bytes().any(|b| b.is_ascii_control())
     {
-        return Err(error(StatusCode::BAD_REQUEST, "Invalid Flow event_key."));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            &format!("Invalid Flow {field}."),
+        ));
     }
     Ok(key.to_owned())
 }
@@ -236,7 +239,7 @@ pub(super) async fn dismiss_event(
             "Expected JSON with event_key and an optional confirm_uncertain boolean.",
         )
     })?;
-    let event_key = validate_event_key(&req.event_key)?;
+    let event_key = validate_key(&req.event_key, "event_key")?;
 
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
@@ -278,8 +281,8 @@ pub(super) async fn resend_event(
     })?;
 
     let target = match (req.event_key, req.item_key) {
-        (Some(raw), None) => ResendTarget::EventKey(validate_event_key(&raw)?),
-        (None, Some(raw)) => ResendTarget::ItemKey(validate_event_key(&raw)?),
+        (Some(raw), None) => ResendTarget::EventKey(validate_key(&raw, "event_key")?),
+        (None, Some(raw)) => ResendTarget::ItemKey(validate_key(&raw, "item_key")?),
         _ => {
             return Err(error(
                 StatusCode::BAD_REQUEST,
@@ -290,10 +293,19 @@ pub(super) async fn resend_event(
 
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
-        let outcome = resend_flow_event(&dir.join("state.sqlite"), &target, swarm::now() as i64)
-            .map_err(map_queue_action_error)?;
-
         let cfg = setup::load_config(&dir).ok().flatten();
+        let active_workspace = cfg
+            .as_ref()
+            .map(|c| (c.swarm.project_cwd.as_str(), c.github.repo.as_str()));
+
+        let outcome = resend_flow_event(
+            &dir.join("state.sqlite"),
+            &target,
+            active_workspace,
+            swarm::now() as i64,
+        )
+        .map_err(map_queue_action_error)?;
+
         match outcome {
             ResendOutcome::Enqueued | ResendOutcome::AlreadyQueued => {
                 let paused = pause_path(&dir, cfg.as_ref()).exists();
@@ -305,6 +317,7 @@ pub(super) async fn resend_event(
                     setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
                 }
             }
+
             ResendOutcome::NeedsGithubPrFallback {
                 pr_number,
                 item_key,
@@ -322,6 +335,7 @@ pub(super) async fn resend_event(
                         "Local Flow bridge is not running. Start it in Setup to resend older GitHub PR events.",
                     ));
                 };
+
                 setup::request_bridge_resend_pr(
                     &cfg.listen_host,
                     cfg.listen_port,

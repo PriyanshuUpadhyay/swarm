@@ -239,13 +239,37 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "pump-token filename must stay synced between flow.rs and bridge.py"
     );
     assert!(
-        probe_rs.contains("POST /pump ")
+        probe_rs.contains("\"/pump\"")
             && bridge_py.contains("\"/pump\"")
-            && probe_rs.contains("POST /resend-pr ")
+            && probe_rs.contains("\"/resend-pr\"")
             && bridge_py.contains("\"/resend-pr\"")
             && probe_rs.contains("Authorization: Bearer ")
             && bridge_py.contains("Bearer {"),
         "/pump and /resend-pr routes and Authorization: Bearer format must stay synced between probe.rs and bridge.py"
+    );
+
+    let queue_resend_py = std::fs::read_to_string(assets_dir.join("flow_queue_resend.py")).unwrap();
+    for status in super::db::RESENDABLE_THREAD_STATUSES {
+        assert!(
+            queue_resend_py.contains(&format!("\"{status}\"")),
+            "flow_queue_resend.py missing resendable thread status {status}"
+        );
+    }
+    for disp in super::db::RESENDABLE_EXIT_DISPOSITIONS {
+        assert!(
+            queue_resend_py.contains(&format!("\"{disp}\"")),
+            "flow_queue_resend.py missing resendable exit disposition {disp}"
+        );
+    }
+
+    assert!(
+        github_py.contains("f\"{item_key}:{head_oid[:12]}\"")
+            && super::db::github_pr_item_key_from_event_key("github_pr:42:abcdef012345").as_deref()
+                == Some("github_pr:42")
+            && super::db::github_pr_item_key_from_event_key("github_pr:42@ws:abcdef012345")
+                .as_deref()
+                == Some("github_pr:42@ws"),
+        "GitHub PR event_key format must stay synced between flow_github.py and db.rs"
     );
 
     // 4. FlowConfig JSON contains every key read by bridge.py and flow_rules.py.

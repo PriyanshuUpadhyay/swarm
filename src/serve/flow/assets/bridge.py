@@ -372,9 +372,11 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
                 if not bridge.verify_pump_auth(self.headers.get("Authorization") or ""):
                     self._send_json(401, {"error": "unauthorized"})
                     return
+
                 raw_body = self._read_body()
                 if raw_body is None:
                     return
+
                 try:
                     body = json.loads(raw_body.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
@@ -383,17 +385,20 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
                 if not isinstance(body, dict):
                     self._send_json(400, {"error": "JSON body must be an object"})
                     return
+
                 pr_number = body.get("pr_number")
                 item_key = body.get("item_key")
                 event_key = body.get("event_key")
                 if (
                     type(pr_number) is not int
+                    or pr_number <= 0
                     or not isinstance(item_key, str)
                     or not item_key.strip()
                     or (event_key is not None and (not isinstance(event_key, str) or not event_key.strip()))
                 ):
                     self._send_json(400, {"error": "Expected pr_number (int), item_key (str), and optional event_key."})
                     return
+
                 try:
                     status, resp = bridge.resend_github_pr(
                         pr_number=pr_number,
@@ -404,6 +409,7 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
                     LOG.exception("unhandled error in /resend-pr handler")
                     self._send_json(500, {"error": "internal_error"})
                     return
+
                 self._send_json(status, resp)
                 return
 

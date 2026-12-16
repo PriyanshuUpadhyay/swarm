@@ -188,11 +188,8 @@ export function buildFlowMachine(
   const legacyRequests: FlowEvent[] = [];
   const decisionRows: DecisionMachineRow[] = [];
 
-  const pendingItemKeys = new Set(snapshot.pending_events.map((ev) => ev.item_key));
   for (const item of snapshot.items) {
-    decisionRows.push(
-      buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot, pendingItemKeys.has(item.item_key)),
-    );
+    decisionRows.push(buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot));
   }
 
   for (const ev of snapshot.events) {

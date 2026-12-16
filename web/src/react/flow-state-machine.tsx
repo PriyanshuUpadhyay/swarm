@@ -309,6 +309,32 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
   );
 });
 
+function ResendButton({
+  target,
+  busy,
+  onResend,
+}: {
+  target: FlowResendTarget;
+  busy: boolean;
+  onResend: (target: FlowResendTarget) => Promise<void>;
+}) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className="h-6 px-2 text-xs"
+      disabled={busy}
+      onClick={() => {
+        // resendEvent runs through useFlow.runWrite, which catches errors and reports them with toast.error.
+        void onResend(target);
+      }}
+    >
+      Resend
+    </Button>
+  );
+}
+
 export const PreRuleExitRowItem = memo(function PreRuleExitRowItem({
   row,
   now,
@@ -339,8 +365,7 @@ export const PreRuleExitRowItem = memo(function PreRuleExitRowItem({
       <StageTrackBar track={row.track} />
       {row.canResend ? (
         <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0", ACTION_COL_W)}>
-          <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-            disabled={busy} onClick={() => void onResend({ eventKey: row.eventKey })}>Resend</Button>
+          <ResendButton target={{ eventKey: row.eventKey }} busy={busy} onResend={onResend} />
         </div>
       ) : (
         <span aria-hidden className={cn("hidden shrink-0 @[760px]:block", ACTION_COL_W)} />
@@ -363,10 +388,9 @@ function DecisionRowActions({
 }) {
   const srcHref = safeUrl(row.sourceUrl ?? undefined);
   const prHref = safeUrl(row.draftPrUrl ?? undefined);
-  const resendBtn = row.canResend ? (
-    <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-      disabled={busy} onClick={() => void onResend({ itemKey: row.itemKey })}>Resend</Button>
-  ) : null;
+  const resendBtn = row.canResend
+    ? <ResendButton target={{ itemKey: row.itemKey }} busy={busy} onResend={onResend} />
+    : null;
 
   const sessionId = row.sessionId;
   if (sessionId) {

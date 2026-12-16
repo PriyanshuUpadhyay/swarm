@@ -130,25 +130,16 @@ class FakeGitHub:
     def list_my_prs(self, review_requested: bool, assigned: bool) -> list[dict[str, Any]]:
         return list(self.prs)
 
-    def view_pr(self, number: int) -> tuple[dict[str, Any] | None, str | None]:
+    def view_pr(self, number: int, *, timeout: int = 30) -> tuple[dict[str, Any] | None, str | None]:
+        del timeout
         for pr in self.prs:
             if int(pr.get("number") or 0) == number:
                 return {"state": "OPEN", **pr}, None
-        return (
-            {
-                "number": number,
-                "title": f"PR title {number}",
-                "state": "OPEN",
-                "url": f"https://github.com/acme/demo/pull/{number}",
-                "author": {"login": "teammate"},
-                "baseRefName": "develop",
-                "headRefName": f"feat/pr-{number}",
-                "headRefOid": f"head{number:08d}abcd",
-                "isDraft": False,
-                "body": "PR context body",
-            },
-            None,
-        )
+
+        default = make_pr(number, f"head{number:08d}abcd", title=f"PR title {number}", head_ref=f"feat/pr-{number}")
+        default["author"] = {"login": "teammate"}
+        default["body"] = "PR context body"
+        return {"state": "OPEN", **default}, None
 
 
 def make_pr(

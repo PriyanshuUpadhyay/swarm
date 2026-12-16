@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import subprocess
-import time
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import SOURCE_GITHUB_PR, SUBPROCESS_TIMEOUT_SECS, sanitize_untrusted, truncate_text, wrap_untrusted
+from flow_queue_resend import ResendRefused, STATUS_ALREADY_QUEUED, build_payload_json, check_pr_resend, requeue_github_pr
 from flow_rules import (
     DEFAULT_PR_DEBOUNCE_MAX_SECS,
     DEFAULT_PR_DEBOUNCE_SECS,
@@ -24,6 +23,13 @@ if TYPE_CHECKING:
 
 LOG = logging.getLogger("flow-composio-bridge")
 
+PR_COMMON_FIELDS = (
+    "number", "title", "url", "author", "baseRefName", "headRefName", "headRefOid", "body", "isDraft",
+)
+PR_LIST_FIELDS = ",".join((*PR_COMMON_FIELDS, "updatedAt"))
+PR_VIEW_FIELDS = ",".join((*PR_COMMON_FIELDS, "state"))
+RESEND_GH_TIMEOUT_SECS = 12
+
 
 class GitHubClient:
     def __init__(self, gh_bin: str, repo: str, base_branch: str) -> None:
@@ -31,12 +37,12 @@ class GitHubClient:
         self.repo = repo
         self.base_branch = base_branch
 
-    def _run_gh(self, args: list[str]) -> str:
+    def _run_gh(self, args: list[str], *, timeout: int = SUBPROCESS_TIMEOUT_SECS) -> str:
         proc = subprocess.run(
             [self.gh_bin, *args],
             capture_output=True,
             text=True,
-            timeout=SUBPROCESS_TIMEOUT_SECS,
+            timeout=timeout,
         )
         if proc.returncode != 0:
             raise RuntimeError(
@@ -48,7 +54,6 @@ class GitHubClient:
         if not self.repo:
             return []
 
-        fields = "number,title,url,author,baseRefName,headRefName,headRefOid,updatedAt,body,isDraft"
         by_num: dict[int, dict[str, Any]] = {}
         queries: list[tuple[str, str]] = []
         if review_requested:
@@ -59,7 +64,7 @@ class GitHubClient:
         for reason, search in queries:
             out = self._run_gh([
                 "pr", "list", "--repo", self.repo, "--search", search,
-                "--limit", "20", "--json", fields,
+                "--limit", "20", "--json", PR_LIST_FIELDS,
             ])
             for pr in json.loads(out or "[]"):
                 num = int(pr["number"])
@@ -71,15 +76,17 @@ class GitHubClient:
 
         return list(by_num.values())
 
-    def view_pr(self, number: int) -> tuple[dict[str, Any] | None, str | None]:
+    def view_pr(
+        self, number: int, *, timeout: int = SUBPROCESS_TIMEOUT_SECS
+    ) -> tuple[dict[str, Any] | None, str | None]:
         if not self.repo:
             return None, "github.repo not configured"
 
         try:
-            out = self._run_gh([
-                "pr", "view", str(number), "--repo", self.repo,
-                "--json", "number,title,state,url,author,baseRefName,headRefName,headRefOid,body,isDraft",
-            ])
+            out = self._run_gh(
+                ["pr", "view", str(number), "--repo", self.repo, "--json", PR_VIEW_FIELDS],
+                timeout=timeout,
+            )
             return json.loads(out), None
         except (RuntimeError, subprocess.TimeoutExpired, ValueError, OSError) as exc:
             LOG.warning("gh pr view #%d failed: %s", number, exc)
@@ -206,97 +213,6 @@ def _enqueue_pr_event(
     return 1 if res.get("status") in {"debouncing", "queued", "dispatched"} else 0
 
 
-def _validate_pr_resend_db(
-    conn: sqlite3.Connection, item_key: str, event_key: str | None
-) -> tuple[int, str | None]:
-    queued = conn.execute(
-        "SELECT status FROM dispatch_queue WHERE item_key = ? "
-        "ORDER BY (status = 'uncertain') DESC LIMIT 1",
-        (item_key,),
-    ).fetchone()
-    if queued is not None:
-        if queued["status"] == "uncertain":
-            return 409, "This PR has an unconfirmed event in the dispatch queue."
-        return 200, "already_queued"
-
-    if event_key is not None:
-        ev = conn.execute(
-            "SELECT source, disposition FROM events WHERE event_key = ?", (event_key,)
-        ).fetchone()
-        if ev is None:
-            return 404, "Flow event not found."
-        if ev["source"] != SOURCE_GITHUB_PR:
-            return 409, "PR fallback resend only applies to GitHub PR events."
-        if ev["disposition"] not in ("dispatch_failed", "dismissed"):
-            return 409, f"Cannot resend event in status '{ev['disposition']}'."
-        return 200, None
-
-    thread = conn.execute(
-        "SELECT source, status FROM threads WHERE item_key = ?", (item_key,)
-    ).fetchone()
-    if thread is None:
-        return 404, "Flow chat not found."
-    if thread["source"] != SOURCE_GITHUB_PR:
-        return 409, "PR fallback resend only applies to GitHub PR chats."
-    if thread["status"] not in ("start_failed", "ended_empty", "missing"):
-        return 409, f"Cannot resend chat in status '{thread['status']}'."
-    return 200, None
-
-
-def _requeue_github_pr(
-    bridge: Bridge,
-    *,
-    item_key: str,
-    head_event_key: str,
-    title: str,
-    payload_json: str,
-    exit_event_key: str | None,
-    now_unix_secs: float | None,
-) -> tuple[int, str]:
-    now = int(time.time()) if now_unix_secs is None else int(now_unix_secs)
-    with bridge.store.write_tx() as conn:
-        code, msg = _validate_pr_resend_db(conn, item_key, exit_event_key)
-        if code != 200:
-            return code, msg or "Cannot resend PR."
-        if msg == "already_queued":
-            return 200, "already_queued"
-
-        if exit_event_key is None:
-            conn.execute(
-                "UPDATE threads SET github_head_oid = NULL, swarm_session_id = '' "
-                "WHERE item_key = ? AND status IN ('start_failed', 'ended_empty', 'missing')",
-                (item_key,),
-            )
-        elif exit_event_key != head_event_key:
-            conn.execute(
-                "UPDATE events SET disposition = 'rule_superseded' "
-                "WHERE event_key = ? AND source = ? AND disposition IN ('dispatch_failed', 'dismissed')",
-                (exit_event_key, SOURCE_GITHUB_PR),
-            )
-
-        conn.execute(
-            "INSERT INTO events(event_key, item_key, source, received_unix_secs, disposition) "
-            "VALUES(?, NULL, ?, ?, 'queued') "
-            "ON CONFLICT(event_key) DO UPDATE SET received_unix_secs = excluded.received_unix_secs, "
-            "disposition = 'queued'",
-            (head_event_key, SOURCE_GITHUB_PR, now),
-        )
-        conn.execute(
-            "INSERT INTO dispatch_queue("
-            "item_key, event_key, source, title, status, payload_json, "
-            "first_seen_unix_secs, updated_unix_secs, ready_after_unix_secs"
-            ") VALUES(?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
-            (item_key, head_event_key, SOURCE_GITHUB_PR, title, payload_json, now, now, now),
-        )
-        conn.execute(
-            "INSERT OR REPLACE INTO dispatch_archive("
-            "event_key, item_key, source, title, payload_json, archived_unix_secs"
-            ") VALUES(?, ?, ?, ?, ?, ?)",
-            (head_event_key, item_key, SOURCE_GITHUB_PR, title, payload_json, now),
-        )
-        return 200, "queued"
-
-
 def resend_github_pr(
     bridge: Bridge,
     *,
@@ -307,21 +223,20 @@ def resend_github_pr(
 ) -> tuple[int, dict[str, Any]]:
     """Re-fetch a pre-archive failed GitHub PR and queue it immediately for dispatch."""
     bridge.reload_config_if_changed()
-    if type(pr_number) is not int or pr_number <= 0:
+    if pr_number <= 0:
         return 400, {"error": "Invalid pr_number."}
     if not bridge.repo():
         return 409, {"error": "GitHub repository is not configured."}
     if bridge.scoped_key(f"{SOURCE_GITHUB_PR}:{pr_number}") != item_key:
         return 409, {"error": "PR item_key does not match the active Flow workspace."}
 
-    with bridge.store.write_tx() as conn:
-        code, msg = _validate_pr_resend_db(conn, item_key, event_key)
-    if code != 200:
-        return code, {"error": msg or "Cannot resend PR."}
-    if msg == "already_queued":
-        return 200, {"ok": True, "status": "already_queued", "paused": bridge.is_paused(reload=False)}
+    try:
+        if check_pr_resend(bridge.store, item_key, event_key) == STATUS_ALREADY_QUEUED:
+            return 200, {"ok": True, "status": STATUS_ALREADY_QUEUED, "paused": bridge.is_paused(reload=False)}
+    except ResendRefused as exc:
+        return exc.code, {"error": exc.message}
 
-    pr, err = bridge.github.view_pr(pr_number)
+    pr, err = bridge.github.view_pr(pr_number, timeout=RESEND_GH_TIMEOUT_SECS)
     if pr is None:
         return 502, {"error": f"Could not fetch PR #{pr_number} from GitHub: {err or 'unknown error'}"}
 
@@ -348,26 +263,20 @@ def resend_github_pr(
 
         _, _, head_event_key = _pr_event_key(bridge, pr)
         title, payload = _build_pr_payload(bridge, pr, "manual resend")
-        payload_json = json.dumps(
-            dict(
-                payload,
-                project_cwd=bridge.project_cwd(),
-                repository=bridge.repo(),
-                delivery_scope=bridge.delivery_scope(),
-            ),
-            ensure_ascii=False,
-        )
-        code, result = _requeue_github_pr(
-            bridge,
-            item_key=item_key,
-            head_event_key=head_event_key,
-            title=title,
-            payload_json=payload_json,
-            exit_event_key=event_key,
-            now_unix_secs=now_unix_secs,
-        )
-        if code != 200:
-            return code, {"error": result}
+        payload_json = build_payload_json(bridge, payload)
+
+        try:
+            result = requeue_github_pr(
+                bridge.store,
+                item_key=item_key,
+                head_event_key=head_event_key,
+                title=title,
+                payload_json=payload_json,
+                exit_event_key=event_key,
+                now_unix_secs=now_unix_secs,
+            )
+        except ResendRefused as exc:
+            return exc.code, {"error": exc.message}
 
     paused = bridge.is_paused(reload=False)
     if not paused:

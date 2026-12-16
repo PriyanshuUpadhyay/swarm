@@ -1,5 +1,7 @@
 """PR reviews use the repository-bound automated checkout, never a generic branch."""
 
+from __future__ import annotations
+
 from test_bridge_fixtures import DispatchCase, make_pr
 
 
@@ -22,6 +24,11 @@ class FlowPrTests(DispatchCase):
         self.b.pump_dispatch_queue_once(1060)
         self.assertEqual(self.swarm.started, [])
 
+    def _archived(self, event_key: str) -> dict[str, object] | None:
+        with self.store.write_tx() as conn:
+            row = conn.execute("SELECT * FROM dispatch_archive WHERE event_key = ?", (event_key,)).fetchone()
+            return dict(row) if row else None
+
     def test_dispatch_archives_payload_for_replay(self) -> None:
         self.store.set_meta("github_seeded", "1")
         self.github.prs = [make_pr(21, "deadbeef1234")]
@@ -29,11 +36,11 @@ class FlowPrTests(DispatchCase):
         self.b.pump_dispatch_queue_once(1060)
         self.assertIsNone(self.store.get_dispatch_event("github_pr:21"))
 
-        archived = self.store.get_archived_event("github_pr:21:deadbeef1234")
+        archived = self._archived("github_pr:21:deadbeef1234")
         self.assertIsNotNone(archived)
         assert archived is not None
         self.assertEqual(archived["item_key"], "github_pr:21")
-        self.assertIn("pr-review.md", archived["payload_json"])
+        self.assertIn("pr-review.md", str(archived["payload_json"]))
 
     def test_resend_github_pr_fallback_requeues_failed_thread_and_guards_states(self) -> None:
         # Simulate a pre-archive start_failed PR thread with no dispatch_archive row.
@@ -62,7 +69,6 @@ class FlowPrTests(DispatchCase):
 
         # Open PR succeeds: clears old head gate, queues immediately, and launches on pump.
         self.github.prs = [make_pr(2605, "f466f839fe1b", title="Migrate AI SDK")]
-        # Pause so trigger_pump_async does not race the explicit pump below.
         pause_path = self.root / "paused"
         self.b.config["pause_file"] = str(pause_path)
         pause_path.write_text("paused\n", encoding="utf-8")
@@ -74,7 +80,12 @@ class FlowPrTests(DispatchCase):
         self.assertIsNotNone(queued)
         assert queued is not None
         self.assertEqual(queued["ready_after_unix_secs"], 1100)
-        self.assertIsNotNone(self.store.get_archived_event("github_pr:2605:f466f839fe1b"))
+        self.assertIsNotNone(self._archived("github_pr:2605:f466f839fe1b"))
+
+        # Repeating while already queued returns already_queued without mutating.
+        code, body = self.b.resend_github_pr(pr_number=2605, item_key="github_pr:2605", now_unix_secs=1105)
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "already_queued")
 
         pause_path.unlink()
         dispatched = self.b.pump_dispatch_queue_once(1100)
@@ -82,6 +93,19 @@ class FlowPrTests(DispatchCase):
         self.assertEqual(len(self.swarm.started), 1)
         self.assertEqual(self.swarm.started[0]["place"], {"kind": "flow-pr", "number": 2605, "repo": "acme/demo"})
 
-        # Active ('starting') thread cannot be resent.
+        # Active ('starting') thread cannot be resent by item_key or by an older dismissed exit.
+        self.store.record_event("github_pr:2605:000000000000", "github_pr", "dismissed", None, 900)
         code, _ = self.b.resend_github_pr(pr_number=2605, item_key="github_pr:2605", now_unix_secs=1200)
         self.assertEqual(code, 409)
+
+        code, _ = self.b.resend_github_pr(
+            pr_number=2605, item_key="github_pr:2605", event_key="github_pr:2605:000000000000", now_unix_secs=1200
+        )
+        self.assertEqual(code, 409)
+
+        # Mismatched event_key for another PR is rejected.
+        self.store.record_event("github_pr:999:aaaaaaaaaaaa", "github_pr", "dismissed", None, 900)
+        code, _ = self.b.resend_github_pr(
+            pr_number=888, item_key="github_pr:888", event_key="github_pr:999:aaaaaaaaaaaa", now_unix_secs=1200
+        )
+        self.assertEqual(code, 400)
