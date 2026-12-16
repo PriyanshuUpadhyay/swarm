@@ -46,7 +46,7 @@ UNTRUSTED_TAG = "untrusted_context"
 
 LINEAR_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d+)\b")
 GH_PR_HASH_RE = re.compile(r"(?:^|[\s(])#(\d{1,6})\b")
-TEMPLATE_VAR_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+TEMPLATE_VAR_RE = re.compile(r"(?<![${])\{([a-zA-Z0-9_]+)\}(?!\})")
 
 LOG = logging.getLogger("flow-composio-bridge")
 
@@ -212,21 +212,19 @@ def _single_line(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
+_HEADLINE_FALLBACKS: dict[str, tuple[str, str, str]] = {
+    "pr-review.md": ("pr_number", "Review PR #{}", "Review PR"),
+    "slack-mention.md": ("channel_name", "Slack mention in {}", "Slack mention"),
+    "linear-task.md": ("linear_key", "Linear {}", "Linear task"),
+    "slack-monitor.md": ("channel_name", "Monitor RCA · {}", "Monitor RCA"),
+}
+
+
 def default_headline(template_name: str, prompt_vars: dict[str, str]) -> str:
     """Safe fallback for legacy templates that still reference {headline}."""
-    if template_name == "pr-review.md":
-        num = _single_line(prompt_vars.get("pr_number"))
-        return f"Review PR #{num}" if num else "Review PR"
-    if template_name == "slack-mention.md":
-        ch = _single_line(prompt_vars.get("channel_name"))
-        return f"Slack mention in {ch}" if ch else "Slack mention"
-    if template_name == "linear-task.md":
-        key = _single_line(prompt_vars.get("linear_key"))
-        return f"Linear {key}" if key else "Linear task"
-    if template_name == "slack-monitor.md":
-        ch = _single_line(prompt_vars.get("channel_name"))
-        return f"Monitor RCA · {ch}" if ch else "Monitor RCA"
-    return "Flow task"
+    var, with_value, bare = _HEADLINE_FALLBACKS.get(template_name, ("", "", "Flow task"))
+    val = _single_line(prompt_vars.get(var)) if var else ""
+    return with_value.format(val) if val else bare
 
 
 def render_prompt_template(
@@ -234,8 +232,7 @@ def render_prompt_template(
 ) -> str:
     """Render a Flow prompt with shell-quoted base branch and safe legacy {headline} fallback."""
     values = dict(prompt_vars)
-    if not values.get("headline"):
-        values["headline"] = default_headline(template_name, values)
+    values["headline"] = default_headline(template_name, values)
     expanded = template_text.replace("@FLOW_BASE_ARG@", shlex.quote(base_branch))
     return render_template(expanded, values)
 

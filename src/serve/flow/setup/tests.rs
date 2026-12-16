@@ -1,5 +1,5 @@
 use super::*;
-use crate::serve::test_support::Fixture;
+use crate::serve::test_support::{Fixture, post_route};
 use std::os::unix::fs::symlink;
 
 fn test_sync_env(app: &App) -> FlowEnv {
@@ -173,4 +173,90 @@ fn manual_bridge_refresh_keeps_pending_marker_on_failure_and_clears_on_success()
     steps::refresh_bridge_assets(&env, &cfg, || Ok(())).unwrap();
     assert!(!env.bridge_dir.join(RELOAD_PENDING_FILE).exists());
     assert!(bridge_assets_current(&env.bridge_dir));
+}
+
+#[tokio::test]
+async fn flow_setup_flags_unknown_prompt_placeholders_and_clears_on_reset() {
+    let fixture = Fixture::new();
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/setup",
+        json!({ "step": "prompts", "overwrite": true }),
+    )
+    .await
+    .unwrap();
+
+    let prompts_dir = super::super::bridge_dir(&fixture.app).join("prompts");
+    std::fs::write(
+        prompts_dir.join("pr-review.md"),
+        "{headline}\n\nUse ${BASE_BRANCH} and {{literal}} for PR #{pr_number}.\n",
+    )
+    .unwrap();
+
+    let setup = super::super::setup_read(State(fixture.app.clone()))
+        .await
+        .unwrap()
+        .0;
+    let row = setup["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "prompts")
+        .unwrap();
+
+    assert_eq!(row["state"], "ok", "got {row}");
+    assert_eq!(row["action"]["label"], "Review / reset");
+    let detail = row["detail"].as_str().unwrap();
+    assert!(detail.contains("pr-review.md"), "detail={detail}");
+    assert!(detail.contains("{headline}"), "detail={detail}");
+    assert!(!detail.contains("BASE_BRANCH"), "detail={detail}");
+    assert!(!detail.contains("literal"), "detail={detail}");
+
+    std::fs::write(prompts_dir.join("pr-review.md"), [0xff, 0xfe]).unwrap();
+    let unreadable = super::super::setup_read(State(fixture.app.clone()))
+        .await
+        .unwrap()
+        .0;
+    let unreadable_row = unreadable["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "prompts")
+        .unwrap();
+
+    assert_eq!(
+        unreadable_row["state"], "needs_action",
+        "got {unreadable_row}"
+    );
+    let unreadable_detail = unreadable_row["detail"].as_str().unwrap();
+    assert!(
+        unreadable_detail.contains("Unreadable prompt files: pr-review.md"),
+        "detail={unreadable_detail}"
+    );
+    assert!(
+        !unreadable_detail.contains("Unknown prompt placeholders"),
+        "detail={unreadable_detail}"
+    );
+
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/setup",
+        json!({ "step": "prompts", "overwrite": true }),
+    )
+    .await
+    .unwrap();
+
+    let after = super::super::setup_read(State(fixture.app.clone()))
+        .await
+        .unwrap()
+        .0;
+    let row_after = after["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "prompts")
+        .unwrap();
+
+    assert_eq!(row_after["state"], "ok", "got {row_after}");
+    assert_eq!(row_after["action"]["label"], "Manage");
 }

@@ -2,7 +2,9 @@
 
 use super::FlowEnv;
 use super::config::{FlowConfig, effective_composio_project, is_draft_dm_channel, load_config};
-use super::install::{LISTENER_LABEL, PROMPT_FILES, bridge_assets_current, prompt_template_issues};
+use super::install::{
+    LISTENER_LABEL, PROMPT_FILES, bridge_assets_current, inspect_prompt_templates,
+};
 use super::probe::{
     ComposioCliState, probe_bridge_health, probe_composio_cli, probe_gh_user,
     probe_keychain_secret, probe_launchd_running,
@@ -397,44 +399,67 @@ fn monitor_row(cfg: &FlowConfig) -> Value {
 
 fn prompts_row(prompts_dir: &Path) -> Value {
     const TITLE: &str = "8. Multi-agent prompts";
-    let (missing, invalid) = prompt_template_issues(prompts_dir);
+    let issues = inspect_prompt_templates(prompts_dir);
 
-    if missing.is_empty() && invalid.is_empty() {
+    if !issues.missing.is_empty() || !issues.unreadable.is_empty() {
+        let mut details = Vec::new();
+        if !issues.missing.is_empty() {
+            details.push(format!(
+                "Missing prompt files: {}",
+                issues.missing.join(", ")
+            ));
+        }
+        if !issues.unreadable.is_empty() {
+            details.push(format!(
+                "Unreadable prompt files: {}",
+                issues.unreadable.join(", ")
+            ));
+        }
+        if !issues.unknown.is_empty() {
+            details.push(format!(
+                "Unknown prompt placeholders: {}",
+                issues.unknown.join(", ")
+            ));
+        }
+
+        let label = if issues.unreadable.is_empty() && issues.unknown.is_empty() {
+            "Write defaults"
+        } else {
+            "Review / reset"
+        };
+
+        return row_json(
+            "prompts",
+            TITLE,
+            "needs_action",
+            details.join(" · "),
+            ("prompts", label),
+        );
+    }
+
+    if !issues.unknown.is_empty() {
         return row_json(
             "prompts",
             TITLE,
             "ok",
             format!(
-                "Editable Chair -> Coder -> Checker -> Reviewer prompts in {}",
+                "Unknown prompt placeholders: {} · Editable prompts in {}",
+                issues.unknown.join(", "),
                 prompts_dir.display()
             ),
-            ("prompts", "Manage"),
+            ("prompts", "Review / reset"),
         );
     }
-
-    let mut details = Vec::new();
-    if !missing.is_empty() {
-        details.push(format!("Missing prompt files: {}", missing.join(", ")));
-    }
-    if !invalid.is_empty() {
-        details.push(format!(
-            "Unknown prompt placeholders: {}",
-            invalid.join(", ")
-        ));
-    }
-
-    let label = if invalid.is_empty() {
-        "Write defaults"
-    } else {
-        "Review / reset"
-    };
 
     row_json(
         "prompts",
         TITLE,
-        "needs_action",
-        details.join(" · "),
-        ("prompts", label),
+        "ok",
+        format!(
+            "Editable Chair -> Coder -> Checker -> Reviewer prompts in {}",
+            prompts_dir.display()
+        ),
+        ("prompts", "Manage"),
     )
 }
 

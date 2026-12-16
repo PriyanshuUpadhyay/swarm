@@ -457,8 +457,18 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    // 5. Every placeholder in each bundled prompt template is emitted by its Python producer,
-    // and every bundled template has a safe {headline} fallback in flow_clients.py.
+    // 5. Python TEMPLATE_VAR_RE matches Rust template_placeholders, every bundled prompt
+    // placeholder is emitted by its Python producer, and every template has a safe {headline} fallback.
+    assert!(
+        clients_py
+            .contains(r#"TEMPLATE_VAR_RE = re.compile(r"(?<![${])\{([a-zA-Z0-9_]+)\}(?!\})")"#),
+        "flow_clients.py TEMPLATE_VAR_RE must stay synced with install::template_placeholders"
+    );
+    assert_eq!(
+        super::setup::template_placeholders("${repo} {{pr_number}} {pr_number}} {pr_number}"),
+        BTreeSet::from(["pr_number".to_owned()]),
+        "template_placeholders must skip shell/double-brace forms and keep plain keys"
+    );
     assert!(
         rules_py.contains("prompt_vars[\"related_chats\"]"),
         "flow_rules.py must populate related_chats"

@@ -152,44 +152,33 @@ pub(super) fn write_prompts(dir: &Path, overwrite: bool) -> Result<usize, StepEr
 }
 
 pub(in crate::serve::flow) fn template_placeholders(text: &str) -> BTreeSet<String> {
-    let bytes = text.as_bytes();
-    let mut keys = BTreeSet::new();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        if bytes[i] != b'{' {
-            i += 1;
-            continue;
-        }
-        // Ignore shell variables (${VAR}) and escaped double braces ({{key}}).
-        let prev = i.checked_sub(1).map(|idx| bytes[idx]);
-        if matches!(prev, Some(b'$' | b'{')) {
-            i += 1;
-            continue;
-        }
-
-        let start = i + 1;
-        let mut end = start;
-        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-            end += 1;
-        }
-
-        if end > start && end < bytes.len() && bytes[end] == b'}' {
-            if bytes.get(end + 1).copied() != Some(b'}') {
-                keys.insert(text[start..end].to_owned());
+    // Skip shell variables (${VAR}) and double-brace forms ({{key}} / {key}}), matching TEMPLATE_VAR_RE.
+    text.match_indices('{')
+        .filter_map(|(i, _)| {
+            if matches!(text[..i].bytes().next_back(), Some(b'$' | b'{')) {
+                return None;
             }
-            i = end + 1;
-        } else {
-            i = start;
-        }
-    }
-
-    keys
+            let rest = &text[i + 1..];
+            let n = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            (n > 0 && rest[n..].starts_with('}') && !rest[n + 1..].starts_with('}'))
+                .then(|| rest[..n].to_owned())
+        })
+        .collect()
 }
 
-pub(super) fn prompt_template_issues(prompts_dir: &Path) -> (Vec<&'static str>, Vec<String>) {
+pub(super) struct PromptTemplateIssues {
+    pub(super) missing: Vec<&'static str>,
+    pub(super) unreadable: Vec<&'static str>,
+    pub(super) unknown: Vec<String>,
+}
+
+pub(super) fn inspect_prompt_templates(prompts_dir: &Path) -> PromptTemplateIssues {
     let mut missing = Vec::new();
-    let mut invalid = Vec::new();
+    let mut unreadable = Vec::new();
+    let mut unknown = Vec::new();
 
     for (name, default_content) in PROMPT_FILES {
         let path = prompts_dir.join(name);
@@ -201,20 +190,24 @@ pub(super) fn prompt_template_issues(prompts_dir: &Path) -> (Vec<&'static str>, 
         match std::fs::read_to_string(&path) {
             Ok(actual) => {
                 let allowed = template_placeholders(default_content);
-                let unknown: Vec<String> = template_placeholders(&actual)
+                let extra: Vec<String> = template_placeholders(&actual)
                     .into_iter()
                     .filter(|key| !allowed.contains(key))
                     .map(|key| format!("{{{key}}}"))
                     .collect();
-                if !unknown.is_empty() {
-                    invalid.push(format!("{name} ({})", unknown.join(", ")));
+                if !extra.is_empty() {
+                    unknown.push(format!("{name} ({})", extra.join(", ")));
                 }
             }
-            Err(_) => invalid.push(format!("{name} (unreadable)")),
+            Err(_) => unreadable.push(name),
         }
     }
 
-    (missing, invalid)
+    PromptTemplateIssues {
+        missing,
+        unreadable,
+        unknown,
+    }
 }
 
 fn legacy_queue_busy(path: &Path) -> rusqlite::Result<bool> {
