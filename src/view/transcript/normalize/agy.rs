@@ -181,11 +181,11 @@ pub(crate) fn parse_fact(line: &[u8]) -> Fact {
             let system_kind = if kind == "CHECKPOINT" {
                 "compaction"
             } else if source == "SYSTEM_SDK"
-                && (text
-                    .contains("The following system message was injected by a PreInvocation hook:")
-                    || text.contains(
-                        "The following system message was injected by a SessionStart hook:",
+                && ["PreInvocation", "SessionStart"].iter().any(|hook| {
+                    text.contains(&format!(
+                        "The following system message was injected by a {hook} hook:"
                     ))
+                })
             {
                 "injected"
             } else {
