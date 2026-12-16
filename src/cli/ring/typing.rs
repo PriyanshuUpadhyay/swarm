@@ -15,6 +15,10 @@ pub(crate) enum FlowChair {
     Starting,
     /// `ends_stale`: the chair's host ends a stale chat, so it may be hanging up the chair.
     Ready {
+        #[cfg_attr(
+            not(feature = "serve"),
+            expect(dead_code, reason = "read by serve flow_resume")
+        )]
         ends_stale: bool,
     },
 }

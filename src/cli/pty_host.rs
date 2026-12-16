@@ -17,7 +17,9 @@ pub(crate) use acp::AcpSpawnConfig;
 pub(crate) use client::{
     acp_answer, acp_status, acp_status_within, client, host_supports_acp, pty_capture, pty_screen,
 };
-pub(crate) use stale::{ENDS_STALE, archived_too_long};
+pub(crate) use stale::ENDS_STALE;
+#[cfg(feature = "serve")]
+pub(crate) use stale::archived_too_long;
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
