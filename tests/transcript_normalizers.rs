@@ -58,6 +58,8 @@ fn agy_normalizes_a_prompt_and_reply() {
 #[test]
 fn agy_normalizes_hooks_questions_usage_grouping_and_edit_diffs() {
     let log = concat!(
+        r#"{"type":"SYSTEM_MESSAGE","status":"DONE","source":"SYSTEM_SDK","step_index":0,"created_at":"2026-12-08T09:59:59Z","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\nThe following system message was injected by a SessionStart hook:\n[agent-host: swarm-app]"}"#,
+        "\n",
         r#"{"type":"SYSTEM_MESSAGE","status":"DONE","source":"SYSTEM_SDK","step_index":1,"created_at":"2026-12-08T10:00:00Z","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\nThe following system message was injected by a PreInvocation hook:\n[agent-host: swarm-app]"}"#,
         "\n",
         r#"{"type":"PLANNER_RESPONSE","status":"DONE","source":"MODEL","step_index":2,"created_at":"2026-12-08T10:00:01Z","model":"gemini-4-neon-high","input_tokens":1000,"output_tokens":200,"cache_read_tokens":50000,"tool_calls":[{"name":"read_file","args":{"Path":"/work/a.rs","StartLine":1,"EndLine":20}},{"name":"edit_file","args":{"Path":"/work/a.rs","Target":"old","Replacement":"new"}},{"name":"ask_question","args":{"questions":[{"question":"Pick one?","options":["A","B"],"is_multi_select":false}]}}]}"#,
@@ -69,6 +71,7 @@ fn agy_normalizes_hooks_questions_usage_grouping_and_edit_diffs() {
         r#"{"type":"GENERIC","status":"DONE","source":"MODEL","step_index":5,"created_at":"2026-12-08T10:00:03Z","content":"A"}"#,
         "\n",
     );
+
     let mut reader = common::reader(NativeFormat::Agy, "agy-rich", "chat.jsonl");
     reader.push(log.as_bytes(), None).unwrap();
     let snap = reader.finish_native(None).unwrap();
@@ -78,10 +81,13 @@ fn agy_normalizes_hooks_questions_usage_grouping_and_edit_diffs() {
         .flat_map(|line| &line.events)
         .map(|event| serde_json::to_value(event).unwrap())
         .collect();
-    assert!(
+
+    assert_eq!(
         events
             .iter()
-            .any(|e| e["type"] == "system_message" && e["kind"] == "injected")
+            .filter(|e| e["type"] == "system_message" && e["kind"] == "injected")
+            .count(),
+        2
     );
     assert!(events.iter().any(|e| e["type"] == "session_info"
         && e["kind"] == "model"
@@ -91,6 +97,7 @@ fn agy_normalizes_hooks_questions_usage_grouping_and_edit_diffs() {
             .iter()
             .any(|e| e["type"] == "usage" && e["context_tokens"] == 51000)
     );
+
     assert!(events.iter().any(|e| e["type"] == "tool_call"
         && e["name"] == "read_file"
         && e["group"] == "read_search"));

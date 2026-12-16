@@ -84,23 +84,27 @@ pub(crate) fn host_context(provider: &str) -> CliResult {
     if provider == "claude" && swarm::host::run_by_pi(|name| env::var(name).ok()) {
         return Ok(());
     }
+
     let mut payload = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut payload)?;
     swarm::host::contain_worker_history(provider, &payload, &env_var("HOME")?);
-    print!(
-        "{}",
-        swarm::host::render(
-            provider,
-            swarm::host::context(provider, |name| match name {
-                "SWARM_ROLE" => env::var("SWARM_SESSION_ID")
-                    .ok()
-                    .zip(env::var("SWARM_AGENT_ID").ok())
-                    .and_then(|(session, agent)| seat_role(&session, &agent)),
-                _ => env::var(name).ok(),
-            })
-            .as_deref()
-        )
-    );
+
+    let context = if provider == "agy" && swarm::host::is_agy_pre_invocation(&payload) {
+        eprintln!(
+            "swarm: host-context --provider agy received a PreInvocation payload; move this hook to SessionStart"
+        );
+        None
+    } else {
+        swarm::host::context(provider, |name| match name {
+            "SWARM_ROLE" => env::var("SWARM_SESSION_ID")
+                .ok()
+                .zip(env::var("SWARM_AGENT_ID").ok())
+                .and_then(|(session, agent)| seat_role(&session, &agent)),
+            _ => env::var(name).ok(),
+        })
+    };
+
+    print!("{}", swarm::host::render(provider, context.as_deref()));
     Ok(())
 }
 
