@@ -8,7 +8,9 @@ mod context;
 mod status;
 mod usage;
 
-pub use context::{adapter, contain_worker_history, context, is_worker, render, run_by_pi};
+pub use context::{
+    adapter, contain_worker_history, context, is_agy_pre_invocation, is_worker, render, run_by_pi,
+};
 pub(crate) use status::base64_text;
 pub use status::{StatusScanner, hook_state, program_status};
 pub use usage::{
@@ -53,6 +55,7 @@ mod tests {
             "{}\n"
         );
         assert_eq!(render("claude", context("claude", env(&[])).as_deref()), "");
+
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&render(
                 "agy",
@@ -61,6 +64,7 @@ mod tests {
             .unwrap(),
             serde_json::json!({"injectSteps": []})
         );
+
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&render("agy", Some("hello"))).unwrap(),
             serde_json::json!({"injectSteps": [{"systemMessage": {"systemMessage": "hello"}}]})

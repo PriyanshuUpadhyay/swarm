@@ -71,6 +71,7 @@ fn agy_normalizes_hooks_questions_usage_grouping_and_edit_diffs() {
         r#"{"type":"GENERIC","status":"DONE","source":"MODEL","step_index":5,"created_at":"2026-12-08T10:00:03Z","content":"A"}"#,
         "\n",
     );
+
     let mut reader = common::reader(NativeFormat::Agy, "agy-rich", "chat.jsonl");
     reader.push(log.as_bytes(), None).unwrap();
     let snap = reader.finish_native(None).unwrap();
@@ -80,6 +81,7 @@ fn agy_normalizes_hooks_questions_usage_grouping_and_edit_diffs() {
         .flat_map(|line| &line.events)
         .map(|event| serde_json::to_value(event).unwrap())
         .collect();
+
     assert_eq!(
         events
             .iter()
@@ -95,6 +97,7 @@ fn agy_normalizes_hooks_questions_usage_grouping_and_edit_diffs() {
             .iter()
             .any(|e| e["type"] == "usage" && e["context_tokens"] == 51000)
     );
+
     assert!(events.iter().any(|e| e["type"] == "tool_call"
         && e["name"] == "read_file"
         && e["group"] == "read_search"));
