@@ -21,3 +21,67 @@ class FlowPrTests(DispatchCase):
         self.b.run_github_poll_once(1000)
         self.b.pump_dispatch_queue_once(1060)
         self.assertEqual(self.swarm.started, [])
+
+    def test_dispatch_archives_payload_for_replay(self) -> None:
+        self.store.set_meta("github_seeded", "1")
+        self.github.prs = [make_pr(21, "deadbeef1234")]
+        self.b.run_github_poll_once(1000)
+        self.b.pump_dispatch_queue_once(1060)
+        self.assertIsNone(self.store.get_dispatch_event("github_pr:21"))
+
+        archived = self.store.get_archived_event("github_pr:21:deadbeef1234")
+        self.assertIsNotNone(archived)
+        assert archived is not None
+        self.assertEqual(archived["item_key"], "github_pr:21")
+        self.assertIn("pr-review.md", archived["payload_json"])
+
+    def test_resend_github_pr_fallback_requeues_failed_thread_and_guards_states(self) -> None:
+        # Simulate a pre-archive start_failed PR thread with no dispatch_archive row.
+        self.store.save_thread(
+            item_key="github_pr:2605",
+            source="github_pr",
+            status="start_failed",
+            github_pr_number=2605,
+            github_head_oid="f466f839fe1b",
+            chat_title="Review PR #2605",
+            now_unix_secs=1000,
+        )
+        self.store.record_event("github_pr:2605:f466f839fe1b", "github_pr", "rule_spawned", "github_pr:2605", 1000)
+
+        # Reject closed PR and wrong workspace without mutating the thread.
+        closed_pr = make_pr(2605, "f466f839fe1b", title="Migrate AI SDK")
+        closed_pr["state"] = "MERGED"
+        self.github.prs = [closed_pr]
+        code, body = self.b.resend_github_pr(pr_number=2605, item_key="github_pr:2605", now_unix_secs=1100)
+        self.assertEqual(code, 409)
+        self.assertIn("merged", body["error"])
+        self.assertEqual(self.store.get_thread("github_pr:2605")["github_head_oid"], "f466f839fe1b")
+
+        code, _ = self.b.resend_github_pr(pr_number=2605, item_key="github_pr:2605@other", now_unix_secs=1100)
+        self.assertEqual(code, 409)
+
+        # Open PR succeeds: clears old head gate, queues immediately, and launches on pump.
+        self.github.prs = [make_pr(2605, "f466f839fe1b", title="Migrate AI SDK")]
+        # Pause so trigger_pump_async does not race the explicit pump below.
+        pause_path = self.root / "paused"
+        self.b.config["pause_file"] = str(pause_path)
+        pause_path.write_text("paused\n", encoding="utf-8")
+
+        code, body = self.b.resend_github_pr(pr_number=2605, item_key="github_pr:2605", now_unix_secs=1100)
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "queued")
+        queued = self.store.get_dispatch_event("github_pr:2605")
+        self.assertIsNotNone(queued)
+        assert queued is not None
+        self.assertEqual(queued["ready_after_unix_secs"], 1100)
+        self.assertIsNotNone(self.store.get_archived_event("github_pr:2605:f466f839fe1b"))
+
+        pause_path.unlink()
+        dispatched = self.b.pump_dispatch_queue_once(1100)
+        self.assertEqual(dispatched, 1)
+        self.assertEqual(len(self.swarm.started), 1)
+        self.assertEqual(self.swarm.started[0]["place"], {"kind": "flow-pr", "number": 2605, "repo": "acme/demo"})
+
+        # Active ('starting') thread cannot be resent.
+        code, _ = self.b.resend_github_pr(pr_number=2605, item_key="github_pr:2605", now_unix_secs=1200)
+        self.assertEqual(code, 409)

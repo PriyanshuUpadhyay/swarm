@@ -113,6 +113,8 @@ function makeExit(
 ): PreRuleExitRow {
   return {
     id: `exit:${ev.event_key}`,
+    eventKey: ev.event_key,
+    canResend: Boolean(ev.can_resend),
     source: ev.source,
     title: ev.title ?? ev.item_key ?? ev.event_key,
     badge,
@@ -186,8 +188,11 @@ export function buildFlowMachine(
   const legacyRequests: FlowEvent[] = [];
   const decisionRows: DecisionMachineRow[] = [];
 
+  const pendingItemKeys = new Set(snapshot.pending_events.map((ev) => ev.item_key));
   for (const item of snapshot.items) {
-    decisionRows.push(buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot));
+    decisionRows.push(
+      buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot, pendingItemKeys.has(item.item_key)),
+    );
   }
 
   for (const ev of snapshot.events) {

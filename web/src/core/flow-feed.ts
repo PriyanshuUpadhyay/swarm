@@ -1,5 +1,5 @@
 import { ApiError, type Api } from "./api";
-import { waitingCount, type FlowSnapshot, type SetupStep } from "./flow";
+import { waitingCount, type FlowResendTarget, type FlowSnapshot, type SetupStep } from "./flow";
 
 const OPEN_POLL_MS = 5_000;
 const CLOSED_POLL_MS = 30_000;
@@ -7,6 +7,7 @@ const MAX_BACKOFF_MS = 60_000;
 const AGE_REFRESH_SECS = 30;
 const READ_TIMEOUT_MS = 5_000;
 const WRITE_TIMEOUT_MS = 15_000;
+const RESEND_TIMEOUT_MS = 20_000;
 const SETUP_READ_TIMEOUT_MS = 15_000;
 const SETUP_STEP_TIMEOUT_MS = 35_000;
 
@@ -98,6 +99,10 @@ export class FlowFeed {
     return this.write((deadline) => this.api.flowDismissEvent(eventKey, deadline, confirmUncertain), signal);
   }
 
+  resendEvent(target: FlowResendTarget, signal: AbortSignal) {
+    return this.write((deadline) => this.api.flowResendEvent(target, deadline), signal, RESEND_TIMEOUT_MS);
+  }
+
   readSetup(signal: AbortSignal) {
     return this.api.flowSetup(within(signal, SETUP_READ_TIMEOUT_MS));
   }
@@ -109,13 +114,17 @@ export class FlowFeed {
     return next;
   }
 
-  private async write(call: (signal: AbortSignal) => Promise<FlowSnapshot>, signal: AbortSignal) {
+  private async write(
+    call: (signal: AbortSignal) => Promise<FlowSnapshot>,
+    signal: AbortSignal,
+    timeoutMs: number = WRITE_TIMEOUT_MS,
+  ) {
     const lifetime = this.lifetime;
     if (this.writing || !lifetime || lifetime.aborted || signal.aborted) return;
 
     this.writing = true;
     try {
-      const deadline = AbortSignal.any([lifetime, signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
+      const deadline = AbortSignal.any([lifetime, signal, AbortSignal.timeout(timeoutMs)]);
       const next = await call(deadline);
       if (deadline.aborted) throw deadline.reason;
       this.writeSeq++;

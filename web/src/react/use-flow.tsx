@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
-import type { FlowSnapshot } from "../core/flow";
+import type { FlowResendTarget, FlowSnapshot } from "../core/flow";
 import type { FlowFeed } from "../core/flow-feed";
 
 export function useFlow(feed: FlowFeed) {
@@ -81,5 +81,19 @@ export function useFlow(feed: FlowFeed) {
     },
   ), [feed, runWrite]);
 
-  return { snapshot, readError, busy, togglePaused, dismissEvent };
+  const resendEvent = useCallback((target: FlowResendTarget) => runWrite(
+    (signal) => feed.resendEvent(target, signal),
+    "Could not resend Flow event.",
+    (next) => {
+      if (!next) {
+        toast.error("Could not confirm event resend. Please try again.");
+      } else if (next.paused) {
+        toast("Event queued to resend. It will dispatch when Flow resumes.");
+      } else {
+        toast("Event queued to resend.");
+      }
+    },
+  ), [feed, runWrite]);
+
+  return { snapshot, readError, busy, togglePaused, dismissEvent, resendEvent };
 }

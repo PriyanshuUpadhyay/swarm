@@ -7,6 +7,8 @@ mod db_actions;
 #[cfg(test)]
 mod db_tests;
 mod legacy;
+#[cfg(test)]
+mod resend_tests;
 mod setup;
 #[cfg(test)]
 mod tests;
@@ -16,7 +18,9 @@ mod upgrade_tests;
 use super::background::live_agents;
 use super::*;
 use db::{FlowDbState, read_sqlite};
-use db_actions::{QueueActionError, dismiss_queued_event};
+use db_actions::{
+    QueueActionError, ResendOutcome, ResendTarget, dismiss_queued_event, resend_flow_event,
+};
 use swarm::agent_state::AgentState;
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
@@ -192,6 +196,15 @@ pub(super) struct DismissBody {
     confirm_uncertain: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResendBody {
+    #[serde(default)]
+    event_key: Option<String>,
+    #[serde(default)]
+    item_key: Option<String>,
+}
+
 fn validate_event_key(raw: &str) -> Result<String, ApiError> {
     let key = raw.trim();
     if key.is_empty()
@@ -239,6 +252,97 @@ pub(super) async fn dismiss_event(
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not dismiss Flow event",
+        )
+    })?
+}
+
+fn map_bridge_resend_error(err: setup::BridgeResendError) -> ApiError {
+    match err {
+        setup::BridgeResendError::BadRequest(msg) => error(StatusCode::BAD_REQUEST, &msg),
+        setup::BridgeResendError::NotFound(msg) => error(StatusCode::NOT_FOUND, &msg),
+        setup::BridgeResendError::Conflict(msg) => error(StatusCode::CONFLICT, &msg),
+        setup::BridgeResendError::Unavailable(msg) => error(StatusCode::SERVICE_UNAVAILABLE, &msg),
+        setup::BridgeResendError::Failed(msg) => error(StatusCode::BAD_GATEWAY, &msg),
+    }
+}
+
+pub(super) async fn resend_event(
+    State(app): State<App>,
+    body: Result<Json<ResendBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "Expected JSON with either event_key or item_key.",
+        )
+    })?;
+
+    let target = match (req.event_key, req.item_key) {
+        (Some(raw), None) => ResendTarget::EventKey(validate_event_key(&raw)?),
+        (None, Some(raw)) => ResendTarget::ItemKey(validate_event_key(&raw)?),
+        _ => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Expected JSON with exactly one of event_key or item_key.",
+            ));
+        }
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let dir = bridge_dir(&app);
+        let outcome = resend_flow_event(&dir.join("state.sqlite"), &target, swarm::now() as i64)
+            .map_err(map_queue_action_error)?;
+
+        let cfg = setup::load_config(&dir).ok().flatten();
+        match outcome {
+            ResendOutcome::Enqueued | ResendOutcome::AlreadyQueued => {
+                let paused = pause_path(&dir, cfg.as_ref()).exists();
+                if !paused
+                    && setup::probe_enabled()
+                    && let Some(cfg) = cfg.as_ref()
+                    && let Some(pump_token) = read_pump_token(&dir)
+                {
+                    setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
+                }
+            }
+            ResendOutcome::NeedsGithubPrFallback {
+                pr_number,
+                item_key,
+                event_key,
+            } => {
+                let Some(cfg) = cfg.as_ref() else {
+                    return Err(error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Flow bridge is not configured.",
+                    ));
+                };
+                let Some(pump_token) = read_pump_token(&dir) else {
+                    return Err(error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Local Flow bridge is not running. Start it in Setup to resend older GitHub PR events.",
+                    ));
+                };
+                setup::request_bridge_resend_pr(
+                    &cfg.listen_host,
+                    cfg.listen_port,
+                    &pump_token,
+                    pr_number,
+                    &item_key,
+                    event_key.as_deref(),
+                )
+                .map_err(map_bridge_resend_error)?;
+            }
+        }
+
+        read_snapshot_inner(&app, true)
+            .map(Json)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not resend Flow event",
         )
     })?
 }

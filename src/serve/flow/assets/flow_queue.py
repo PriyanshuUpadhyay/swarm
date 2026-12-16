@@ -174,6 +174,12 @@ class DispatchQueue:
                 ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (item_key, event_key, source, title, status, payload_json, first_seen, now, ready_after),
             )
+            self._conn.execute(
+                "INSERT OR REPLACE INTO dispatch_archive("
+                "event_key, item_key, source, title, payload_json, archived_unix_secs"
+                ") VALUES(?, ?, ?, ?, ?, ?)",
+                (event_key, item_key, source, title, payload_json, now),
+            )
             return True, status, superseded
 
     def close(self) -> None:
@@ -387,5 +393,12 @@ class DispatchQueue:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM dispatch_queue WHERE item_key = ?", (item_key,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_archived_event(self, event_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM dispatch_archive WHERE event_key = ?", (event_key,)
             ).fetchone()
             return dict(row) if row else None

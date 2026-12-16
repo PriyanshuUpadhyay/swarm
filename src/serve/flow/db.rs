@@ -8,9 +8,26 @@ use std::time::Duration;
 const NON_SEEDED_THREADS: &str = "status != 'seeded'";
 const SEEDED_SESSION_SENTINEL: &str = "seeded";
 const DELIVERY_PENDING_STATUSES: &[&str] = &["open", "waiting"];
+pub(super) const RESENDABLE_THREAD_STATUSES: &[&str] = &["start_failed", "ended_empty", "missing"];
+pub(super) const RESENDABLE_EXIT_DISPOSITIONS: &[&str] = &["dispatch_failed", "dismissed"];
 const PAGE_LIMIT: usize = 50;
 const EVENTS_LIMIT: usize = 100;
 const EVENTS_COUNT_CAP: usize = 10_000;
+
+pub(super) fn github_pr_number_from_key(key: &str) -> Option<i64> {
+    let rest = key.strip_prefix("github_pr:")?;
+    let digits = rest.split([':', '@']).next()?;
+    let num: i64 = digits.parse().ok()?;
+    (num > 0).then_some(num)
+}
+
+pub(super) fn github_pr_item_key_from_event_key(event_key: &str) -> Option<String> {
+    let (item_key, sha) = event_key.rsplit_once(':')?;
+    if sha.is_empty() || github_pr_number_from_key(item_key).is_none() {
+        return None;
+    }
+    Some(item_key.to_owned())
+}
 
 // An accepted resume returns to the queue while the chair starts. Both the
 // snapshot and dismissal must treat that reservation as still in flight.
@@ -54,9 +71,12 @@ pub(super) fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     let has_dispatch = tx
         .table_exists(None, "dispatch_queue")
         .map_err(|e| db_err("inspect Flow schema", e))?;
+    let has_archive = tx
+        .table_exists(None, "dispatch_archive")
+        .map_err(|e| db_err("inspect Flow schema", e))?;
 
     let (items, items_total, waiting_total) =
-        read_threads(&tx).map_err(|e| db_err("read Flow threads", e))?;
+        read_threads(&tx, has_dispatch, has_archive).map_err(|e| db_err("read Flow threads", e))?;
 
     let (pending_events, pending_total) = if has_dispatch {
         read_pending_events(&tx).map_err(|e| db_err("read Flow dispatch queue", e))?
@@ -65,7 +85,7 @@ pub(super) fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     };
 
     let (events, events_total, events_capped) =
-        read_events(&tx, has_dispatch).map_err(|e| db_err("read Flow events", e))?;
+        read_events(&tx, has_dispatch, has_archive).map_err(|e| db_err("read Flow events", e))?;
 
     // The preserved helper needs its original read contract only while
     // waiting for the old queue to drain, not after successful installation.
@@ -93,15 +113,27 @@ pub(super) fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
 }
 
 fn thread_row_json(row: &Row<'_>) -> rusqlite::Result<Value> {
+    let item_key: String = row.get(0)?;
+    let source: String = row.get(1)?;
     let status: String = row.get(2)?;
     let delivery_pending = DELIVERY_PENDING_STATUSES.contains(&status.as_str());
+    let github_pr_number: Option<i64> = row.get(12)?;
+    let has_archive: bool = row.get::<_, i64>(13)? != 0;
+    let has_pending: bool = row.get::<_, i64>(14)? != 0;
+    let has_pr_fallback = source == "github_pr"
+        && (github_pr_number.is_some_and(|n| n > 0)
+            || github_pr_number_from_key(&item_key).is_some());
+    let can_resend = RESENDABLE_THREAD_STATUSES.contains(&status.as_str())
+        && !has_pending
+        && (has_archive || has_pr_fallback);
 
     Ok(json!({
-        "item_key": row.get::<_, String>(0)?,
-        "source": row.get::<_, String>(1)?,
+        "item_key": item_key,
+        "source": source,
         "status": status,
         "delivery_pending": delivery_pending,
         "holding_worker_ids": [],
+        "can_resend": can_resend,
         "title": row.get::<_, Option<String>>(3)?,
 
         "swarm_session_id": row.get::<_, Option<String>>(4)?,
@@ -115,7 +147,11 @@ fn thread_row_json(row: &Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-fn read_threads(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64, i64)> {
+fn read_threads(
+    conn: &Connection,
+    has_dispatch: bool,
+    has_archive: bool,
+) -> rusqlite::Result<(Vec<Value>, i64, i64)> {
     let total = conn.query_row(
         &format!("SELECT COUNT(*) FROM threads WHERE {NON_SEEDED_THREADS}"),
         [],
@@ -127,11 +163,23 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64, i64)> {
         |row| row.get::<_, i64>(0),
     )?;
 
+    let archive_expr = if has_archive {
+        "EXISTS (SELECT 1 FROM dispatch_archive a WHERE a.item_key = threads.item_key AND a.payload_json != '' AND a.payload_json != '{}')"
+    } else {
+        "0"
+    };
+    let pending_expr = if has_dispatch {
+        "EXISTS (SELECT 1 FROM dispatch_queue q WHERE q.item_key = threads.item_key)"
+    } else {
+        "0"
+    };
+
     let cols = format!(
         "item_key, source, status, chat_title, \
          NULLIF(swarm_session_id, '{SEEDED_SESSION_SENTINEL}'), \
          swarm_workspace, swarm_role, source_url, draft_pr_url, \
-         created_unix_secs, replied_unix_secs, NULLIF(swarm_start_id, '')"
+         created_unix_secs, replied_unix_secs, NULLIF(swarm_start_id, ''), \
+         github_pr_number, {archive_expr}, {pending_expr}"
     );
 
     let mut items = Vec::with_capacity(PAGE_LIMIT);
@@ -198,7 +246,11 @@ fn historical_item<'a>(key: &'a str, disposition: &str) -> Option<&'a str> {
     Some(old.rsplit_once('@').map_or(old, |(item, _)| item))
 }
 
-fn read_events(conn: &Connection, has_dispatch: bool) -> rusqlite::Result<(Vec<Value>, i64, bool)> {
+fn read_events(
+    conn: &Connection,
+    has_dispatch: bool,
+    has_archive: bool,
+) -> rusqlite::Result<(Vec<Value>, i64, bool)> {
     // Exclude events currently sitting in dispatch_queue so live queued/debouncing items appear once in pending_events.
     let count_sql = if has_dispatch {
         "SELECT COUNT(*) FROM (\
@@ -222,23 +274,46 @@ fn read_events(conn: &Connection, has_dispatch: bool) -> rusqlite::Result<(Vec<V
     } else {
         ""
     };
-    let (join, disposition, title) = if conn.table_exists(None, "lead_queue")? {
-        (
-            "LEFT JOIN lead_queue old ON old.event_key = e.event_key",
-            "CASE old.status WHEN 'failed' THEN 'lead_failed' WHEN 'dismissed' THEN 'dismissed'
-             WHEN 'send_unconfirmed' THEN 'lead_unconfirmed'
-             WHEN 'delivered' THEN 'sent_to_lead' ELSE e.disposition END",
-            "COALESCE(old.title, t.chat_title)",
-        )
+    let has_lead = conn.table_exists(None, "lead_queue")?;
+    let lead_join = if has_lead {
+        "LEFT JOIN lead_queue old ON old.event_key = e.event_key"
     } else {
-        ("", "e.disposition", "t.chat_title")
+        ""
+    };
+    let archive_join = if has_archive {
+        "LEFT JOIN dispatch_archive a ON a.event_key = e.event_key"
+    } else {
+        ""
+    };
+    let disposition = if has_lead {
+        "CASE old.status WHEN 'failed' THEN 'lead_failed' WHEN 'dismissed' THEN 'dismissed'
+         WHEN 'send_unconfirmed' THEN 'lead_unconfirmed'
+         WHEN 'delivered' THEN 'sent_to_lead' ELSE e.disposition END"
+    } else {
+        "e.disposition"
+    };
+    let title = match (has_archive, has_lead) {
+        (true, true) => "COALESCE(a.title, old.title, t.chat_title)",
+        (true, false) => "COALESCE(a.title, t.chat_title)",
+        (false, true) => "COALESCE(old.title, t.chat_title)",
+        (false, false) => "t.chat_title",
+    };
+    let item_expr = if has_archive {
+        "COALESCE(e.item_key, a.item_key)"
+    } else {
+        "e.item_key"
+    };
+    let archived_expr = if has_archive {
+        "(a.event_key IS NOT NULL AND a.payload_json != '' AND a.payload_json != '{}')"
+    } else {
+        "0"
     };
 
     let query_sql = format!(
-        "SELECT e.event_key, e.item_key, e.source, e.received_unix_secs, {disposition}, {title}
+        "SELECT e.event_key, {item_expr}, e.source, e.received_unix_secs, {disposition}, {title}, {archived_expr}
          FROM events e
          LEFT JOIN threads t ON t.item_key = e.item_key
-         {join} {filter}
+         {lead_join} {archive_join} {filter}
          ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT {EVENTS_LIMIT}"
     );
 
@@ -246,19 +321,27 @@ fn read_events(conn: &Connection, has_dispatch: bool) -> rusqlite::Result<(Vec<V
     let events = stmt
         .query_map([], |row| {
             let key = row.get::<_, String>(0)?;
+            let source = row.get::<_, String>(2)?;
             let disposition = row.get::<_, String>(4)?;
             let item = row.get::<_, Option<String>>(1)?;
             let item = item
                 .as_deref()
                 .or_else(|| historical_item(&key, &disposition));
+            let has_saved_payload = row.get::<_, i64>(6)? != 0;
+            let has_pr_fallback =
+                source == "github_pr" && github_pr_item_key_from_event_key(&key).is_some();
+            let can_resend = RESENDABLE_EXIT_DISPOSITIONS.contains(&disposition.as_str())
+                && !key.starts_with("start_confirmation:")
+                && (has_saved_payload || has_pr_fallback);
 
             Ok(json!({
                 "event_key": key,
                 "item_key": item,
-                "source": row.get::<_, String>(2)?,
+                "source": source,
                 "received_unix_secs": row.get::<_, i64>(3)?,
                 "disposition": disposition,
                 "title": row.get::<_, Option<String>>(5)?,
+                "can_resend": can_resend,
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

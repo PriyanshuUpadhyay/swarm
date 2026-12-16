@@ -271,6 +271,7 @@ export function buildChatDecisionRow(
   item: FlowItem,
   linked: FlowEvent[],
   swarmSnapshot: Snapshot | null,
+  hasPending: boolean = false,
 ): DecisionMachineRow {
   const holdingIds = item.delivery_pending && item.holding_worker_ids?.length
     ? new Set(item.holding_worker_ids)
@@ -319,6 +320,7 @@ export function buildChatDecisionRow(
     isWaiting: view.isWaiting,
     isFailed: view.isFailed,
     isSkipped: view.isSkipped,
+    canResend: Boolean(item.can_resend) && !hasPending,
   };
 }
 
@@ -346,6 +348,7 @@ function makeStandaloneDecision(
     isActive: false,
     isWaiting: false,
     isFailed: false,
+    canResend: false,
   };
 }
 

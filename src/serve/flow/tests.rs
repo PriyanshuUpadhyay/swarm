@@ -396,7 +396,7 @@ async fn flow_pause_resume_and_sqlite_projection() {
     assert_eq!(resumed["paused"], false);
 }
 
-fn serve_once(
+pub(super) fn serve_once(
     handler: impl FnOnce(&mut std::net::TcpStream) + Send + 'static,
 ) -> (u16, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

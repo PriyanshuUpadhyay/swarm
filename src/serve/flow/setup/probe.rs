@@ -11,6 +11,7 @@ use swarm::process::{Limit, Outcome};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const AUTODETECT_TIMEOUT: Duration = Duration::from_secs(12);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
+const RESEND_PR_TIMEOUT: Duration = Duration::from_secs(15);
 const HEALTH_MAX_BYTES: usize = 4096;
 
 pub(in crate::serve::flow) fn probe_enabled() -> bool {
@@ -40,11 +41,15 @@ fn bridge_addr(host: &str, port: u16) -> Option<SocketAddr> {
     format!("{host}:{port}").parse::<SocketAddr>().ok()
 }
 
-fn send_bridge_request(addr: SocketAddr, req: &str) -> Option<String> {
-    let deadline = Instant::now() + HEALTH_TIMEOUT;
-    let mut stream = TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT).ok()?;
+fn send_bridge_request_with_timeout(
+    addr: SocketAddr,
+    req: &str,
+    timeout: Duration,
+) -> Option<String> {
+    let deadline = Instant::now() + timeout;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
 
-    let _ = stream.set_write_timeout(Some(HEALTH_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(timeout));
     stream.write_all(req.as_bytes()).ok()?;
 
     // Read headers and body across separate writes under one total wall-clock deadline.
@@ -68,6 +73,10 @@ fn send_bridge_request(addr: SocketAddr, req: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+fn send_bridge_request(addr: SocketAddr, req: &str) -> Option<String> {
+    send_bridge_request_with_timeout(addr, req, HEALTH_TIMEOUT)
+}
+
 pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool {
     let Some(addr) = bridge_addr(host, port) else {
         return false;
@@ -89,6 +98,80 @@ pub(in crate::serve::flow) fn nudge_bridge_pump(host: &str, port: u16, token: &s
         "POST /pump HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let _ = send_bridge_request(addr, &req);
+}
+
+pub(in crate::serve::flow) enum BridgeResendError {
+    BadRequest(String),
+    NotFound(String),
+    Conflict(String),
+    Unavailable(String),
+    Failed(String),
+}
+
+pub(in crate::serve::flow) fn request_bridge_resend_pr(
+    host: &str,
+    port: u16,
+    token: &str,
+    pr_number: i64,
+    item_key: &str,
+    event_key: Option<&str>,
+) -> Result<(), BridgeResendError> {
+    let unavailable = || {
+        BridgeResendError::Unavailable(
+            "Local Flow bridge is not running. Start it in Setup to resend older GitHub PR events."
+                .into(),
+        )
+    };
+    let Some(addr) = bridge_addr(host, port).filter(|a| a.ip().is_loopback()) else {
+        return Err(unavailable());
+    };
+
+    let mut payload = json!({
+        "pr_number": pr_number,
+        "item_key": item_key,
+    });
+    if let Some(ev) = event_key {
+        payload["event_key"] = json!(ev);
+    }
+    let body = payload.to_string();
+    let req = format!(
+        "POST /resend-pr HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+
+    let Some(reply) = send_bridge_request_with_timeout(addr, &req, RESEND_PR_TIMEOUT) else {
+        return Err(unavailable());
+    };
+
+    let status_code = reply
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+
+    if status_code == 200 {
+        return Ok(());
+    }
+
+    let resp_body = reply
+        .split_once("\r\n\r\n")
+        .or_else(|| reply.split_once("\n\n"))
+        .map(|(_, b)| b)
+        .unwrap_or("");
+    let err_msg = serde_json::from_str::<Value>(resp_body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("Flow bridge rejected PR resend (HTTP {status_code})."));
+
+    match status_code {
+        400 => Err(BridgeResendError::BadRequest(err_msg)),
+        404 => Err(BridgeResendError::NotFound(err_msg)),
+        409 => Err(BridgeResendError::Conflict(err_msg)),
+        0 => Err(unavailable()),
+        _ => Err(BridgeResendError::Failed(err_msg)),
+    }
 }
 
 pub(in crate::serve::flow) fn probe_launchd_running(label: &str) -> bool {

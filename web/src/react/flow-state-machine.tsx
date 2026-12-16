@@ -4,7 +4,7 @@ import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
 import { safeUrl } from "../core/changes";
 import { plural } from "../core/count";
-import { eventStatusMeta, sourceLabel, type FlowEvent } from "../core/flow";
+import { eventStatusMeta, sourceLabel, type FlowEvent, type FlowResendTarget } from "../core/flow";
 import { decisionTarget, pendingTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   FLOW_STAGES,
@@ -312,9 +312,13 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
 export const PreRuleExitRowItem = memo(function PreRuleExitRowItem({
   row,
   now,
+  busy,
+  onResend,
 }: {
   row: PreRuleExitRow;
   now: number;
+  busy: boolean;
+  onResend: (target: FlowResendTarget) => Promise<void>;
 }) {
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-xs @[540px]:flex-nowrap">
@@ -333,7 +337,14 @@ export const PreRuleExitRowItem = memo(function PreRuleExitRowItem({
         </div>
       </div>
       <StageTrackBar track={row.track} />
-      <span aria-hidden className={cn("hidden shrink-0 @[760px]:block", ACTION_COL_W)} />
+      {row.canResend ? (
+        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0", ACTION_COL_W)}>
+          <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
+            disabled={busy} onClick={() => void onResend({ eventKey: row.eventKey })}>Resend</Button>
+        </div>
+      ) : (
+        <span aria-hidden className={cn("hidden shrink-0 @[760px]:block", ACTION_COL_W)} />
+      )}
       <span className={cn("ml-auto shrink-0 text-right font-mono text-muted-foreground tabular-nums @[540px]:ml-0", AGE_COL_W)}>{formatAge(now - row.timestampUnixSecs)}</span>
     </li>
   );
@@ -341,18 +352,27 @@ export const PreRuleExitRowItem = memo(function PreRuleExitRowItem({
 
 function DecisionRowActions({
   row,
+  busy,
   onOpenChat,
+  onResend,
 }: {
   row: DecisionMachineRow;
+  busy: boolean;
   onOpenChat: (id: string) => void;
+  onResend: (target: FlowResendTarget) => Promise<void>;
 }) {
   const srcHref = safeUrl(row.sourceUrl ?? undefined);
   const prHref = safeUrl(row.draftPrUrl ?? undefined);
+  const resendBtn = row.canResend ? (
+    <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
+      disabled={busy} onClick={() => void onResend({ itemKey: row.itemKey })}>Resend</Button>
+  ) : null;
 
   const sessionId = row.sessionId;
   if (sessionId) {
     return (
       <>
+        {resendBtn}
         {prHref && (
           <a href={prHref} target="_blank" rel="noreferrer"
             className={cn("inline-flex h-6 items-center gap-1 rounded border border-border px-1.5 text-xs text-foreground hover:bg-selected", focusRing)}>
@@ -365,12 +385,17 @@ function DecisionRowActions({
     );
   }
 
-  if (srcHref) {
+  if (resendBtn || srcHref) {
     return (
-      <a href={srcHref} target="_blank" rel="noreferrer"
-        className={cn("inline-flex h-6 items-center gap-1 rounded border border-border px-2 text-xs text-muted-foreground hover:text-foreground", focusRing)}>
-        Source <ExternalLinkIcon aria-hidden className="size-3" />
-      </a>
+      <>
+        {resendBtn}
+        {srcHref && (
+          <a href={srcHref} target="_blank" rel="noreferrer"
+            className={cn("inline-flex h-6 items-center gap-1 rounded border border-border px-2 text-xs text-muted-foreground hover:text-foreground", focusRing)}>
+            Source <ExternalLinkIcon aria-hidden className="size-3" />
+          </a>
+        )}
+      </>
     );
   }
 
@@ -381,16 +406,20 @@ export const DecisionMachineRowItem = memo(function DecisionMachineRowItem({
   row,
   now,
   expanded,
+  busy,
   onToggle,
   onOpenChat,
   onOpenCanvas,
+  onResend,
 }: {
   row: DecisionMachineRow;
   now: number;
   expanded: boolean;
+  busy: boolean;
   onToggle: (id: string) => void;
   onOpenChat: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
+  onResend: (target: FlowResendTarget) => Promise<void>;
 }) {
   return (
     <StageRowShell
@@ -414,7 +443,7 @@ export const DecisionMachineRowItem = memo(function DecisionMachineRowItem({
       now={now}
       onToggle={() => onToggle(row.id)}
       onOpenCanvas={() => onOpenCanvas(decisionTarget(row))}
-      actions={<DecisionRowActions row={row} onOpenChat={onOpenChat} />}
+      actions={<DecisionRowActions row={row} busy={busy} onOpenChat={onOpenChat} onResend={onResend} />}
     />
   );
 });

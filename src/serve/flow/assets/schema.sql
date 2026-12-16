@@ -74,6 +74,18 @@ CREATE TABLE IF NOT EXISTS dispatch_attempts (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_attempts_resume ON dispatch_attempts(resume_item_key);
 
+CREATE TABLE IF NOT EXISTS dispatch_archive (
+    event_key TEXT PRIMARY KEY NOT NULL REFERENCES events(event_key) ON DELETE CASCADE,
+    item_key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    archived_unix_secs INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dispatch_archive_item
+ON dispatch_archive(item_key, archived_unix_secs DESC);
+
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

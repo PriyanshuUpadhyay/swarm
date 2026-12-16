@@ -160,6 +160,7 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/flow/pause", post(flow::pause))
         .route("/api/flow/resume", post(flow::resume))
         .route("/api/flow/events/dismiss", post(flow::dismiss_event))
+        .route("/api/flow/events/resend", post(flow::resend_event))
         .route(
             "/api/flow/setup",
             get(flow::setup_read).post(flow::setup_write),

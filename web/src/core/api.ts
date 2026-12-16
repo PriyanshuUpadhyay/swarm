@@ -1,7 +1,7 @@
 // HTTP client for `swarm serve`. The page saves the token in local storage (ADR 0088).
 
 import { imagePaths } from "./images";
-import { type FlowSnapshot, type FlowStepResult, type SetupReadResponse, type SetupStep } from "./flow";
+import { type FlowResendTarget, type FlowSnapshot, type FlowStepResult, type SetupReadResponse, type SetupStep } from "./flow";
 import type { ChoiceOp, TreeName, TreeView, TabsView } from "./nav";
 
 export type Session = {
@@ -311,6 +311,11 @@ export class Api {
     return this.post<FlowSnapshot>("/api/flow/events/dismiss", {
       event_key: eventKey, confirm_uncertain: confirmUncertain,
     }, signal);
+  }
+
+  flowResendEvent(target: FlowResendTarget, signal: AbortSignal): Promise<FlowSnapshot> {
+    const body = "eventKey" in target ? { event_key: target.eventKey } : { item_key: target.itemKey };
+    return this.post<FlowSnapshot>("/api/flow/events/resend", body, signal);
   }
 
   flowSetup(signal: AbortSignal): Promise<SetupReadResponse> {

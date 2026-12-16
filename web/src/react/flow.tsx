@@ -4,11 +4,10 @@ import type { App } from "../core/app";
 import {
   bridgeBoxProps,
   chatsBoxProps,
-  eventStatusMeta,
   queueBoxProps,
   setupBoxProps,
   setupSummary,
-  sourceLabel,
+  type FlowResendTarget,
   type FlowSnapshot,
   type SetupSummary,
 } from "../core/flow";
@@ -24,6 +23,7 @@ import {
 import { cn } from "../lib/utils";
 import { CutLine } from "./cut-line";
 import { FlowCanvas } from "./flow-canvas";
+import { FlowLegacySection } from "./flow-legacy";
 import {
   Banner,
   Count,
@@ -47,7 +47,6 @@ import {
 } from "./flow-state-machine";
 import { Frame } from "./lifecycle-shared";
 import { PRESSED_PILL } from "./run-picker";
-import { StatusGlyph } from "./status";
 import { useFlow } from "./use-flow";
 
 const COMPLETED_EVENTS_ID = "flow-completed-events";
@@ -93,6 +92,7 @@ function FlowPendingSection({
   onToggleCompleted,
   onOpenCanvas,
   onDismiss,
+  onResend,
 }: {
   snapshot: FlowSnapshot;
   model: FlowMachineModel;
@@ -103,13 +103,14 @@ function FlowPendingSection({
   onToggleCompleted: () => void;
   onOpenCanvas: (target: CanvasTarget) => void;
   onDismiss: (row: PendingMachineRow) => void;
+  onResend: (target: FlowResendTarget) => Promise<void>;
 }) {
   return (
     <section className={cn(panel, "@container")} aria-labelledby="flow-events-title">
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-events-title">Dispatch queue</h2>
         <Count value={model.pendingCount} />
-        {model.pendingCount === 0 && model.legacyRequests.length === 0 && (
+        {model.pendingCount === 0 && (
           <span className="font-mono text-xs text-muted-foreground">Queue clear</span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -144,29 +145,6 @@ function FlowPendingSection({
         <SectionNote>Showing {snapshot.pending_events.length} of {model.pendingCount} pending events. Events that need confirmation appear first.</SectionNote>
       )}
 
-      {model.legacyRequests.length > 0 && (
-        <div className="border-t border-border">
-          <div className="bg-selected/30 px-3 py-1.5 text-xs font-medium text-muted-foreground">
-            Legacy requests · Read-only
-          </div>
-
-          <ul className={rowList} aria-label="Legacy requests">
-            {model.legacyRequests.map((event) => {
-              const meta = eventStatusMeta(event.disposition);
-
-              return (
-                <li key={event.event_key} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
-                  <StatusGlyph status={meta.status} label={meta.label} />
-                  <span>{sourceLabel(event.source)}</span>
-                  <span className="min-w-0 flex-1 truncate">{event.title || event.item_key || event.event_key}</span>
-                  <span className="text-muted-foreground">{meta.label}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-
       {showCompleted && model.preRuleExits.length > 0 && (
         <div id={COMPLETED_EVENTS_ID} className="border-t border-border">
           <div className="flex items-center gap-2 bg-selected/30 px-3 py-1.5 text-xs text-muted-foreground">
@@ -175,7 +153,8 @@ function FlowPendingSection({
           </div>
           <ul className={rowList} aria-label="Queue and intake exits">
             {model.preRuleExits.map((row) => (
-              <PreRuleExitRowItem key={row.id} row={row} now={snapshot.now_unix_secs} />
+              <PreRuleExitRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
+                busy={busy} onResend={onResend} />
             ))}
           </ul>
         </div>
@@ -216,6 +195,7 @@ function FlowDecisionsSection({
   snapshot,
   model,
   expandedId,
+  busy,
   filter,
   hideSkipped,
   showAll,
@@ -225,10 +205,12 @@ function FlowDecisionsSection({
   onShowAll,
   onOpenChat,
   onOpenCanvas,
+  onResend,
 }: {
   snapshot: FlowSnapshot;
   model: FlowMachineModel;
   expandedId: string | null;
+  busy: boolean;
   filter: DecisionFilter;
   hideSkipped: boolean;
   showAll: boolean;
@@ -238,6 +220,7 @@ function FlowDecisionsSection({
   onShowAll: () => void;
   onOpenChat: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
+  onResend: (target: FlowResendTarget) => Promise<void>;
 }) {
   const filtered = filterDecisionRows(model.decisionRows, filter, hideSkipped);
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_ROWS);
@@ -265,8 +248,9 @@ function FlowDecisionsSection({
           <ul className={rowList} aria-label="Triggered Swarm chats and rule outcomes">
             {visible.map((row) => (
               <DecisionMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
-                expanded={expandedId === row.id}
-                onToggle={onToggleRow} onOpenChat={onOpenChat} onOpenCanvas={onOpenCanvas} />
+                expanded={expandedId === row.id} busy={busy}
+                onToggle={onToggleRow} onOpenChat={onOpenChat} onOpenCanvas={onOpenCanvas}
+                onResend={onResend} />
             ))}
           </ul>
           {hiddenCount > 0 && (
@@ -402,7 +386,7 @@ function FlowDismissDialog({ target, model, busy, onClose, onConfirm }: {
 }
 
 export function Flow({ app }: { app: App }) {
-  const { snapshot, readError, busy, togglePaused, dismissEvent } = useFlow(app.flow);
+  const { snapshot, readError, busy, togglePaused, dismissEvent, resendEvent } = useFlow(app.flow);
   const swarmSnapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -413,7 +397,8 @@ export function Flow({ app }: { app: App }) {
   const [showAll, setShowAll] = useState(false);
   const [canvasTarget, setCanvasTarget] = useState<CanvasTarget | null>(null);
   const [dismissTarget, setDismissTarget] = useState<DismissTarget | null>(null);
-  const setup = useFlowSetup(app.flow, busy || setupBusy, setSetupBusy);
+  const anyBusy = busy || setupBusy;
+  const setup = useFlowSetup(app.flow, anyBusy, setSetupBusy);
 
   const openChat = useCallback((sessionId: string) => app.navigation.openChat(sessionId), [app]);
   const model = useMemo(
@@ -441,14 +426,14 @@ export function Flow({ app }: { app: App }) {
   if (resolvedTarget && snapshot && model) {
     return (
       <FlowCanvas key={canvasTargetKey(resolvedTarget)} app={app} snapshot={snapshot} model={model} target={resolvedTarget}
-        readError={readError} busy={busy || setupBusy} onTarget={setCanvasTarget}
+        readError={readError} busy={anyBusy} onTarget={setCanvasTarget}
         onBackToList={() => setCanvasTarget(null)} onTogglePaused={togglePaused} />
     );
   }
 
   return (
     <main className="min-h-0 min-w-0 flex-1 overflow-auto">
-      <FlowHeader snapshot={snapshot} model={model} busy={busy || setupBusy}
+      <FlowHeader snapshot={snapshot} model={model} busy={anyBusy}
         onOpenCanvas={setCanvasTarget} onTogglePaused={togglePaused} />
 
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
@@ -463,16 +448,18 @@ export function Flow({ app }: { app: App }) {
               listenUrl={snapshot.bridge.listen_url}
               onHide={setupLockedOpen ? undefined : () => setSetupOpen(false)} />
             <FlowPendingSection snapshot={snapshot} model={model} expandedId={expandedId}
-              busy={busy || setupBusy} showCompleted={showCompleted} onToggleRow={toggleRow}
+              busy={anyBusy} showCompleted={showCompleted} onToggleRow={toggleRow}
               onToggleCompleted={() => setShowCompleted((open) => !open)}
               onOpenCanvas={setCanvasTarget}
-              onDismiss={(row) => setDismissTarget({ eventKey: row.eventKey, uncertain: row.status === "uncertain" })} />
+              onDismiss={(row) => setDismissTarget({ eventKey: row.eventKey, uncertain: row.status === "uncertain" })}
+              onResend={resendEvent} />
             <FlowDecisionsSection snapshot={snapshot} model={model} expandedId={expandedId}
-              filter={filter} hideSkipped={hideSkipped} showAll={showAll}
+              busy={anyBusy} filter={filter} hideSkipped={hideSkipped} showAll={showAll}
               onToggleRow={toggleRow} onFilter={setFilter}
               onToggleHideSkipped={() => setHideSkipped((v) => !v)}
               onShowAll={() => setShowAll(true)}
-              onOpenChat={openChat} onOpenCanvas={setCanvasTarget} />
+              onOpenChat={openChat} onOpenCanvas={setCanvasTarget} onResend={resendEvent} />
+            <FlowLegacySection events={model.legacyRequests} />
           </div>
         )}
       </div>

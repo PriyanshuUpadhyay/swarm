@@ -170,10 +170,35 @@ describe("Flow requests that need attention", () => {
     expect(model.pendingRows).toEqual([]);
     expect(model.legacyRequests).toMatchObject([{ disposition: "lead_unconfirmed" }]);
     expect(model.decisionRows[0]).toMatchObject({
-      badge: "Send unconfirmed", sessionId: "sess-23", isWaiting: true, isFailed: false,
+      badge: "Send unconfirmed", sessionId: "sess-23", isWaiting: true, isFailed: false, canResend: false,
       track: ["done", "done", "waiting", "todo"],
     });
     expect(model.decisionRows[0].detail).toMatch(/check the session/i);
+  });
+
+  it("propagates canResend on failed chats and exits, and hides it while the item is queued", () => {
+    const failedChat = makeFlowItem({
+      item_key: "github_pr:2605", source: "github_pr", status: "start_failed", can_resend: true,
+    });
+    const queuedChat = makeFlowItem({
+      item_key: "github_pr:2606", source: "github_pr", status: "ended_empty", can_resend: true,
+    });
+    const dismissedExit = makeFlowEvent({
+      event_key: "linear:ENG-9:ev", source: "linear", received_unix_secs: NOW - 10,
+      disposition: "dismissed", title: "ENG-9", can_resend: true,
+    });
+    const model = buildFlowMachine(makeFlowSnapshot({
+      items: [failedChat, queuedChat],
+      pending_events: [{
+        event_key: "github_pr:2606:abc", item_key: "github_pr:2606", source: "github_pr",
+        title: "Review PR #2606", status: "queued", created_unix_secs: NOW, ready_after_unix_secs: NOW,
+      }],
+      events: [dismissedExit],
+    }), null);
+
+    expect(rowByKey(model.decisionRows, "github_pr:2605").canResend).toBe(true);
+    expect(rowByKey(model.decisionRows, "github_pr:2606").canResend).toBe(false);
+    expect(model.preRuleExits[0]).toMatchObject({ eventKey: "linear:ENG-9:ev", canResend: true });
   });
 
   it("shows earlier routing requests without treating them as dismissible dispatches", () => {

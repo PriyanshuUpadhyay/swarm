@@ -131,6 +131,9 @@ class FakeGitHub:
         return list(self.prs)
 
     def view_pr(self, number: int) -> tuple[dict[str, Any] | None, str | None]:
+        for pr in self.prs:
+            if int(pr.get("number") or 0) == number:
+                return {"state": "OPEN", **pr}, None
         return (
             {
                 "number": number,
@@ -138,6 +141,10 @@ class FakeGitHub:
                 "state": "OPEN",
                 "url": f"https://github.com/acme/demo/pull/{number}",
                 "author": {"login": "teammate"},
+                "baseRefName": "develop",
+                "headRefName": f"feat/pr-{number}",
+                "headRefOid": f"head{number:08d}abcd",
+                "isDraft": False,
                 "body": "PR context body",
             },
             None,

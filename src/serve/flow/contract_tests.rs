@@ -181,6 +181,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "ready_after_unix_secs",
         "delivery_pending",
         "holding_worker_ids",
+        "can_resend",
     ] {
         assert!(
             db_rs.contains(&format!("\"{field}\"")),
@@ -240,9 +241,11 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     assert!(
         probe_rs.contains("POST /pump ")
             && bridge_py.contains("\"/pump\"")
+            && probe_rs.contains("POST /resend-pr ")
+            && bridge_py.contains("\"/resend-pr\"")
             && probe_rs.contains("Authorization: Bearer ")
             && bridge_py.contains("Bearer {"),
-        "/pump route and Authorization: Bearer format must stay synced between probe.rs and bridge.py"
+        "/pump and /resend-pr routes and Authorization: Bearer format must stay synced between probe.rs and bridge.py"
     );
 
     // 4. FlowConfig JSON contains every key read by bridge.py and flow_rules.py.

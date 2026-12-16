@@ -16,7 +16,10 @@ pub(super) use config::MAX_MONITOR_CHANNELS;
 pub(super) use config::{DEFAULT_HOST, DEFAULT_PORT, FlowConfig, default_pause_file, load_config};
 #[cfg(test)]
 pub(super) use install::BRIDGE_FILES;
-pub(super) use probe::{nudge_bridge_pump, probe_bridge_health, probe_enabled};
+pub(super) use probe::{
+    BridgeResendError, nudge_bridge_pump, probe_bridge_health, probe_enabled,
+    request_bridge_resend_pr,
+};
 pub(super) use rows::read_setup;
 
 use config::{

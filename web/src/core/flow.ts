@@ -35,6 +35,7 @@ export type FlowItem = {
   status: FlowItemStatus | (string & {});
   delivery_pending?: boolean;
   holding_worker_ids?: string[];
+  can_resend?: boolean;
   title: string | null;
   swarm_session_id: string | null;
   swarm_start_id: string | null;
@@ -53,7 +54,10 @@ export type FlowEvent = {
   received_unix_secs: number;
   disposition: string;
   title: string | null;
+  can_resend?: boolean;
 };
+
+export type FlowResendTarget = { eventKey: string } | { itemKey: string };
 
 export type FlowPendingEventStatus = "debouncing" | "queued" | "dispatching" | "uncertain";
 

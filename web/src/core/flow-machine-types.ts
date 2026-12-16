@@ -85,7 +85,10 @@ export type PendingMachineRow = MachineRowBase & {
   linkedEvents: FlowEvent[];
 };
 
-export type PreRuleExitRow = MachineRowBase;
+export type PreRuleExitRow = MachineRowBase & {
+  eventKey: string;
+  canResend: boolean;
+};
 
 export const DECISION_FILTERS = [
   { id: "all", label: "All", countKey: "all" },
@@ -115,6 +118,7 @@ export type DecisionMachineRow = MachineRowBase<Status | "idle"> & {
   isWaiting: boolean;
   isFailed: boolean;
   isSkipped: boolean;
+  canResend: boolean;
 };
 
 export type DecisionCounts = Record<(typeof DECISION_FILTERS)[number]["countKey"], number>;

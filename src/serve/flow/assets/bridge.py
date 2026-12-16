@@ -26,7 +26,11 @@ from flow_clients import (
     verify_composio_signature,
 )
 from flow_delivery import poll_completions_once as _poll_completions_once
-from flow_github import GitHubClient, run_github_poll_once as _run_github_poll_once
+from flow_github import (
+    GitHubClient,
+    resend_github_pr as _resend_github_pr,
+    run_github_poll_once as _run_github_poll_once,
+)
 from flow_intake import (
     handle_linear_issue as _handle_linear_issue,
     handle_slack_mention as _handle_slack_mention,
@@ -238,6 +242,22 @@ class Bridge:
     def run_github_poll_once(self, now_unix_secs: float | None = None) -> int:
         return _run_github_poll_once(self, now_unix_secs=now_unix_secs)
 
+    def resend_github_pr(
+        self,
+        *,
+        pr_number: int,
+        item_key: str,
+        event_key: str | None = None,
+        now_unix_secs: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        return _resend_github_pr(
+            self,
+            pr_number=pr_number,
+            item_key=item_key,
+            event_key=event_key,
+            now_unix_secs=now_unix_secs,
+        )
+
     def can_dispatch_monitor(self, item_key: str, scope: str) -> bool:
         return can_dispatch_monitor(self, item_key, scope)
 
@@ -323,6 +343,19 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
                 return
             self._send_json(404, {"error": "not found"})
 
+        def _read_body(self) -> bytes | None:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(400, {"error": "bad content-length"})
+                return None
+
+            if length < 0 or length > MAX_BODY_BYTES:
+                self._send_json(413, {"error": "payload too large"})
+                return None
+
+            return self.rfile.read(length)
+
         def do_POST(self) -> None:
             if self.path == "/pump":
                 if not bridge.verify_pump_auth(self.headers.get("Authorization") or ""):
@@ -335,21 +368,52 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
                 self._send_json(200, {"ok": True, "pumping": True})
                 return
 
+            if self.path == "/resend-pr":
+                if not bridge.verify_pump_auth(self.headers.get("Authorization") or ""):
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                raw_body = self._read_body()
+                if raw_body is None:
+                    return
+                try:
+                    body = json.loads(raw_body.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    self._send_json(400, {"error": "invalid JSON"})
+                    return
+                if not isinstance(body, dict):
+                    self._send_json(400, {"error": "JSON body must be an object"})
+                    return
+                pr_number = body.get("pr_number")
+                item_key = body.get("item_key")
+                event_key = body.get("event_key")
+                if (
+                    type(pr_number) is not int
+                    or not isinstance(item_key, str)
+                    or not item_key.strip()
+                    or (event_key is not None and (not isinstance(event_key, str) or not event_key.strip()))
+                ):
+                    self._send_json(400, {"error": "Expected pr_number (int), item_key (str), and optional event_key."})
+                    return
+                try:
+                    status, resp = bridge.resend_github_pr(
+                        pr_number=pr_number,
+                        item_key=item_key.strip(),
+                        event_key=event_key.strip() if event_key is not None else None,
+                    )
+                except Exception:
+                    LOG.exception("unhandled error in /resend-pr handler")
+                    self._send_json(500, {"error": "internal_error"})
+                    return
+                self._send_json(status, resp)
+                return
+
             if self.path != "/hook":
                 self._send_json(404, {"error": "not found"})
                 return
 
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                self._send_json(400, {"error": "bad content-length"})
+            raw_body = self._read_body()
+            if raw_body is None:
                 return
-
-            if length < 0 or length > MAX_BODY_BYTES:
-                self._send_json(413, {"error": "payload too large"})
-                return
-
-            raw_body = self.rfile.read(length)
             try:
                 status, body = bridge.handle_webhook_request(dict(self.headers.items()), raw_body)
             except Exception:
