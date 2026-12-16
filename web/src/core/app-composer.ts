@@ -1,4 +1,4 @@
-
+import { SendUnconfirmed } from "./api";
 
 import { agentInput, outgoing, submission, type AgentInput, type Answer, type Prompt } from "./composer";
 import { recallOrder, recordSent, type HistoryEntry } from "./history";
@@ -20,6 +20,7 @@ import {
 } from "./app-types";
 import type { App } from "./app";
 
+type ActionResult = boolean | "unconfirmed";
 type Draft = { text: string; picks: SkillPick[]; from?: string };
 type MovedDraft = Draft & { from: string; mirrorBefore?: string | null };
 
@@ -247,14 +248,19 @@ export class AppComposer {
     this.update(sessionId, { draftRev: this.input(sessionId).draftRev + 1 });
   }
 
-  /** Runs one chat action. A failure shows the server's text in the banner; only Retry runs it again. */
-  async act(sessionId: string, busy: Partial<Input>, idle: Partial<Input>, run: () => Promise<void>, retry: () => void): Promise<boolean> {
+  async act(sessionId: string, busy: Partial<Input>, idle: Partial<Input>, run: () => Promise<void>, retry: () => void): Promise<ActionResult> {
     this.update(sessionId, { ...busy, banner: null });
     try {
       await run();
       this.update(sessionId, idle);
       return true;
     } catch (err) {
+      if ((busy.busy === "send" || busy.answering) && err instanceof SendUnconfirmed) {
+        this.update(sessionId, idle);
+        this.app.notice(err.message, true);
+        return "unconfirmed";
+      }
+
       this.update(sessionId, { ...idle, banner: { text: message(err), retry } });
       return false;
     }
@@ -272,8 +278,9 @@ export class AppComposer {
       onRewrite: (next: string) => void;
       beforeSend?: () => void;
     },
-  ): Promise<boolean> {
+  ): Promise<ActionResult> {
     const out = await toSend(text, provider, list, () => this.menuCommands(sessionId), picks);
+
     if (out.list !== list) {
       hooks.onList(out.list);
       // The owner typed while pi listed its skills, so this send is stale.
@@ -289,14 +296,14 @@ export class AppComposer {
     return this.send(sessionId, out.text, picks.length ? text : out.text);
   }
 
-  /** Types `text` into the chair. Clear only the source draft, which can differ after a skill moves.
-   *  `owner` is false for text that code composes, which stays out of the prompt history. */
-  async send(sessionId: string, text: string, draftText = text, owner = true): Promise<boolean> {
+  /** Record only owner text. A skill rewrite can differ from the source draft. */
+  async send(sessionId: string, text: string, draftText = text, owner = true): Promise<ActionResult> {
     const chair = this.chair(sessionId);
     const st = this.input(sessionId);
     const out = outgoing(text);
     // A send typed while Up and C-u presses run would be cut or garbled.
     if (!out || st.busy !== "idle" || chair.disabled) return false;
+
     const typed = submission(out);
     const chat = this.app.chats.get(sessionId);
     const ok = await this.act(
@@ -306,7 +313,8 @@ export class AppComposer {
       () => this.app.api.action("/api/chat/send", { ...this.target(sessionId), text: typed }),
       () => void this.send(sessionId, text, draftText, owner),
     );
-    if (!ok) return false;
+    if (ok !== true) return ok;
+
     if (chat) chat.typed = [...chat.typed, { text: typed }].slice(-TYPED_CAP);
     // The owner's words, before a pi skill moved to the front.
     if (owner) this.recordHistory(sessionId, outgoing(draftText) ?? out);
@@ -379,8 +387,8 @@ export class AppComposer {
       () => this.app.api.action("/api/chat/answer", { ...this.target(sessionId), prompt_id: prompt.id, ...body }),
       () => void this.answer(sessionId, prompt, answer),
     );
-    // The card stays busy until the next snapshot drops this prompt.
-    if (!ok) this.update(sessionId, { answering: null });
+    // Keep a possibly sent answer locked until the prompt goes away.
+    if (ok === false) this.update(sessionId, { answering: null });
   }
 
   dismissBanner(sessionId: string) {

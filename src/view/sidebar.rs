@@ -105,15 +105,16 @@ pub fn sections(
         }
     }
 
-    mark_standalone_chats(tree, &mut sections, open_only.as_deref());
+    mark_chat_rows(tree, &mut sections, open_only.as_deref());
     sections
 }
 
-fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Option<&str>) {
+fn mark_chat_rows(tree: &Tree, sections: &mut [Section], open_only: Option<&str>) {
     let shown: Vec<_> = sections
         .iter_mut()
         .filter(|s| s.expanded || s.folder)
         .collect();
+
     let mut represented: BTreeSet<_> = shown
         .iter()
         .flat_map(|s| &s.rows)
@@ -146,7 +147,9 @@ fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Optio
             continue;
         }
 
-        row.stands_for_workspace = true;
+        // A branch group shows its primary's marks, not those of the other checkouts.
+        row.stands_for_workspace = row.parent_id.is_none();
+
         for mark in [
             workspace.missing.then_some("folder missing"),
             workspace.mark.as_deref(),
@@ -188,6 +191,14 @@ pub fn chat_catalog(
 
 fn has_workspace_row(chats: usize) -> bool {
     chats >= 2
+}
+
+fn primary_workspace<'a>(group: &[Item<'a>], fallback: &'a Workspace) -> &'a Workspace {
+    group
+        .iter()
+        .map(|(ws, _)| *ws)
+        .find(|ws| !ws.detached)
+        .unwrap_or(fallback)
 }
 
 /// Newest start first, so a new message does not move a row (ADR 0176).
@@ -419,6 +430,31 @@ impl<'a> Projection<'a> {
         all
     }
 
+    fn group_key<'b>(project: &Project, w: &'b Workspace) -> GroupKey<'b> {
+        let Some(branch) = w.branch.as_deref() else {
+            return GroupKey::Path(&w.path);
+        };
+        if w.missing || w.removed || w.hub_main {
+            return GroupKey::Path(&w.path);
+        }
+
+        if let Some(meta) = &w.pr_meta {
+            if meta.is_cross_repository {
+                return GroupKey::Fork(&meta.repo, meta.pr, branch);
+            }
+            if meta.is_default_branch {
+                return GroupKey::DefaultReview(branch);
+            }
+        }
+
+        // A clone without origin/HEAD may have a remote default other than main or master.
+        if project.default_branch.as_deref() == Some(branch) {
+            GroupKey::Path(&w.path)
+        } else {
+            GroupKey::Branch(branch)
+        }
+    }
+
     fn grouped_rows(
         &self,
         project: &Project,
@@ -426,57 +462,64 @@ impl<'a> Projection<'a> {
         active: &[Item<'_>],
         out: &mut Vec<SidebarRow>,
     ) {
-        let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        let mut groups: BTreeMap<GroupKey<'_>, Vec<_>> = BTreeMap::new();
         for &(w, c) in active {
-            groups.entry(&w.path).or_default().push((w, c));
+            groups
+                .entry(Self::group_key(project, w))
+                .or_default()
+                .push((w, c));
         }
 
-        let mut shown_groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        let mut shown_groups: BTreeMap<GroupKey<'_>, Vec<_>> = BTreeMap::new();
         for &(w, chat) in shown {
+            let key = Self::group_key(project, w);
             if groups
-                .get(w.path.as_str())
+                .get(&key)
                 .is_some_and(|chats| has_workspace_row(chats.len()))
             {
-                shown_groups.entry(&w.path).or_default().push((w, chat));
+                shown_groups.entry(key).or_default().push((w, chat));
             }
         }
 
         // A chat that shows only because it is open joins its worktree's group in start order,
         // but the workspace row stays where its active chats put it (ADR 0176).
         // A group with only that chat in view gets no workspace row, so the chat is a plain row.
-        let mut anchors: BTreeMap<&str, &str> = BTreeMap::new();
-        for (&path, chats) in &shown_groups {
+        let mut anchors: BTreeMap<GroupKey<'_>, &str> = BTreeMap::new();
+        for (key, chats) in &shown_groups {
             if let Some((_, anchor)) = chats
                 .iter()
                 .find(|(w, c)| !self.shows_only_because_open(project, w, c))
             {
-                anchors.insert(path, &anchor.key);
+                anchors.insert(key.clone(), &anchor.key);
             }
         }
 
         for &(w, chat) in shown {
+            let key = Self::group_key(project, w);
             let Some(group) = groups
-                .get(w.path.as_str())
+                .get(&key)
                 .filter(|group| has_workspace_row(group.len()))
-                .filter(|_| anchors.contains_key(w.path.as_str()))
+                .filter(|_| anchors.contains_key(&key))
             else {
                 self.chat_rows(w, chat, None, out);
                 continue;
             };
 
-            if anchors.get(w.path.as_str()) != Some(&chat.key.as_str()) {
+            if anchors.get(&key) != Some(&chat.key.as_str()) {
                 continue;
             }
-            if let Some(shown) = shown_groups.remove(w.path.as_str()) {
-                let row = self.workspace_row(project, w, group);
-                let expanded = row.expanded;
-                out.push(row);
-                if expanded {
-                    for (_, chat) in shown {
-                        self.chat_rows(w, chat, Some(w.path.as_str()), out);
-                    }
-                }
+            if let Some(shown) = shown_groups.remove(&key) {
+                let primary = primary_workspace(group, w);
+                self.workspace_rows(project, primary, group, &shown, out);
             }
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum GroupKey<'a> {
+    DefaultReview(&'a str),
+    Fork(&'a str, u64, &'a str),
+    Branch(&'a str),
+    Path(&'a str),
 }

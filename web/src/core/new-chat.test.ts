@@ -9,6 +9,7 @@ import type { TreeView } from "./nav";
 import { folderFacts } from "./nav-fixtures";
 
 const tree = {
+  revision: "rev-1",
   sections: [],
   projects: [{ path: "/hub", title: "hub", folder: false }, { path: "/notes", title: "notes", folder: true }],
   workspaces: { "/hub/wt/main": folderFacts("/hub", "main", { startsChatWorktree: true }), "/hub/wt/fix": folderFacts("/hub", "fix"), "/notes": folderFacts("/notes", "notes") },
@@ -20,7 +21,7 @@ const stub = <T extends object>(extra: T) => ({
   draft: { tree },
   state: { tree, workspace: "/hub/wt/fix", openId: null },
   notice: (_text: string) => {},
-  composing: { draft: () => "", setDraft: () => {}, replaceDraft: () => {} },
+  composing: { draft: () => "", setDraft: () => {}, replaceDraft: () => {}, chair: () => ({ unreachable: false, disabled: null }) },
   ...extra,
 });
 
@@ -43,8 +44,12 @@ describe("new chat composer", () => {
           return Promise.resolve();
         },
       },
-      actions: { openNew: (session: string, shouldOpen: () => boolean) => Promise.resolve(void calls.push(`open ${session} ${shouldOpen()}`)) },
+      actions: { openNew: (session: string, shouldOpen: () => boolean) => {
+        calls.push(`open ${session} ${shouldOpen()}`);
+        return Promise.resolve(true);
+      } },
       composing: {
+        chair: () => ({ disabled: null }),
         draft: () => "",
         setDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
         replaceDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
@@ -107,7 +112,10 @@ describe("new chat composer", () => {
     const app = stub({
       notice: (text: string) => calls.push(`notice ${text}`),
       api: { post: async () => ({ start: "s1" }), action: async (path: string) => void calls.push(path) },
-      actions: { openNew: async (session: string) => void calls.push(`open ${session}`) },
+      actions: { openNew: (session: string) => {
+        calls.push(`open ${session}`);
+        return Promise.resolve(true);
+      } },
       composing: {
         draft: () => "",
         setDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
@@ -146,7 +154,7 @@ describe("new chat composer", () => {
     const drafts: string[] = [];
     const app = stub({
       api: { post: () => post, image: () => upload, action: async (_path: string, body: { text: string }) => void sent.push(body.text) },
-      actions: { openNew: async () => {} },
+      actions: { openNew: () => Promise.resolve(true) },
       composing: {
         draft: () => "",
         setDraft: (_session: string, text: string) => void drafts.push(text),
@@ -189,12 +197,17 @@ describe("new chat composer", () => {
     let resolveTree = () => {};
     const treeRead = new Promise<void>((resolve) => { resolveTree = resolve; });
     const opened: string[] = [];
-
+    const notices: string[] = [];
+    let reads = 0;
+    let reachable = false;
 
     const app = stub({
+      composing: { chair: () => ({ unreachable: !reachable }) },
+      notice: (text: string) => notices.push(text),
+      revision: tree.revision,
       api: { post: async () => ({ start: "s1" }) },
       navigation: {
-        refreshSnapshot: () => treeRead,
+        readListing: () => { reads++; return treeRead; },
         openChat: (id: string) => {
           opened.push(id);
           app.navSeq++;
@@ -209,8 +222,11 @@ describe("new chat composer", () => {
 
     const done = chats.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "chat-9" });
     app.navigation.openChat("other");
+    reachable = true;
     resolveTree();
     await done;
+    expect(notices).toEqual([]);
+    expect(reads).toBe(1);
     expect(opened).toEqual(["other"]);
   });
 
@@ -307,9 +323,10 @@ describe("new chat composer", () => {
     const app = stub({
       api: { post: async () => ({ start: "s1" }), action: async (_path: string, body: { text: string }) => void calls.push(`send ${body.text}`) },
       actions: {
-        openNew: async () => {
+        openNew: () => {
           calls.push(`start shown ${chats.shown()?.id}`);
           chats.setDraft("s1", "Typed while it opens");
+          return Promise.resolve(true);
         },
       },
       composing: {
@@ -330,7 +347,7 @@ describe("new chat composer", () => {
     const drafts: string[] = [];
     const app = stub({
       api: { post: async () => ({ start: "s1" }), action: async () => {} },
-      actions: { openNew: async () => {} },
+      actions: { openNew: () => Promise.resolve(true) },
       composing: {
         draft: () => "",
         setDraft: (_session: string, text: string) => void drafts.push(text),
@@ -354,7 +371,7 @@ describe("new chat composer", () => {
     let release = () => {};
     const app = stub({
       api: { post: async () => ({ start: "s1" }), action: async (_path: string, body: { text: string }) => void sent.push(body.text) },
-      actions: { openNew: () => new Promise<void>((done) => (release = done)) },
+      actions: { openNew: () => new Promise<boolean>((done) => { release = () => done(true); }) },
     });
     const chats = new NewChat(app as unknown as App);
     await chats.start("/hub/wt/main", "Fix it", { kind: "new" }, { run: null });

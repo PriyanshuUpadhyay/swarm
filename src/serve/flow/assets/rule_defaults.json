@@ -1,0 +1,14 @@
+{
+  "max_concurrent_chats": 3,
+  "debounce_secs": 60,
+  "debounce_max_secs": 300,
+  "ignore_head_branches": [
+    "develop",
+    "main",
+    "master"
+  ],
+  "ignore_title_patterns": [
+    "^FF to ",
+    "^Release\\b"
+  ]
+}

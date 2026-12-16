@@ -1,7 +1,7 @@
 //! Setup row projection and prefill payload for `GET /api/flow/setup`.
 
 use super::FlowEnv;
-use super::config::{FlowConfig, effective_composio_project, load_config};
+use super::config::{FlowConfig, effective_composio_project, is_draft_dm_channel, load_config};
 use super::install::{LISTENER_LABEL, PROMPT_FILES, bridge_assets_current};
 use super::probe::{
     ComposioCliState, probe_bridge_health, probe_composio_cli, probe_gh_user,
@@ -21,6 +21,8 @@ pub(in crate::serve::flow) struct SetupPrefill {
     pub(in crate::serve::flow) slack_role: String,
     pub(in crate::serve::flow) linear_role: String,
     pub(in crate::serve::flow) github_role: String,
+    pub(in crate::serve::flow) monitor_role: String,
+    pub(in crate::serve::flow) max_concurrent_chats: u32,
     pub(in crate::serve::flow) slack_enabled: bool,
     pub(in crate::serve::flow) slack_team_id: String,
     pub(in crate::serve::flow) slack_workspace_url: String,
@@ -32,13 +34,23 @@ pub(in crate::serve::flow) struct SetupPrefill {
     pub(in crate::serve::flow) github_username: String,
     pub(in crate::serve::flow) github_trigger_on_review_requested: bool,
     pub(in crate::serve::flow) github_trigger_on_assigned: bool,
+    pub(in crate::serve::flow) github_ignore_drafts: bool,
+    pub(in crate::serve::flow) github_ignore_release_prs: bool,
+    pub(in crate::serve::flow) github_debounce_secs: u64,
     pub(in crate::serve::flow) github_poll_interval_secs: u64,
     pub(in crate::serve::flow) linear_enabled: bool,
     pub(in crate::serve::flow) linear_team_id: String,
     pub(in crate::serve::flow) linear_label_id: String,
     pub(in crate::serve::flow) linear_label_name: String,
     pub(in crate::serve::flow) linear_poll_interval_secs: u64,
+    pub(in crate::serve::flow) monitor_enabled: bool,
+    pub(in crate::serve::flow) monitor_channel_ids: String,
+    pub(in crate::serve::flow) monitor_include_patterns: String,
+    pub(in crate::serve::flow) monitor_exclude_patterns: String,
+    pub(in crate::serve::flow) monitor_reply_in_thread: bool,
+    pub(in crate::serve::flow) monitor_poll_interval_secs: u64,
     pub(in crate::serve::flow) prompts_dir: String,
+    pub(in crate::serve::flow) prompt_files: Vec<String>,
 }
 
 fn row_json(
@@ -171,20 +183,20 @@ fn workspace_row(cfg: &FlowConfig, config_err: Option<&str>) -> (bool, Value) {
         );
     }
 
-    let ws_ok = !cfg.swarm.project_cwd.trim().is_empty()
-        && Path::new(&cfg.swarm.project_cwd).is_dir()
-        && !cfg.github.repo.trim().is_empty();
+    let ws_ok = cfg.has_workspace() && Path::new(&cfg.swarm.project_cwd).is_dir();
 
     if ws_ok {
         let detail = format!(
-            "{} · {} ({}) · roles {}/{}/{}",
+            "{} · {} ({}) · roles {}/{}/{}/{}",
             cfg.github.repo,
             cfg.swarm.project_cwd,
             cfg.github.base_branch,
             cfg.swarm.roles.slack_mention,
+            cfg.swarm.roles.slack_monitor,
             cfg.swarm.roles.linear,
             cfg.swarm.roles.github_pr
         );
+
         return (
             true,
             row_json("workspace", TITLE, "ok", detail, ("workspace", "Edit")),
@@ -214,7 +226,7 @@ fn slack_row(cfg: &FlowConfig) -> (bool, Value) {
 
     let ok = !cfg.slack.team_id.is_empty()
         && !cfg.slack.user_id.is_empty()
-        && !cfg.slack.draft_dm_channel_id.is_empty();
+        && is_draft_dm_channel(&cfg.slack.draft_dm_channel_id);
 
     if ok {
         let detail = format!(
@@ -326,8 +338,65 @@ fn linear_row(cfg: &FlowConfig) -> Value {
     )
 }
 
+fn monitor_row(cfg: &FlowConfig) -> Value {
+    const TITLE: &str = "7. Monitoring channels (optional)";
+    let poll = cfg.monitor_poll_interval_secs;
+    if !cfg.monitor.enabled {
+        return row_json(
+            "monitor",
+            TITLE,
+            "ok",
+            format!("Optional · disabled (polls Slack alert channels every {poll} s via Composio)"),
+            ("monitor", "Enable"),
+        );
+    }
+
+    if cfg.monitor.channel_ids.is_empty() {
+        return row_json(
+            "monitor",
+            TITLE,
+            "needs_action",
+            "Enabled, but no Slack monitoring channel ID is configured",
+            ("monitor", "Configure"),
+        );
+    }
+
+    if !cfg.slack.deliver_to_draft_dm || !is_draft_dm_channel(&cfg.slack.draft_dm_channel_id) {
+        let detail = if cfg.slack.deliver_to_draft_dm {
+            "Set up private replies, errors and input requests in Slack mentions & self-DM."
+        } else {
+            "Private replies are off. Set slack.deliver_to_draft_dm to true in config.json"
+        };
+
+        return row_json(
+            "monitor",
+            TITLE,
+            "needs_action",
+            detail,
+            ("monitor", "Edit"),
+        );
+    }
+
+    let mode = if cfg.monitor.reply_in_thread {
+        "auto-replies in thread"
+    } else {
+        "self-DM only"
+    };
+
+    row_json(
+        "monitor",
+        TITLE,
+        "ok",
+        format!(
+            "Channels {} · {mode} ({poll} s poll)",
+            cfg.monitor.channel_ids.join(", ")
+        ),
+        ("monitor", "Edit"),
+    )
+}
+
 fn prompts_row(prompts_dir: &Path) -> Value {
-    const TITLE: &str = "7. Multi-agent prompts";
+    const TITLE: &str = "8. Multi-agent prompts";
     let missing: Vec<&str> = PROMPT_FILES
         .iter()
         .filter(|(name, _)| !prompts_dir.join(name).is_file())
@@ -340,7 +409,7 @@ fn prompts_row(prompts_dir: &Path) -> Value {
             TITLE,
             "ok",
             format!(
-                "Editable Flow Lead and Chair -> Coder -> Checker -> Reviewer prompts in {}",
+                "Editable Chair -> Coder -> Checker -> Reviewer prompts in {}",
                 prompts_dir.display()
             ),
             ("prompts", "Manage"),
@@ -362,7 +431,7 @@ fn bridge_row(
     probes: &LiveProbes,
     ready_to_install: bool,
 ) -> Value {
-    const TITLE: &str = "8. Bridge & listener";
+    const TITLE: &str = "9. Bridge & listener";
     let current = bridge_assets_current(&env.bridge_dir);
 
     if probes.bridge_ok && (!cfg.slack.enabled || probes.listener_ok) && current {
@@ -433,6 +502,8 @@ fn build_prefill(
         slack_role: cfg.swarm.roles.slack_mention.clone(),
         linear_role: cfg.swarm.roles.linear.clone(),
         github_role: cfg.swarm.roles.github_pr.clone(),
+        monitor_role: cfg.swarm.roles.slack_monitor.clone(),
+        max_concurrent_chats: cfg.swarm.max_concurrent_chats,
 
         slack_enabled: cfg.slack.enabled,
         slack_team_id: cfg.slack.team_id.clone(),
@@ -446,6 +517,9 @@ fn build_prefill(
         github_username,
         github_trigger_on_review_requested: cfg.github.trigger_on_review_requested,
         github_trigger_on_assigned: cfg.github.trigger_on_assigned,
+        github_ignore_drafts: cfg.github.ignore_drafts,
+        github_ignore_release_prs: cfg.github.ignore_release_prs,
+        github_debounce_secs: cfg.github.debounce_secs,
         github_poll_interval_secs: cfg.github_poll_interval_secs,
 
         linear_enabled: cfg.linear.enabled,
@@ -453,7 +527,19 @@ fn build_prefill(
         linear_label_id: cfg.linear.label_id.clone(),
         linear_label_name: cfg.linear.label_name.clone(),
         linear_poll_interval_secs: cfg.linear_poll_interval_secs,
+
+        monitor_enabled: cfg.monitor.enabled,
+        monitor_channel_ids: cfg.monitor.channel_ids.join(", "),
+        monitor_include_patterns: cfg.monitor.include_patterns.join(", "),
+        monitor_exclude_patterns: cfg.monitor.exclude_patterns.join(", "),
+        monitor_reply_in_thread: cfg.monitor.reply_in_thread,
+        monitor_poll_interval_secs: cfg.monitor_poll_interval_secs,
+
         prompts_dir: prompts_dir.to_string_lossy().into_owned(),
+        prompt_files: PROMPT_FILES
+            .iter()
+            .map(|(name, _)| (*name).into())
+            .collect(),
     }
 }
 
@@ -503,6 +589,7 @@ pub(in crate::serve::flow) fn read_setup(env: &FlowEnv) -> Value {
             row_slack,
             github_row(&cfg, probes.gh_login.as_deref()),
             linear_row(&cfg),
+            monitor_row(&cfg),
             prompts_row(&prompts_dir),
             bridge_row(env, &cfg, &probes, ready_to_install),
         ],

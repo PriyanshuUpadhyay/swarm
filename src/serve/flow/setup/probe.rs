@@ -92,7 +92,7 @@ pub(in crate::serve::flow) fn nudge_bridge_pump(host: &str, port: u16, token: &s
 }
 
 pub(in crate::serve::flow) fn probe_launchd_running(label: &str) -> bool {
-    let target = format!("{}/{label}", swarm::hud::domain());
+    let target = swarm::hud::service_target_for(label);
     match run_cmd(
         "/bin/launchctl",
         &["print", &target],

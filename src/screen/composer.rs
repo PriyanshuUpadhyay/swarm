@@ -27,19 +27,70 @@ pub fn claude_composer(rows: &str) -> Option<String> {
         .take_while(|line| !rule(line))
         .map(|line| line.trim())
         .collect();
-    Some(text.join(" ").trim_start_matches('❯').trim().to_string())
+    // Only the first marker belongs to the prompt; the next can be typed input.
+    Some(text.join(" ").strip_prefix('❯')?.trim().to_string())
 }
 
-/// The text in Codex's composer: the last `›` row and the rows under it, joined. Codex draws the
-/// composer under every turn, so the last `›` row is the composer, not a sent message. None until
-/// it is drawn. The pattern comes from Codex's source, not a real capture (todo.md).
+/// Codex draws `›` in the first column under every turn. An indented `›` on a wrapped row
+/// belongs to the input, so join it with the text after the last unindented marker.
+/// None until it is drawn or while a question uses `›` as its choice cursor, even when the
+/// pane clips the first choice and `prompt` cannot read the menu.
 pub fn codex_composer(rows: &str) -> Option<String> {
+    if super::codex_question_open(rows) {
+        return None;
+    }
     let lines: Vec<&str> = rows.trim_end().lines().collect();
-    let top = lines
-        .iter()
-        .rposition(|line| line.trim_start().starts_with('›'))?;
+    let top = lines.iter().rposition(|line| line.starts_with('›'))?;
     let text: Vec<&str> = lines[top..].iter().map(|line| line.trim()).collect();
     Some(text.join(" ").trim_start_matches('›').trim().to_string())
+}
+
+/// Retry Enter only when the visible Codex input still matches the entire unsent draft.
+/// A question with no choices can be Waiting without a parsed menu.
+pub fn codex_holds_draft(screen: &str, text: &str) -> bool {
+    let state = super::screen_state(Provider::Codex, screen);
+    !matches!(state, Some(crate::agent_state::AgentState::Waiting { .. }))
+        && !super::codex_question_open(screen)
+        && codex_draft_matches(codex_input_rows(screen), text)
+}
+
+fn codex_status_row(row: &str) -> bool {
+    row.starts_with("? for shortcuts")
+        || (row.starts_with("GPT-") && row.contains(" · "))
+        || row
+            .strip_suffix("% context left")
+            .is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+/// Codex separates its status rows from the draft with a blank line. An unknown footer
+/// stays in the comparison rather than discarding what could be a different draft.
+fn codex_input_rows(screen: &str) -> &str {
+    let mut rows = screen.trim_end();
+    while let Some((above, row)) = rows.rsplit_once('\n') {
+        if !codex_status_row(row.trim()) {
+            break;
+        }
+        if above.trim_end_matches([' ', '\t', '\r']).ends_with('\n') {
+            return above;
+        }
+        rows = above;
+    }
+    screen
+}
+
+/// Unlike holds, require the entire last input, not a substring such as a menu digit.
+/// Compare row by row so a wrap can split a word without losing spaces inside a row.
+fn codex_draft_matches(rows: &str, mut text: &str) -> bool {
+    for row in rows.lines().rev() {
+        if let Some(first) = row.strip_prefix('›') {
+            return !first.trim().is_empty() && first.trim() == text.trim();
+        }
+        let Some(rest) = text.trim_end().strip_suffix(row.trim()) else {
+            return false;
+        };
+        text = rest;
+    }
+    false
 }
 
 /// True when Codex draws its input box in the bottom `ROWS` rows and no question box holds the
@@ -48,7 +99,7 @@ pub fn codex_composer(rows: &str) -> Option<String> {
 pub fn codex_input_ready(rows: &str) -> bool {
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let bottom = lines[lines.len().saturating_sub(super::ROWS)..].join("\n");
-    prompt(&bottom).is_none() && codex_composer(&bottom).is_some()
+    codex_composer(&bottom).is_some()
 }
 
 /// The text in AGY's input box: the `>` row and any wrapped rows between its `─` rules.

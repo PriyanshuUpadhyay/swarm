@@ -31,12 +31,27 @@ const PACKAGE_HOSTS: &[&str] = &[
 /// Internal launch option for a new linked chair with no model to carry forward.
 pub const CLI_DEFAULT_MODEL_FLAG: &str = "--cli-default-model";
 
+/// No owner folder pick (ADR 0043).
+pub const AUTOMATED_FLAG: &str = "--automated";
+
 pub fn argv(
     agent_id: &str,
     role: &str,
     resolved: &crate::config::Runner,
     swarm_home: &str,
     cwd: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    argv_with_pty_host(agent_id, role, resolved, swarm_home, cwd, None)
+}
+
+/// An app-initiated worker replacement has no inherited chair socket.
+pub fn argv_with_pty_host(
+    agent_id: &str,
+    role: &str,
+    resolved: &crate::config::Runner,
+    swarm_home: &str,
+    cwd: &std::path::Path,
+    host: Option<&str>,
 ) -> Result<Vec<String>, String> {
     launch_argv(
         agent_id,
@@ -45,6 +60,7 @@ pub fn argv(
         swarm_home,
         cwd,
         Some(&resolved.model),
+        host,
     )
 }
 
@@ -55,7 +71,7 @@ pub fn argv_with_cli_default(
     swarm_home: &str,
     cwd: &std::path::Path,
 ) -> Result<Vec<String>, String> {
-    launch_argv(agent_id, role, resolved, swarm_home, cwd, None)
+    launch_argv(agent_id, role, resolved, swarm_home, cwd, None, None)
 }
 
 fn launch_argv(
@@ -65,6 +81,7 @@ fn launch_argv(
     swarm_home: &str,
     cwd: &std::path::Path,
     model: Option<&str>,
+    host: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let provider = resolved.provider;
     let effort = resolved.effort.as_str();
@@ -202,6 +219,7 @@ fn launch_argv(
                             );
                         }
                     }
+
                     // A seat's reply rings its chair with `tmux -L swarm` on a tmux host, or through
                     // a PTY host's socket (ADR 0131), and the sandbox refuses every AF_UNIX socket
                     // that it does not name.
@@ -212,10 +230,12 @@ fn launch_argv(
                     let chair_session = (agent_id == "orchestrator")
                         .then(|| std::env::var("SWARM_SESSION_ID").ok())
                         .flatten();
-                    let host = std::env::var("SWARM_PTY_HOST").ok();
-                    if let Some(pty) = pty_socket(host.as_deref(), chair_session.as_deref(), uid) {
+                    let inherited = std::env::var("SWARM_PTY_HOST").ok();
+                    let host = host.or(inherited.as_deref());
+                    if let Some(pty) = pty_socket(host, chair_session.as_deref(), uid) {
                         sockets += &format!(r#",{}="allow""#, quote(&pty));
                     }
+
                     let builds = role.starts_with("code.") || role == "build" || role == "checker";
                     // uv's default cache is outside the writable roots, so uv cannot lock it.
                     if builds {
@@ -390,33 +410,8 @@ pub fn extra_args(
     Ok(extra.to_vec())
 }
 
-/// Where a Claude child runs and the args that go with it. Claude files a transcript under its
-/// cwd and has no way to move it, so a child runs from a pool dir under the caller's tree to stay
-/// out of the caller's /resume picker; `--add-dir` gives it the tree back. Its session id takes a
-/// reserved prefix so tools can tell a worker transcript apart. A resuming child keeps its cwd,
-/// because its transcript already lives under the original one.
-pub fn claude_child(
-    agent_id: &str,
-    cwd: &std::path::Path,
-    extra: &[String],
-    session_id: &uuid::Uuid,
-) -> (std::path::PathBuf, Vec<String>) {
-    const RESUME: &[&str] = &["-r", "--resume", "-c", "--continue", "--fork-session"];
-    if has_flag(extra, RESUME) {
-        return (cwd.to_path_buf(), extra.to_vec());
-    }
-    let mut args = Vec::new();
-    if !has_flag(extra, &["--session-id"]) {
-        let id = session_id.to_string();
-        args.extend(["--session-id".to_string(), format!("aaaaaaaa{}", &id[8..])]);
-        if !has_flag(extra, &["-n", "--name"]) {
-            args.extend(["-n".to_string(), agent_id.to_string()]);
-        }
-    }
-    args.extend_from_slice(extra);
-    args.extend(["--add-dir".to_string(), cwd.to_string_lossy().into_owned()]);
-    (cwd.join(".herdr").join("workers"), args)
-}
+mod claude_child;
+pub use claude_child::claude_child;
 
 /// The git dir and common dir of the repo at canonical `cwd`, when its git dir is outside `cwd`.
 fn outside_git_dirs(cwd: &std::path::Path) -> Option<(String, String)> {

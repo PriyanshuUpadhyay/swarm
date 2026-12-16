@@ -2,6 +2,68 @@
 use super::*;
 
 const AGY_CACHE_HOME: &str = "agy";
+const GEMINI: &str = "Gemini";
+const CLAUDE_GPT: &str = "Claude & GPT";
+
+/// A profile probe shares one AGY login and at most one refresh across all runners.
+#[derive(Default)]
+pub struct AgyQuota {
+    meters: Option<Vec<UsageMeter>>,
+    refreshed: bool,
+}
+
+impl AgyQuota {
+    const FIVE_HOURS: i64 = 5 * 60;
+    const WEEK: i64 = 7 * 24 * 60;
+
+    pub fn period(meter: &UsageMeter) -> &'static str {
+        match meter.window_minutes {
+            Some(Self::FIVE_HOURS) => " 5h",
+            Some(Self::WEEK) => " weekly",
+            _ => "",
+        }
+    }
+
+    pub fn group(model: &str) -> Option<&'static str> {
+        match model.split('-').next()? {
+            "gemini" => Some(GEMINI),
+            "claude" | "gpt" => Some(CLAUDE_GPT),
+            _ => None,
+        }
+    }
+
+    pub fn limiting_window(&mut self, model: &str, deadline: Instant) -> Option<&UsageMeter> {
+        let group = Self::group(model)?;
+        let meters = self.meters.get_or_insert_with(|| read_agy(now_seconds()));
+        let current = |meter: &UsageMeter| {
+            meter.state == "fresh"
+                && meter
+                    .reset_time_seconds
+                    .is_none_or(|reset| reset > now_seconds())
+        };
+
+        let mut windows = meters
+            .iter()
+            .filter(|meter| meter.label == group)
+            .peekable();
+        if !self.refreshed
+            && Instant::now() < deadline
+            && (windows.peek().is_none() || windows.any(|meter| !current(meter)))
+        {
+            self.refreshed = true;
+            if let Ok(usage) = refresh(deadline, true)
+                && usage.meters.iter().any(|meter| meter.state == "fresh")
+            {
+                *meters = usage.meters;
+            }
+        }
+
+        meters
+            .iter()
+            .filter(|meter| meter.label == group && current(meter))
+            .max_by_key(|meter| meter.used_pct)
+    }
+}
 
 fn agy_installed() -> bool {
     std::env::var_os("SWARM_AGY_CMD").is_some_and(|cmd| !cmd.is_empty())
@@ -71,10 +133,39 @@ fn agy_empty_meter() -> Vec<UsageMeter> {
 }
 
 pub fn refresh_agy(deadline: Instant) -> Result<Usage, String> {
+    refresh(deadline, false)
+}
+
+fn refresh(deadline: Instant, probing: bool) -> Result<Usage, String> {
     let path = cache::cache_path(Provider::Agy)?;
     let previous = read_agy(now_seconds());
     let meters = match fresh_agy(deadline) {
-        Ok(meters) => meters,
+        Ok(mut meters) => {
+            // A partial reply must not erase a still-current weekly limit from the cache.
+            for old in previous {
+                if old.state != "fresh"
+                    || old.used_pct.is_none()
+                    || old
+                        .reset_time_seconds
+                        .is_some_and(|reset| reset <= now_seconds())
+                {
+                    continue;
+                }
+
+                let matches = |m: &UsageMeter| m.label == old.label && m.window == old.window;
+                if !meters
+                    .iter()
+                    .any(|m| matches(m) && m.state == "fresh" && m.used_pct.is_some())
+                {
+                    meters.retain(|m| !matches(m));
+                    meters.push(old);
+                }
+            }
+            meters
+        }
+
+        // A failed selection probe must not mark other, still-current windows stale.
+        Err(err) if probing => return Err(err),
         Err(_) => {
             let retained: Vec<_> = if previous.iter().any(|meter| meter.used_pct.is_some()) {
                 previous
@@ -104,6 +195,7 @@ pub fn refresh_agy(deadline: Instant) -> Result<Usage, String> {
             }
         }
     };
+
     let cache = Cache {
         accounts: vec![CachedAccount {
             home: AGY_CACHE_HOME.into(),
@@ -129,9 +221,9 @@ fn fresh_agy(deadline: Instant) -> Result<Vec<UsageMeter>, String> {
 
 fn group_label(name: &str) -> String {
     if name.eq_ignore_ascii_case("Gemini Models") {
-        "Gemini".into()
+        GEMINI.into()
     } else if name.eq_ignore_ascii_case("Claude and GPT models") {
-        "Claude & GPT".into()
+        CLAUDE_GPT.into()
     } else {
         name.into()
     }
@@ -171,8 +263,8 @@ fn agy_windows(payload: &Value, now: i64) -> Result<Vec<UsageMeter>, String> {
                 .filter(|id| !id.is_empty())
                 .map(str::to_string);
             let window_minutes = match bucket["window"].as_str() {
-                Some("5h") => Some(300),
-                Some("weekly" | "7d") => Some(10080),
+                Some("5h") => Some(AgyQuota::FIVE_HOURS),
+                Some("weekly" | "7d") => Some(AgyQuota::WEEK),
                 _ => None,
             };
             let used_pct = bucket

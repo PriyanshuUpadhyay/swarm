@@ -46,7 +46,8 @@ export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
   else if (r?.kind === "chat" && !r.archived) {
     list = chatActions(app, r.selection?.chat ?? undefined, fold);
     const path = r.selection?.workspace;
-    if (path && r.standsForWorkspace) {
+    const groupedElsewhere = r.parentId !== null && r.parentId !== path;
+    if (path && (r.standsForWorkspace || groupedElsewhere)) {
       list.push(SEP, ...workspaceActions(app, path, row, true));
     }
   } else if (r?.kind === "workspace" && (r.archived || archive)) {

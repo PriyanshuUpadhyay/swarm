@@ -2,6 +2,7 @@
 // `/api/chat/new`, which answers with a start id at once, and `chat-start` frames report each step.
 
 import { createStore } from "./store";
+import { carryDraft, sendQueued } from "./new-chat-send";
 import type { App } from "./app";
 import { firstLine, message } from "./app-types";
 import { hasPendingImage, type Draft } from "./images";
@@ -313,8 +314,7 @@ export class NewChat {
     this.set({ starts, unsent, viewing: this.state.viewing?.id === id ? null : this.state.viewing });
   }
 
-  /** A `setup` or `chat-start` frame; the promise ends when a started chat has opened and its
-   *  queued text went. It never rejects: a failure shows a notice. */
+  /** A `done` frame waits for queued sends. Failures show a notice. */
   async onFrame(event: "setup" | "chat-start", data: Record<string, unknown>): Promise<void> {
     if (event === "setup") {
       for (const start of Object.values(this.state.starts)) {
@@ -348,8 +348,7 @@ export class NewChat {
       }
       if (this.opening.has(id)) return;
       this.opening.add(id);
-      const sendError = typeof data.sendError === "string" ? data.sendError : undefined;
-      return this.opened(start, String(data.session), sendError);
+      return this.opened(start, data);
     }
 
     const words = typeof data.words === "string" ? data.words : null;
@@ -361,8 +360,7 @@ export class NewChat {
     });
   }
 
-  /** Resolves when no image upload waits in the start's box. An upload always ends by putting its
-   *  path or nothing in place of its marker, so the send never carries the marker. */
+  /** Wait for uploads to replace their markers before transferring the draft. */
   private uploaded(id: string) {
     const waits = () => hasPendingImage(this.state.starts[id]?.draft ?? "");
     return new Promise<void>((done) => {
@@ -375,29 +373,21 @@ export class NewChat {
     });
   }
 
-  /** Sends queued messages one by one; on failure, puts the unsent messages ahead of any draft. */
-  private async sendQueued(session: string, queued: string[], fallbackDraft: string) {
-    for (const [i, text] of queued.entries()) {
-      try {
-        await this.app.api.action("/api/chat/send", { session, agent: "chair", text });
-      } catch (err) {
-        const live = this.app.composing.draft(session) || fallbackDraft;
-        const kept = [...queued.slice(i), live].filter(Boolean).join("\n\n");
-        this.app.composing.replaceDraft(session, kept);
-        this.app.notice(`Your next message did not send: ${message(err)}. It is in the chat's text box.`, true);
-        return;
-      }
-    }
-  }
-
-  /** The chat runs: open it where the owner still looks at its start, keep any unsubmitted draft
-   *  in the chat's composer, and send queued messages. Text that did not send goes in the box. */
-  private async opened(start: Starting, session: string, sendError?: string) {
-    // The chat runs, but its first prompt or the issue's text did not go: nothing goes before it,
-    // and the chat's text box keeps the rest.
+  /** Carry the draft and queue even if the chat opens in the background. */
+  private async opened(start: Starting, data: Record<string, unknown>) {
+    const session = String(data.session);
+    const sendError = typeof data.sendError === "string" ? data.sendError : undefined;
+    const unconfirmed = data.sendUnconfirmed === true;
     const failed = start.steps.find((s) => s.step === "send" && s.state === "failed");
-    // The start's view stays while the tree lists the chat, so the page behind does not show.
-    await this.app.actions.openNew(session, () => this.shown()?.id === start.id).catch((err) => this.app.notice(message(err), true));
+
+    const confirmed = await this.app.actions.openNew(session, () => this.shown()?.id === start.id, {
+      startWorkspace: typeof data.workspace === "string" ? data.workspace : start.workspace ?? undefined,
+      hasQueue: () => !unconfirmed && !sendError && !failed && Object.hasOwn(this.state.starts, start.id) && this.state.starts[start.id].queued.length > 0,
+    }).catch((err) => {
+      this.app.notice(message(err), true);
+      return false;
+    });
+
     await this.uploaded(start.id);
     const now = Object.hasOwn(this.state.starts, start.id) ? this.state.starts[start.id] : start;
     const { queued, draft } = now;
@@ -412,12 +402,8 @@ export class NewChat {
       return this.app.notice(`${what} did not send: ${sendError ?? failed?.error ?? "the send failed"}.${where}`, true);
     }
 
-    if (draft) {
-      const live = this.app.composing.draft(session);
-      const carried = live ? [draft.trimEnd(), live].filter(Boolean).join("\n\n") : draft;
-      this.app.composing.replaceDraft(session, carried);
-    }
-
-    await this.sendQueued(session, queued, draft);
+    carryDraft(this.app, session, draft, unconfirmed ? queued : []);
+    if (unconfirmed) return this.app.notice("Swarm could not confirm the first prompt. Check the chat before sending again.", true);
+    await sendQueued(this.app, session, queued, draft, confirmed);
   }
 }

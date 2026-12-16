@@ -9,6 +9,7 @@ pub(in crate::serve::flow) const DEFAULT_HOST: &str = "127.0.0.1";
 pub(in crate::serve::flow) const DEFAULT_PORT: u16 = 39015;
 pub(super) const DEFAULT_LABEL_NAME: &str = "ready-for-agent";
 pub(super) const KEYCHAIN_SERVICE: &str = "swarm-flow-composio-webhook-secret";
+pub(in crate::serve::flow) const MAX_MONITOR_CHANNELS: usize = 10;
 
 pub(super) fn default_chat_role() -> String {
     "chat".into()
@@ -40,6 +41,36 @@ fn default_watcher_secs() -> u64 {
 fn default_start_timeout_secs() -> u64 {
     90
 }
+
+#[derive(Deserialize)]
+struct RuleDefaults {
+    max_concurrent_chats: u32,
+    debounce_secs: u64,
+    debounce_max_secs: u64,
+    ignore_head_branches: Vec<String>,
+    ignore_title_patterns: Vec<String>,
+}
+
+static RULE_DEFAULTS: std::sync::LazyLock<RuleDefaults> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/rule_defaults.json"))
+        .expect("valid embedded Flow routing defaults")
+});
+
+pub(super) fn default_max_concurrent_chats() -> u32 {
+    RULE_DEFAULTS.max_concurrent_chats
+}
+pub(super) fn default_pr_debounce_secs() -> u64 {
+    RULE_DEFAULTS.debounce_secs
+}
+fn default_pr_debounce_max_secs() -> u64 {
+    RULE_DEFAULTS.debounce_max_secs
+}
+fn default_ignore_head_branches() -> Vec<String> {
+    RULE_DEFAULTS.ignore_head_branches.clone()
+}
+fn default_ignore_title_patterns() -> Vec<String> {
+    RULE_DEFAULTS.ignore_title_patterns.clone()
+}
 fn default_base_branch() -> String {
     "main".into()
 }
@@ -55,6 +86,8 @@ pub(in crate::serve::flow) struct RolesConfig {
     pub(in crate::serve::flow) linear: String,
     #[serde(default = "default_chat_role")]
     pub(in crate::serve::flow) github_pr: String,
+    #[serde(default = "default_chat_role")]
+    pub(in crate::serve::flow) slack_monitor: String,
 }
 
 impl Default for RolesConfig {
@@ -63,6 +96,7 @@ impl Default for RolesConfig {
             slack_mention: default_chat_role(),
             linear: default_build_role(),
             github_pr: default_chat_role(),
+            slack_monitor: default_chat_role(),
         }
     }
 }
@@ -77,6 +111,8 @@ pub(in crate::serve::flow) struct SwarmSection {
     pub(in crate::serve::flow) project_cwd: String,
     #[serde(default = "default_start_timeout_secs")]
     pub(in crate::serve::flow) start_timeout_secs: u64,
+    #[serde(default = "default_max_concurrent_chats")]
+    pub(in crate::serve::flow) max_concurrent_chats: u32,
     #[serde(default)]
     pub(in crate::serve::flow) roles: RolesConfig,
 }
@@ -88,6 +124,7 @@ impl Default for SwarmSection {
             token_path: String::new(),
             project_cwd: String::new(),
             start_timeout_secs: default_start_timeout_secs(),
+            max_concurrent_chats: default_max_concurrent_chats(),
             roles: RolesConfig::default(),
         }
     }
@@ -171,6 +208,18 @@ pub(in crate::serve::flow) struct GithubSection {
     pub(in crate::serve::flow) trigger_on_review_requested: bool,
     #[serde(default = "default_true")]
     pub(in crate::serve::flow) trigger_on_assigned: bool,
+    #[serde(default = "default_true")]
+    pub(in crate::serve::flow) ignore_drafts: bool,
+    #[serde(default = "default_true")]
+    pub(in crate::serve::flow) ignore_release_prs: bool,
+    #[serde(default = "default_ignore_head_branches")]
+    pub(in crate::serve::flow) ignore_head_branches: Vec<String>,
+    #[serde(default = "default_ignore_title_patterns")]
+    pub(in crate::serve::flow) ignore_title_patterns: Vec<String>,
+    #[serde(default = "default_pr_debounce_secs")]
+    pub(in crate::serve::flow) debounce_secs: u64,
+    #[serde(default = "default_pr_debounce_max_secs")]
+    pub(in crate::serve::flow) debounce_max_secs: u64,
 }
 
 impl Default for GithubSection {
@@ -182,6 +231,38 @@ impl Default for GithubSection {
             username: String::new(),
             trigger_on_review_requested: default_true(),
             trigger_on_assigned: default_true(),
+            ignore_drafts: default_true(),
+            ignore_release_prs: default_true(),
+            ignore_head_branches: default_ignore_head_branches(),
+            ignore_title_patterns: default_ignore_title_patterns(),
+            debounce_secs: default_pr_debounce_secs(),
+            debounce_max_secs: default_pr_debounce_max_secs(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(in crate::serve::flow) struct MonitorSection {
+    #[serde(default)]
+    pub(in crate::serve::flow) enabled: bool,
+    #[serde(default)]
+    pub(in crate::serve::flow) channel_ids: Vec<String>,
+    #[serde(default)]
+    pub(in crate::serve::flow) include_patterns: Vec<String>,
+    #[serde(default)]
+    pub(in crate::serve::flow) exclude_patterns: Vec<String>,
+    #[serde(default = "default_true")]
+    pub(in crate::serve::flow) reply_in_thread: bool,
+}
+
+impl Default for MonitorSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            channel_ids: Vec::new(),
+            include_patterns: Vec::new(),
+            exclude_patterns: Vec::new(),
+            reply_in_thread: default_true(),
         }
     }
 }
@@ -208,6 +289,8 @@ pub(in crate::serve::flow) struct FlowConfig {
     pub(in crate::serve::flow) linear_poll_interval_secs: u64,
     #[serde(default = "default_poll_secs")]
     pub(in crate::serve::flow) github_poll_interval_secs: u64,
+    #[serde(default = "default_poll_secs")]
+    pub(in crate::serve::flow) monitor_poll_interval_secs: u64,
     #[serde(default = "default_watcher_secs")]
     pub(in crate::serve::flow) watcher_interval_secs: u64,
     #[serde(default)]
@@ -218,6 +301,8 @@ pub(in crate::serve::flow) struct FlowConfig {
     pub(in crate::serve::flow) linear: LinearSection,
     #[serde(default)]
     pub(in crate::serve::flow) github: GithubSection,
+    #[serde(default)]
+    pub(in crate::serve::flow) monitor: MonitorSection,
 }
 
 pub(in crate::serve::flow) fn default_pause_file(dir: &Path) -> PathBuf {
@@ -225,6 +310,10 @@ pub(in crate::serve::flow) fn default_pause_file(dir: &Path) -> PathBuf {
 }
 
 impl FlowConfig {
+    pub(super) fn has_workspace(&self) -> bool {
+        !self.swarm.project_cwd.trim().is_empty() && !self.github.repo.trim().is_empty()
+    }
+
     pub(in crate::serve::flow) fn default_for(env: &FlowEnv) -> Self {
         Self {
             listen_host: default_host(),
@@ -237,13 +326,17 @@ impl FlowConfig {
                 .join("prompts")
                 .to_string_lossy()
                 .into_owned(),
+
             composio_bin: detect_composio_bin(&env.home),
             composio_project: String::new(),
             gh_bin: detect_gh_bin(),
             webhook_secret_keychain_service: default_keychain_service(),
+
             linear_poll_interval_secs: default_poll_secs(),
             github_poll_interval_secs: default_poll_secs(),
+            monitor_poll_interval_secs: default_poll_secs(),
             watcher_interval_secs: default_watcher_secs(),
+
             swarm: SwarmSection {
                 api_url: env.swarm_api_url.clone(),
                 token_path: env.token_path.to_string_lossy().into_owned(),
@@ -252,6 +345,7 @@ impl FlowConfig {
             slack: SlackSection::default(),
             linear: LinearSection::default(),
             github: GithubSection::default(),
+            monitor: MonitorSection::default(),
         }
     }
 
@@ -392,6 +486,25 @@ pub(super) fn validate_branch(branch: &str) -> Result<String, StepError> {
             .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
         return Err(StepError::BadRequest("Invalid base branch name.".into()));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub(super) fn is_draft_dm_channel(id: &str) -> bool {
+    id.trim().starts_with('D')
+}
+
+pub(super) fn validate_monitor_channel_id(id: &str) -> Result<String, StepError> {
+    let trimmed = id.trim();
+    let valid = (2..=32).contains(&trimmed.len())
+        && trimmed.as_bytes().first() == Some(&b'C')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    if !valid {
+        return Err(StepError::BadRequest(format!(
+            "Invalid Slack monitoring channel ID `{trimmed}` (expected a public/private channel ID starting with C, not a DM)."
+        )));
     }
     Ok(trimmed.to_owned())
 }

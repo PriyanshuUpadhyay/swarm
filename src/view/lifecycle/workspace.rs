@@ -1,5 +1,6 @@
 // Workspace defaults, options, and creation.
 use super::*;
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewWorkspace {
@@ -98,10 +99,26 @@ pub fn create_workspace(
     owner: &OwnerChoices,
     request: &NewWorkspace,
 ) -> Result<(String, Value, bool)> {
+    create_workspace_for_repo(root, project, owner, request, None)
+}
+
+/// Automated reviews carry the repository from the trigger through to the PR lookup.
+pub fn create_workspace_for_repo(
+    root: &Path,
+    project: &Project,
+    owner: &OwnerChoices,
+    request: &NewWorkspace,
+    expected_repo: Option<&str>,
+) -> Result<(String, Value, bool)> {
     let common = common(project)
         .ok_or_else(|| Error::Invalid("New Workspace needs a Git project".into()))?;
     checked_path(root, &project.path, true)?;
-    checked_path(root, common, true)?;
+    let resolved_common = checked_path(root, common, true)?;
+    if matches!(request.mode, Mode::Pr) {
+        let common = resolved_common.to_str().ok_or(Error::Forbidden)?;
+        return pr::create(root, project, owner, request, common, expected_repo);
+    }
+
     let (folder, prefix, seed) = defaults(project, owner);
     let prefix = request.prefix.as_deref().unwrap_or(&prefix).trim();
     let branch = branch_name(&request.name, prefix).ok_or_else(|| {
@@ -118,7 +135,7 @@ pub fn create_workspace(
                 return Ok((path.to_string_lossy().into_owned(), json!({}), false));
             }
         }
-        _ => match state(&branch) {
+        Mode::NewBranch | Mode::Issue => match state(&branch) {
             crate::task::BranchState::Absent => {}
             crate::task::BranchState::Free => {
                 return Err(Error::Exists { branch, path: None });
@@ -130,6 +147,7 @@ pub fn create_workspace(
                 });
             }
         },
+        Mode::Pr => unreachable!(),
     }
     let folder_setting = request.folder.as_deref().unwrap_or(&folder).trim();
     let parent = worktree_parent(root, project, folder_setting)?;
@@ -190,35 +208,7 @@ pub fn create_workspace(
                 args.extend(["--", path, existing]);
             }
         }
-        Mode::Pr => {
-            let number = request
-                .pr
-                .filter(|n| *n > 0 && *n <= i64::MAX as u64)
-                .ok_or_else(|| Error::Invalid("Enter a positive pull request number".into()))?;
-            if refs.default_branch.is_none() {
-                return Err(Error::Invalid(
-                    "The first workspace must start a new branch".into(),
-                ));
-            }
-            let mut command = Command::new("gh");
-            command
-                .current_dir(common)
-                .args(["pr", "view", &number.to_string(), "--json", "number"])
-                .env("GH_PROMPT_DISABLED", "1");
-            let pr = output(discovery::run_command(&mut command, 20).map_err(Error::Failed)?)?;
-            let pr: Value = serde_json::from_str(&pr).map_err(|e| Error::Failed(e.to_string()))?;
-            if pr["number"].as_u64() != Some(number) {
-                return Err(Error::Invalid(
-                    "GitHub returned a different pull request".into(),
-                ));
-            }
-            check_git(
-                common,
-                &["fetch", "origin", &format!("refs/pull/{number}/head")],
-            )?;
-            args.extend(["-b", &branch, "--", path, "FETCH_HEAD"]);
-            expected = branch.clone();
-        }
+        Mode::Pr => unreachable!(),
     }
     std::fs::create_dir_all(&parent)?;
     check_git(common, &args)?;

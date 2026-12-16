@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, type Api, type Snapshot } from "./api";
 import { App } from "./app";
+import { chair, session } from "./chat-fixtures";
 import { navRows, nextBlocked, paletteSections, rankPalette, recentWork, shareTree, type PaletteItem, type TreeView } from "./nav";
 import { row, chat, section, tree, appMain, appFeature, fixRows, fixChild, docs, web, webChat, sample } from "./nav-fixtures";
 
@@ -135,13 +136,15 @@ describe("owner choices", () => {
 
 });
 
+const started = { sessions: [session({ id: "new", workspace: "/r/app", chair_log: null })], agents: { new: [chair()] } };
+
 describe("a new chat", () => {
   it("opens once the tree lists it, since the server's tree can lag the start", async () => {
     let reads = 0;
     const writes: { op: string; chat?: string }[] = [];
     const withNew = tree([section("/r/app", "project", [appMain, chat("new", "/r/app")])]);
     const api = {
-      snapshot: async (): Promise<Snapshot> => ({ version: reads, sessions: [], agents: {} }),
+      snapshot: async (): Promise<Snapshot> => ({ version: reads, ...started }),
       tree: async () => (++reads > 2 ? withNew : sample),
       tabs: async () => {
         throw new ApiError(404, "unknown workspace");
@@ -171,7 +174,7 @@ describe("a chat started from the tab strip", () => {
     const withNew = tree([section("/r/app", "project", [appMain, chat("new", "/r/app")])]);
     const tab = { id: "new", session: "new", title: "new", status: null, badge: null, canClose: true, canHide: true, pending: null, fields: [], children: null };
     const api = {
-      snapshot: async (): Promise<Snapshot> => ({ version: 1, sessions: [], agents: {} }),
+      snapshot: async (): Promise<Snapshot> => ({ version: 1, ...started }),
       tree: async () => withNew,
       tabs: async (workspace: string) => ({ version: 1, revision: "rev-1", view: { workspace, tabs: [tab], history: [], selectedChat: "new", previousRecent: null, nextRecent: null, stepTargets: {} } }),
       post: async () => ({ start: "s1" }),

@@ -36,52 +36,49 @@ pub(super) fn discover_tree_snapshot(
     Ok((snapshot, discovery))
 }
 
-pub(super) fn loaded_tree(
-    app: &Server,
-) -> Result<
-    (
-        tree::Tree,
-        choices_store::Saved,
-        BTreeMap<String, fields::WorkspaceFields>,
-    ),
-    ApiError,
-> {
+type LoadedTree = (
+    tree::Tree,
+    choices_store::Saved,
+    BTreeMap<String, fields::WorkspaceFields>,
+    Option<String>,
+);
+
+pub(super) fn loaded_tree(app: &Server) -> Result<LoadedTree, ApiError> {
     let loaded = choices_store::load(&app.root, false);
     let mut cache = app.tree_cache.lock().unwrap();
+    // Keep the error with this read. A parallel tab request can update the cache.
+    let choices_error = loaded.as_ref().err().map(ToString::to_string);
+
     let mut saved = match loaded {
         Ok(saved) => {
-            cache.choices_error = None;
             cache.saved = Some(saved.clone());
             saved
         }
-        Err(err) => {
-            cache.choices_error = Some(err.to_string());
-            cache.saved.clone().unwrap_or_else(|| choices_store::Saved {
-                owner: choices::OwnerChoices::default(),
-                state: choices::ViewState::default(),
-                revision: String::new(),
-            })
-        }
+        Err(_) => cache.saved.clone().unwrap_or_else(|| choices_store::Saved {
+            owner: choices::OwnerChoices::default(),
+            state: choices::ViewState::default(),
+            revision: String::new(),
+        }),
     };
-    let snapshot = if cache.snapshot.is_object() {
-        cache.snapshot.clone()
+
+    let tree = if cache.snapshot.is_object() {
+        tree::build(&cache.snapshot, &saved.owner)
     } else {
-        snapshot_value(app)?
+        tree::build(&snapshot_value(app)?, &saved.owner)
     };
-    let tree = tree::build(&snapshot, &saved.owner);
     saved.state.record_first_sight(&tree);
 
     let fields = cache
         .fields
         .iter()
-        .filter_map(|(path, (branch, facts))| {
+        .filter_map(|(path, (checkout, facts))| {
             let (_, workspace) = tree.workspace(path)?;
-            (!workspace.missing && !workspace.removed && workspace.branch == *branch)
+            (!workspace.missing && !workspace.removed && workspace.checkout() == *checkout)
                 .then(|| (path.clone(), facts.clone()))
         })
         .collect();
 
-    Ok((tree, saved, fields))
+    Ok((tree, saved, fields, choices_error))
 }
 
 pub(super) async fn tree_view(
@@ -94,7 +91,7 @@ pub(super) async fn tree_view(
         _ => return Err(error(StatusCode::BAD_REQUEST, "unknown tree view")),
     };
     blocking(move || {
-        let (tree, saved, cache) = loaded_tree(&app)?;
+        let (tree, saved, cache, choices_error) = loaded_tree(&app)?;
         let now = discovery::now();
         let sections = tree::sections(&tree, &saved.owner, &saved.state, archive, now, &cache);
         let chats = tree::chat_catalog(&tree, &saved.owner, &saved.state, now, &cache);
@@ -134,7 +131,6 @@ pub(super) async fn tree_view(
                 .map(tree::AgentStatus::agent)
                 .filter(|s| *s == tree::AgentStatus::Blocked),
         );
-        let choices_error = app.tree_cache.lock().unwrap().choices_error.clone();
         Ok(Json(json!({
             "version": version,
             "revision": saved.revision,
@@ -158,7 +154,7 @@ pub(super) async fn tree_view(
 /// The `import_chat` choice lists one.
 pub(super) async fn importable_chats(State(app): State<App>) -> Result<Json<Value>, ApiError> {
     blocking(move || {
-        let (tree, _, _) = loaded_tree(&app)?;
+        let (tree, ..) = loaded_tree(&app)?;
         let mut chats: Vec<_> = tree.importable.iter().collect();
         chats.sort_by_key(|(_, c)| std::cmp::Reverse(c.last_activity));
         let chats: Vec<_> = chats
@@ -183,7 +179,7 @@ pub(super) async fn importable_chats(State(app): State<App>) -> Result<Json<Valu
 /// when the owner turned the badge off.
 pub(super) async fn badge_view(State(app): State<App>) -> Result<Json<Value>, ApiError> {
     blocking(move || {
-        let (tree, saved, _) = loaded_tree(&app)?;
+        let (tree, saved, ..) = loaded_tree(&app)?;
         let count = if saved.owner.prefs["notices"]["badge"] == false {
             0
         } else {
@@ -205,7 +201,7 @@ pub(super) async fn tabs_view(
     Query(query): Query<TabsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     blocking(move || {
-        let (tree, saved, cache) = loaded_tree(&app)?;
+        let (tree, saved, cache, _) = loaded_tree(&app)?;
         let view = tabs::view(
             &tree,
             &saved.owner,

@@ -3,12 +3,6 @@
 use super::*;
 
 impl ReaderRows {
-    /// Handoff text uses the joined rows before display folds and byte anchors.
-    pub fn unfolded_rows(&self) -> Vec<Row> {
-        let records = self.records.values().cloned().collect::<Vec<_>>();
-        project::project(&records, self.start > 0, self.is_codex, None)
-    }
-
     pub(super) fn display_rows(
         &self,
         records: &[Record],

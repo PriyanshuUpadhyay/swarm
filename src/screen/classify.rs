@@ -16,6 +16,15 @@ use super::{ROWS, pi_composer, prompt};
 
 pub(super) const CLAUDE_SPINNERS: &[char] = &['*', '·', '✢', '✳', '✶', '✻', '✽'];
 
+/// Claude's input and echoed messages start with ❯ and can quote the interrupt hint.
+pub(super) fn claude_working_status(lines: &[&str]) -> bool {
+    lines.iter().any(|line| {
+        let line = line.trim_start();
+        (line.starts_with(CLAUDE_SPINNERS) && line.contains('…'))
+            || (!line.starts_with('❯') && line.to_ascii_lowercase().contains("esc to interrupt"))
+    })
+}
+
 /// True for a numbered choice row such as `❯ 1. Yes` or `  2. No`, after an optional marker.
 fn is_option(line: &str, marker: char) -> bool {
     let rest = line.trim_start().trim_start_matches(marker).trim_start();
@@ -64,7 +73,6 @@ pub fn screen_state(provider: Provider, rows: &str) -> Option<AgentState> {
     let lines = &lines[lines.len().saturating_sub(ROWS)..];
     let lower = lines.join("\n").to_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
-    let first = |line: &&str| line.trim_start().chars().next();
     match provider {
         Provider::Claude => {
             // The input line sits right under the prompt box's top rule.
@@ -78,11 +86,7 @@ pub fn screen_state(provider: Provider, rows: &str) -> Option<AgentState> {
             if approval(block, lines, idle_at) {
                 return Some(AgentState::waiting(None));
             }
-            let spinner = lines.iter().any(|line| {
-                first(line).is_some_and(|glyph| CLAUDE_SPINNERS.contains(&glyph))
-                    && line.contains('…')
-            });
-            if spinner || has(&["esc to interrupt"]) {
+            if claude_working_status(lines) {
                 return Some(AgentState::Working);
             }
             (0..lines.len()).any(idle_at).then(|| {

@@ -36,7 +36,7 @@ async function harness(reply: (body: Op) => Promise<Response> = async () => Resp
     return Response.json(path.startsWith("/api/changes/diff") ? shown : list);
   }) as typeof fetch);
   const app = {
-    api, state: { workspace: "A", openId: "chat" },
+    api, state: { workspace: "A", openId: "chat", snapshot: { sessions: [{ id: "chat", workspace: "A" }] } },
     subscribe: (fn: () => void) => { callbacks.push(fn); return () => {}; },
     composing: { chair: () => ({ disabled: null }), send: vi.fn(async (..._args: unknown[]) => true) }, notice: vi.fn(),
   };
@@ -91,6 +91,15 @@ describe("diff clients and draft state", () => {
     fail = false;
     const retry = await changes.addComment(4, 4, editor.text);
     expect({ first, kept, retry, comments: changes.view.comments.map(draft) }).toEqual({ first: false, kept: { editor, comments: [], noticed: true }, retry: true, comments: [hand.comments[0]] });
+  });
+
+  it("keeps comments when the open chat belongs to another workspace", async () => {
+    const { changes, app } = await harness(() => Promise.resolve(Response.json(range)));
+    await changes.addComment(4, 4, editor.text);
+    app.state.snapshot.sessions[0].workspace = "B";
+    await changes.sendComments();
+    expect(app.composing.send).not.toHaveBeenCalled();
+    expect(changes.view.comments).toHaveLength(1);
   });
 
   it("uses the server message and removes only the sent draft snapshot", async () => {

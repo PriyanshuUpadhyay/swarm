@@ -4,7 +4,8 @@ pub use titles::{last_reply, read_title};
 
 use super::{
     choices::OwnerChoices,
-    tree::{self, ProjectFact, WorkspaceFact},
+    lifecycle,
+    tree::{self, Checkout, ProjectFact, WorkspaceFact},
 };
 use serde_json::Value;
 use std::{
@@ -14,6 +15,8 @@ use std::{
     process::{Command, Output},
     time::{Duration, Instant, UNIX_EPOCH},
 };
+
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn now() -> i64 {
     crate::now() as i64
@@ -91,7 +94,7 @@ pub(crate) fn command_output(
 }
 
 fn git(path: &str, args: &[&str]) -> Option<String> {
-    crate::process::git_text(path, args, Duration::from_secs(5))
+    crate::process::git_text(path, args, DISCOVERY_TIMEOUT)
 }
 pub fn resolve(path: &str) -> Option<String> {
     // A nested bare hub takes precedence over Git's surrounding checkout discovery.
@@ -130,23 +133,42 @@ fn id_for(path: &str, common: Option<&str>) -> String {
     common.map_or_else(|| format!("folder:{path}"), |c| format!("repository:{c}"))
 }
 
-/// Marks the default-branch checkout of a worktree hub, a bare repository with linked
-/// worktrees. `new_chat` reads this mark, so the menu and the server agree on where a new chat
-/// gets its own worktree (ADR 0146). The default is origin's HEAD, else the bare HEAD, as in
-/// `task::default_branch`; each git call has the 5 s limit of the others here.
-fn mark_hub_main(common: &str, workspaces: &mut [WorkspaceFact]) {
-    if !workspaces.iter().any(|w| w.bare) {
-        return;
+/// Only a bare hub may use its own HEAD as the default (ADR 0146). Match
+/// `task::default_branch`, but keep discovery's bounded Git reads.
+pub(super) fn local_default_branch(
+    common: &str,
+    bare: bool,
+    deadline: Instant,
+) -> Result<Option<String>, lifecycle::Error> {
+    let symbolic = |reference: &str, prefix: &str| {
+        let result = lifecycle::git_until(common, &["symbolic-ref", "-q", reference], deadline)?;
+        if result.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let value = lifecycle::output(result)?;
+        let branch = value
+            .strip_prefix(prefix)
+            .filter(|name| super::pr_meta::valid_git_ref_name(name))
+            .ok_or_else(|| lifecycle::Error::Invalid("Invalid default branch reference".into()))?;
+        Ok(Some(branch.to_owned()))
+    };
+
+    let origin = symbolic("refs/remotes/origin/HEAD", "refs/remotes/origin/")?;
+    if bare && origin.is_none() {
+        symbolic("HEAD", "refs/heads/")
+    } else {
+        Ok(origin)
     }
-    let default = git(
-        common,
-        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .and_then(|name| name.split_once('/').map(|(_, branch)| branch.to_owned()))
-    .or_else(|| git(common, &["symbolic-ref", "-q", "--short", "HEAD"]));
-    for workspace in workspaces.iter_mut() {
-        workspace.hub_main = !workspace.bare && default.is_some() && workspace.branch == default;
+}
+
+/// An empty branch after a successful Git read means detached HEAD.
+pub(super) fn checkout(path: &str, branch: &str) -> Option<Checkout> {
+    let meta = super::pr_meta::read_pr_meta(Path::new(path));
+    if !branch.is_empty() {
+        return Some(Checkout::branch(branch, meta.as_ref()));
     }
+    meta.filter(|meta| meta.detached_oid.is_some())
+        .map(Checkout::Pr)
 }
 
 pub fn parse_worktrees(bytes: &[u8]) -> Vec<WorkspaceFact> {
@@ -181,6 +203,40 @@ pub fn parse_worktrees(bytes: &[u8]) -> Vec<WorkspaceFact> {
     }
     result
 }
+
+fn worktree_facts(common: &str) -> (Vec<WorkspaceFact>, Option<String>) {
+    let deadline = Instant::now() + DISCOVERY_TIMEOUT;
+    let mut workspaces = run_before(
+        "git",
+        &["-C", common, "worktree", "list", "--porcelain", "-z"],
+        deadline,
+    )
+    .ok()
+    .flatten()
+    .map(|b| parse_worktrees(&b))
+    .unwrap_or_default();
+    let bare = workspaces.iter().any(|w| w.bare);
+    let default = local_default_branch(common, bare, deadline).ok().flatten();
+
+    // All sidecar checks share the discovery budget, including worktree-specific origin reads.
+    for ws in &mut workspaces {
+        ws.hub_main =
+            bare && !ws.bare && !ws.detached && ws.branch.is_some() && ws.branch == default;
+        if !ws.bare
+            && !ws.missing
+            && Instant::now() < deadline
+            && let Some(meta) = super::pr_meta::read_pr_meta(Path::new(&ws.path))
+            && meta.local_branch() == ws.branch.as_deref()
+            && lifecycle::github_origin_until(&ws.path, deadline)
+                .is_ok_and(|repo| repo == meta.repo)
+        {
+            ws.pr_meta = Some(meta);
+        }
+    }
+
+    (workspaces, default)
+}
+
 #[derive(Clone, Default)]
 pub struct Discovery {
     catalog_at: Option<i64>,
@@ -221,27 +277,22 @@ impl Discovery {
                         }
                     })
                     .unwrap_or_else(|| path.clone());
+
                 let id = id_for(&path, common.as_deref());
                 let project = projects.entry(id.clone()).or_insert_with(|| {
-                    let workspaces = if let Some(common) = &common {
-                        let mut workspaces = run(
-                            "git",
-                            &["-C", common, "worktree", "list", "--porcelain", "-z"],
-                            5,
-                        )
-                        .map(|b| parse_worktrees(&b))
-                        .unwrap_or_default();
-                        mark_hub_main(common, &mut workspaces);
-                        workspaces
+                    let (workspaces, default_branch) = if let Some(common) = &common {
+                        worktree_facts(common)
                     } else {
-                        vec![WorkspaceFact {
+                        let folder = WorkspaceFact {
                             path: path.clone(),
                             ..Default::default()
-                        }]
+                        };
+                        (vec![folder], None)
                     };
+
                     let launch_directory = workspaces
                         .iter()
-                        .find(|w| w.branch.as_deref() == Some("main") && !w.bare)
+                        .find(|w| !w.bare && !w.detached && w.branch.as_deref() == Some("main"))
                         .or_else(|| workspaces.iter().find(|w| !w.bare))
                         .map(|w| w.path.clone())
                         .unwrap_or_else(|| project_path.clone());
@@ -249,10 +300,12 @@ impl Discovery {
                         id,
                         path: project_path,
                         common,
+                        default_branch,
                         launch_directory,
                         workspaces,
                     }
                 });
+
                 if owner.project_paths.contains(&path) {
                     project.launch_directory = path;
                 }

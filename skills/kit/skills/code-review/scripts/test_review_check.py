@@ -10,6 +10,7 @@ from test_review_check_support import *
 from test_review_check_loop_snapshots import *
 from test_review_check_loop_ledger import *
 from test_review_check_catalog import *
+from test_review_check_exceptions import *
 from test_review_check_build_timeout import *
 from test_review_check_test_gate import *
 from test_review_check_answers import *
@@ -61,9 +62,68 @@ def main():
     rows(run, all_rules(s, "b()"), all_rules(g, "def guard"), all_rules(h, "return 2"),
          f"| {h} | REF | util.py:2 | `return 2` | fix | helper now returns 2 | app.py:2 expects 1 |")
     assert rc.verdict(run.name) == 0
+
     lines = (run / "03-verdict.md").read_text().splitlines()
     assert lines[0].startswith("Status: done ") and lines[2].startswith("Verdict: REQUEST CHANGES (3 of 3 units"), lines
     assert lines[2].endswith("build: none)"), lines[2]
+
+    report = run / "02-review-simplify.md"
+    report.write_text(f"Simplify: one call\n| {s} | - | x | `b()` | pass | | b follows a |\n")
+    assert rc.verdict(run.name) == 1, "other seats cannot cover a partial simplicity review"
+    assert f"seat simplify: {g}" in (run / "03-verdict.md").read_text()
+
+
+def test_simplify_note_binding():
+    """A simplify note binds to its own unit: no other file, no other function, no code removed from another function."""
+    with scratch_repo():
+        base = commit({"m.py": "def f():\n    return 1\n\n\ndef g():\n    old = 3\n    return 3\n",
+                       "o.py": "def h():\n    return 1\n", "end.txt": "keep\nremove\n"}, "base")
+        head = commit({"m.py": "def f():\n    return 2\n\n\ndef g():\n    return 4\n",
+                       "o.py": "def h():\n    return 20\n", "end.txt": "keep\n"}, "change")
+        rc.start(f"{base}..{head}")
+        run = next(Path("tmp/review-check").iterdir())
+        units = json.loads((run / "units.json").read_text())
+        ids = {u["symbol"]: u["id"] for u in units}
+        end = next(u["id"] for u in units if u["file"] == "end.txt")
+        f = ids["f"]
+
+        def lint(loc, quote):
+            report = run / "02-review-simplify.md"
+            report.write_text("Simplify: one call\n"
+                f"| {end} | - | x | `remove` | pass | | deletion at end of file |\n"
+                f"| {ids['g']} | - | x | `return 4` | pass | | one direct operation |\n"
+                f"| {ids['h']} | - | x | `return 20` | pass | | one direct operation |\n"
+                f"| {f} | - | {loc} | `{quote}` | note | inline it | one caller |\n")
+            return rc.verdict(run.name, report.name)
+
+        assert lint("m.py:2", "return 2") == 0
+        assert lint("m.py:2", "return 1") == 0, "removed from f"
+        assert lint("o.py:2", "return 20") == 1, "same line in another file"
+        assert lint("m.py:6", "return 4") == 1, "added in g"
+        assert lint("m.py:2", "old = 3") == 1, "removed from g"
+
+
+def test_simplify_note_last_statement_removed():
+    """A function that loses its last statement owns that deletion, even when the next function starts on the line after it."""
+    for gap in ("", "\n\n"):  # adjacent, and blank-line separated
+        with scratch_repo():
+            base = commit({"m.py": f"def f():\n    a = 1\n    b = 2\n{gap}def g():\n    return 1\n"}, "base")
+            head = commit({"m.py": f"def f(x):\n    a = 1\n{gap}def g():\n    return 2\n"}, "change")
+            rc.start(f"{base}..{head}")
+            run = next(Path("tmp/review-check").iterdir())
+            ids = {u["symbol"]: u["id"] for u in json.loads((run / "units.json").read_text())}
+            g_line = 3 + len(gap)
+
+            def lint(unit, loc, quote):
+                other, evidence = ("g", "return 2") if unit == "f" else ("f", "a = 1")
+                report = run / "02-review-simplify.md"
+                report.write_text("Simplify: one call\n"
+                    f"| {ids[other]} | - | x | `{evidence}` | pass | | one direct operation |\n"
+                    f"| {ids[unit]} | - | {loc} | `{quote}` | note | inline it | one caller |\n")
+                return rc.verdict(run.name, report.name)
+
+            assert lint("f", "m.py:2", "b = 2") == 0, f"f removed its last statement (gap {gap!r})"
+            assert lint("g", f"m.py:{g_line}", "b = 2") == 1, f"g did not remove it (gap {gap!r})"
 
 
 def test_limits():
@@ -175,6 +235,7 @@ if __name__ == "__main__":
         main()
         test_build_gate()
         test_repo_rules_origin()
+        test_repo_exceptions_and_schema_c9()
         test_seat_gaps()
         test_frozen_build()
         test_parsed_test_build_gate()
@@ -182,6 +243,8 @@ if __name__ == "__main__":
         test_cli_encoding()
         test_superseded_run()
         test_whole_seat()
+        test_simplify_note_binding()
+        test_simplify_note_last_statement_removed()
         test_answers()
         test_defect_ask()
         test_refuted_fix()

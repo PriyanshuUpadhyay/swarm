@@ -12,7 +12,7 @@ pub(super) fn answer_session(home: &Path, key_then: &str) -> String {
     std::fs::write(
         home.join(".swarm/adapters/fake.conf"),
         format!(
-            "self = printf chair\nspawn = printf pane\nring = true\nlist = printf 'pane claude\\n'\n\
+            "self = if test \"$SWARM_AGENT_ID\" = seat; then printf pane; else printf chair; fi\nspawn = printf pane\nring = true\nlist = printf 'pane claude\\n'\n\
              close = true\ncapture = cat \"$HOME/screen\"\nscreen = cat \"$HOME/screen\"\n\
              key = printf '%s\\n' \"$SWARM_KEY\" >> \"$HOME/keys\"; {key_then}\n"
         ),
@@ -213,6 +213,34 @@ fn a_folder_trust_screen_that_nothing_closes_above_gets_a_screen_card() {
         std::fs::read_to_string(home.join("keys")).unwrap(),
         "Enter\n"
     );
+
+    // The folder path is above the visible rows. No history means no card to answer.
+    std::fs::remove_file(home.join("keys")).unwrap();
+    let conf = home.join(".swarm/adapters/fake.conf");
+    let fake = std::fs::read_to_string(&conf).unwrap().replace(
+        "capture = cat \"$HOME/screen\"",
+        "capture = cat \"$HOME/history\"",
+    );
+    std::fs::write(conf, fake).unwrap();
+    assert!(listed_prompt(&home, &session).is_null());
+
+    let capture = |folder: &str| {
+        let rows = format!("────────\n  {folder}\n{FOLDER_TRUST}");
+        std::fs::write(home.join("history"), rows).unwrap();
+    };
+    capture("/tmp/project1");
+    let recovered = listed_prompt(&home, &session);
+    assert_eq!(
+        recovered["choices"],
+        serde_json::json!(["Trust and continue", "Back"])
+    );
+
+    // The visible rows stay the same, but the owner did not approve the second path.
+    capture("/tmp/project2");
+    let id = recovered["id"].as_str().unwrap();
+    let output = swarm(&home, &app, &["answer", "seat", id, "0"]);
+    assert!(!output.status.success());
+    assert!(!home.join("keys").exists());
 }
 
 #[test]

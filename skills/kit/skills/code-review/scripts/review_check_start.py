@@ -49,7 +49,7 @@ OPTIONS = {"--patch": "FILE", "--parent-loop": "KEY", "--continue": "FILE", "--i
 
 
 def start_locked(target, *opts, ledger_home, ledger_writable):
-    from review_check import DEFINES, PLAIN, ROUND_CAP, ci_of, family, git, glob_match, home, lint_config, load_rules, local_patch, parse_diff, references, repo_name, review_io, revision, seat_map, stale_verdict, tool_owned, units_of
+    from review_check import DEFINES, PLAIN, ROUND_CAP, ci_of, exceptions_of, family, git, glob_match, home, lint_config, load_rules, local_patch, parse_diff, references, repo_name, review_io, revision, seat_map, stale_verdict, tool_owned, units_of
     options = {}
     while opts:
         if opts == ("--patch",):
@@ -226,13 +226,15 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
         info = diff[u["file"]]
         src = d / "head" / u["file"]
         body = src.read_text(encoding="utf-8", errors="replace").splitlines()[max(u["range"][0] - 1, 0):u["range"][1]] if src.exists() else []
-        text = "\n".join(body + info["removed"])  # removed code counts, so a rule about what was dropped still fires
+
+        removed = [line for _, line in info["removed"]]
+        text = "\n".join(body + removed)  # removed code counts, so a rule about what was dropped still fires
         added = [info["new"][n] for n in u["lines"]]
         matched = [r for r in catalog if glob_match(u["file"], r["files"]) and (r["applies"] is None or r["applies"].search(
             "\n".join(added) if r["scope"] == "added" else text))]
         tool = [r["id"] for r in matched if r["check"] and all(tool_owned(cfg, c, u["file"]) for c in r["check"])]
         ids = [r["id"] for r in matched if r["id"] not in tool]
-        symbols = {m.group(1) for line in added + info["removed"] for m in [DEFINES.search(line)] if m}
+        symbols = {m.group(1) for line in added + removed for m in [DEFINES.search(line)] if m}
         if not u["symbol"].startswith(("hunk ", "deleted ")):
             symbols.add(u["symbol"])
         own = {f"{u['file']}:{n}" for n in range(u["range"][0], u["range"][1] + 1)}
@@ -240,14 +242,19 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
         if refs:
             ids.append("REF")
         checklist[u["id"]] = {"rules": ids, "tool": tool, "refs": refs}
+
     seats = seat_map(checklist, catalog)
-    # references/whole.md: one seat reads the change as a whole and owns no rule ID
-    seats["whole"] = {"units": [u["id"] for u in units], "checks": 0, "route": "review.deep"}
+    # Both design seats read the entire diff and own no rule IDs.
+    seats["whole"] = {"units": list(checklist), "checks": 0, "route": "review.deep"}
+    if any(Path(u["file"]).suffix.lower() not in {".md", ".rst", ".txt"} for u in units):
+        seats["simplify"] = {"units": list(checklist), "checks": 0, "route": "review.check"}
     (d / "checklist.json").write_text(json.dumps(checklist | {"seats": seats}, indent=2) + "\n", encoding="utf-8")
+
     listed = {i for c in checklist.values() for i in c["rules"]}
     # Seats read rule text here, so they do not pay for the lens files' Source citations.
-    (d / "rules.md").write_text("".join(f"- `{r['id']}` {r['text']}\n" for r in catalog if r["id"] in listed),
-                                encoding="utf-8")
+    rules_body = "".join(f"- `{r['id']}` {r['text']}\n" for r in catalog if r["id"] in listed)
+    (d / "rules.md").write_text((rules_body + exceptions_of(owner)).lstrip("\n"), encoding="utf-8")
+
     owned = sum(len(c["tool"]) for c in checklist.values())
     body = [f"Target: {target}", f"Base: {base}", f"Head: {head or 'working tree'}",
             f"Rules: {rules if rules.exists() else 'none'}", "",
@@ -260,6 +267,7 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
             "| Unit | File | Symbol | Range | Added lines | Checks |", "|---|---|---|---|---|---|",
             *(f"| {u['id']} | `{u['file']}` | `{u['symbol']}` | {u['range'][0]}-{u['range'][1]} | {len(u['lines'])} "
               f"| {len(checklist[u['id']]['rules'])} |" for u in units)]
+
     rest = "Uses:\n" + "\n".join(body) + "\n"
     (d / "01-units.md").write_text(f"Status: done {hashlib.sha1(rest.encode()).hexdigest()[:12]}\n{rest}", encoding="utf-8")
     (d / "02-review.md").write_text(

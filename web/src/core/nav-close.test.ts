@@ -98,6 +98,83 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
   return { app, writes, actions, notices };
 }
 
+describe("stale tab reads", () => {
+  it("publishes a reordered strip when its only push precedes the write reply", async () => {
+    const { app } = harness();
+    const saved = deferred();
+    const next = { revision: "rev-2", version: 2 };
+    const { tabs: view, tree } = app.draft;
+    if (!view || !tree) throw new Error("Expected a loaded workspace");
+    vi.spyOn(app.api, "choice").mockReturnValue(saved.promise.then(() => next));
+    vi.spyOn(app.api, "tree").mockResolvedValue({ ...tree, ...next });
+    vi.spyOn(app.api, "tabs").mockResolvedValue({ ...next, view: { ...view, tabs: [...view.tabs].reverse() } });
+    const writing = app.navigation.choose({ op: "move_tab", workspace, chat: "open", target: "older" });
+    await app.navigation.refreshSnapshot();
+    saved.resolve();
+    await writing;
+    await app.snapshotBusy;
+    expect(app.state.tabs?.tabs[0].session).toBe("open");
+  });
+
+  it.each(["snapshot", "tabs"] as const)("recovers on a push after a stalled %s", async (key) => {
+    vi.useFakeTimers();
+    try {
+      const { app } = harness();
+      const read = vi.spyOn(app.api, key).mockReturnValueOnce(new Promise<never>(() => {}));
+      void app.navigation.refreshSnapshot();
+      void app.navigation.refreshSnapshot();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(app.snapshotBusy).toBeNull();
+      expect(app.state.error).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["close", "select"])("does not reopen an old %s selection on a newer revision", async (action) => {
+    const { app, writes } = harness();
+    const previous = app.draft.tabs;
+    if (!previous) throw new Error("Expected a tab strip");
+    vi.spyOn(app.api, "tabs").mockImplementationOnce(() => {
+      app.revision = "rev-3";
+      return Promise.resolve({ version: 2, revision: "rev-2", view: { ...previous, selectedChat: "older" } });
+    });
+
+    if (action === "close") await app.navigation.closeTab();
+    else await app.navigation.selectWorkspace(workspace);
+    await app.snapshotBusy;
+    await app.writes;
+    expect(writes).not.toContainEqual({ op: "open_tab", workspace, chat: "older" });
+  });
+
+  it.each(["close", "select"])("ignores a %s reply that crosses a choice conflict", async (action) => {
+    const reading = deferred();
+    const strip = deferred();
+    const recovery = deferred();
+    const { app, writes } = harness({ beforeTabs: () => recovery.promise });
+    const previous = app.draft.tabs;
+    if (!previous) throw new Error("Expected a tab strip");
+    vi.spyOn(app.api, "tabs").mockImplementationOnce(async () => {
+      reading.resolve();
+      await strip.promise;
+      return { version: 2, revision: "rev-2", view: { ...previous, selectedChat: "next" } };
+    });
+    const operation = action === "close" ? app.navigation.closeTab() : app.navigation.selectWorkspace(workspace);
+    await reading.promise;
+
+    vi.spyOn(app.api, "choice").mockRejectedValueOnce(new ApiError(409, "choices revision is stale"));
+    await app.navigation.choose({ op: "pin", workspace });
+    strip.resolve();
+    await operation;
+    expect(app.draft.openId).toBe(action === "close" ? null : "open");
+    recovery.resolve();
+    await app.snapshotBusy;
+    await app.writes;
+    expect(writes.map((op) => op.op)).toEqual([action === "close" ? "close_tab" : "selected_chat"]);
+  }, 1_000);
+});
+
 describe("closing tabs", () => {
   it("queues only one × close per tab while a different close runs", async () => {
     const started = deferred();
@@ -132,13 +209,14 @@ describe("closing tabs", () => {
     expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["open"]);
   }, 1_000);
 
-  it("skips a queued × when an earlier queued ⌘W already removed that tab", async () => {
+  it.each(["current", "failed"])("skips a duplicate × after ⌘W with a %s strip read", async (kind) => {
     const started = deferred();
     const first = deferred();
     const { app, writes } = harness({ beforeClose: () => {
       started.resolve();
       return first.promise;
     } });
+    if (kind === "failed") vi.spyOn(app.api, "tabs").mockRejectedValue(new Error("strip unavailable"));
     const closing = app.navigation.closeTab("older");
     await started.promise;
     const later = [app.navigation.closeTab(), app.navigation.closeTab("open")];
@@ -239,6 +317,13 @@ describe("closing tabs", () => {
     expect(app.draft.surface).toBe("chats");
     expect(app.draft.openId).toBe("open");
     expect(writes).toEqual([]);
+  }, 1_000);
+
+  it("reports a burst of refused closes only once", async () => {
+    const { app } = harness({ refuse: true, beforeTabs: () => new Promise(() => {}) });
+    app.notice = vi.fn();
+    await Promise.all([app.navigation.closeTab(), app.navigation.closeTab()]);
+    expect(app.notice).toHaveBeenCalledTimes(1);
   }, 1_000);
 
   it("does not add a refused close to the reopen list", async () => {

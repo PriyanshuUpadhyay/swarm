@@ -16,9 +16,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from flow_links import workspace_id
 from flow_clients import (
     ComposioClient,
-    GitHubClient,
     SwarmClient,
     extract_trigger_envelope,
     project_cwd_of,
@@ -26,13 +26,14 @@ from flow_clients import (
     verify_composio_signature,
 )
 from flow_delivery import poll_completions_once as _poll_completions_once
-from flow_github import run_github_poll_once as _run_github_poll_once
+from flow_github import GitHubClient, run_github_poll_once as _run_github_poll_once
 from flow_intake import (
     handle_linear_issue as _handle_linear_issue,
     handle_slack_mention as _handle_slack_mention,
     run_linear_poll_once as _run_linear_poll_once,
 )
-from flow_lead import pump_lead_queue_once as _pump_lead_queue_once
+from flow_rules import pump_dispatch_queue_once as _pump_dispatch_queue_once
+from flow_monitor import can_dispatch_monitor, run_monitor_poll_once as _run_monitor_poll_once
 from flow_store import Store
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -61,8 +62,10 @@ class Bridge:
         self.composio = composio
         self.github = github
         self.webhook_secret = webhook_secret
-        self.ingest_lock = threading.Lock()
-        self.lead_pump_lock = threading.Lock()
+
+        self.ingest_lock = threading.RLock()
+        self.original_workspace = store.bind_empty_workspace(workspace_id(self.project_cwd(), self.repo()))
+        self.dispatch_lock = threading.Lock()
         self._pump_state_lock = threading.Lock()
         self._pump_active = False
         self._pump_again = False
@@ -71,6 +74,7 @@ class Bridge:
         self._ensure_pump_token()
         self._config_mtime_ns = self._read_mtime_ns(config_path)
         self._failures: dict[str, int] = {}
+        self.store.recover_stale_dispatching()
 
     @staticmethod
     def _read_mtime_ns(path: pathlib.Path | None) -> int | None:
@@ -98,6 +102,11 @@ class Bridge:
             LOG.warning("config reload failed, keeping previous config: %s", exc)
             return
 
+        with self.ingest_lock:
+            if mtime == self._read_mtime_ns(self.config_path) and mtime != self._config_mtime_ns:
+                self._apply_config(updated, mtime)
+
+    def _apply_config(self, updated: dict[str, Any], mtime: int) -> None:
         self.config = updated
         self._config_mtime_ns = mtime
         swarm_cfg = updated.get("swarm") or {}
@@ -122,21 +131,37 @@ class Bridge:
     def clear_failure(self, key: str) -> None:
         self._failures.pop(key, None)
 
-    def is_paused(self) -> bool:
-        self.reload_config_if_changed()
+    def is_paused(self, *, reload: bool = True) -> bool:
+        if reload:
+            self.reload_config_if_changed()
         pause_file = self.config.get("pause_file")
         return bool(pause_file and pathlib.Path(pause_file).exists())
 
-    def load_prompt_template(self, filename: str) -> str:
-        prompts_dir = pathlib.Path(
+    def prompts_dir(self) -> pathlib.Path:
+        return pathlib.Path(
             self.config.get("prompts_dir")
             or pathlib.Path(__file__).resolve().parent / "prompts"
         )
-        return (prompts_dir / filename).read_text(encoding="utf-8")
+
+    def load_prompt_template(self, filename: str) -> str:
+        return (self.prompts_dir() / filename).read_text(encoding="utf-8")
 
     def swarm_role(self, source: str) -> str:
         roles = (self.config.get("swarm") or {}).get("roles") or {}
         return str(roles.get(source) or "chat")
+
+    def delivery_scope(self, config: dict[str, Any] | None = None) -> str:
+        cfg = self.config if config is None else config
+        slack = cfg.get("slack") or {}
+        repo = str((cfg.get("github") or {}).get("repo") or "").strip()
+        return json.dumps([
+            workspace_id(project_cwd_of(cfg), repo), slack.get("team_id"), slack.get("user_id"),
+            slack.get("workspace_url"), slack.get("draft_dm_channel_id"),
+        ])
+
+    def scoped_key(self, key: str) -> str:
+        scope = workspace_id(self.project_cwd(), self.repo())
+        return key if scope == self.original_workspace else f"{key}@{scope}"
 
     def project_cwd(self) -> str:
         return project_cwd_of(self.config)
@@ -188,31 +213,42 @@ class Bridge:
 
         slug, data, event_id = extract_trigger_envelope(body)
         webhook_id = lower.get("webhook-id", "") or event_id or ""
-        return 200, self.process_trigger(slug, data, delivery_id=webhook_id)
+        return 200, self.process_trigger(slug, data, delivery_id=webhook_id, now_unix_secs=now_unix_secs)
 
     def process_trigger(
-        self, slug: str, data: dict[str, Any], delivery_id: str = ""
+        self,
+        slug: str,
+        data: dict[str, Any],
+        delivery_id: str = "",
+        now_unix_secs: float | None = None,
     ) -> dict[str, Any]:
         with self.ingest_lock:
+            self.reload_config_if_changed()
             if "SLACK_CHANNEL_MESSAGE" in slug or slug == "SLACK_RECEIVE_MESSAGE":
-                return _handle_slack_mention(self, data)
+                return _handle_slack_mention(self, data, now_unix_secs=now_unix_secs)
             if "SLACK_DIRECT_MESSAGE" in slug:
                 return {"status": "filtered", "reason": "self-DM trigger disabled"}
             if "LINEAR" in slug:
-                return _handle_linear_issue(self, data, delivery_id=delivery_id)
+                return _handle_linear_issue(self, data, delivery_id=delivery_id, now_unix_secs=now_unix_secs)
             return {"status": "ignored", "reason": f"unknown trigger {slug}"}
 
-    def run_linear_poll_once(self) -> int:
-        return _run_linear_poll_once(self)
+    def run_linear_poll_once(self, now_unix_secs: float | None = None) -> int:
+        return _run_linear_poll_once(self, now_unix_secs=now_unix_secs)
 
-    def run_github_poll_once(self) -> int:
-        return _run_github_poll_once(self)
+    def run_github_poll_once(self, now_unix_secs: float | None = None) -> int:
+        return _run_github_poll_once(self, now_unix_secs=now_unix_secs)
+
+    def can_dispatch_monitor(self, item_key: str, scope: str) -> bool:
+        return can_dispatch_monitor(self, item_key, scope)
+
+    def run_monitor_poll_once(self) -> int:
+        return _run_monitor_poll_once(self)
 
     def poll_completions_once(self, now_unix_secs: float | None = None) -> int:
         return _poll_completions_once(self, now_unix_secs=now_unix_secs)
 
-    def pump_lead_queue_once(self, now_unix_secs: float | None = None) -> int:
-        return _pump_lead_queue_once(self, now_unix_secs=now_unix_secs)
+    def pump_dispatch_queue_once(self, now_unix_secs: float | None = None) -> int:
+        return _pump_dispatch_queue_once(self, now_unix_secs=now_unix_secs)
 
     def _ensure_pump_token(self) -> None:
         try:
@@ -245,9 +281,9 @@ class Bridge:
     def _run_pump_loop(self) -> None:
         while True:
             try:
-                self.pump_lead_queue_once()
+                self.pump_dispatch_queue_once()
             except Exception:
-                LOG.exception("on-demand lead queue pump failed")
+                LOG.exception("on-demand dispatch queue pump failed")
 
             with self._pump_state_lock:
                 if self._pump_again:
@@ -340,10 +376,12 @@ def _start_poll_threads(bridge: Bridge, config: dict[str, Any], stop_event: thre
             except Exception:
                 LOG.exception("poll loop %s failed", name)
 
+    monitor_interval = int(config.get("monitor_poll_interval_secs") or config["linear_poll_interval_secs"])
     threads = [
         ("completions", bridge.poll_completions_once, max(10, int(config["watcher_interval_secs"])), 0),
         ("linear", bridge.run_linear_poll_once, max(30, int(config["linear_poll_interval_secs"])), 15),
         ("github", bridge.run_github_poll_once, max(30, int(config["github_poll_interval_secs"])), 5),
+        ("monitor", bridge.run_monitor_poll_once, max(30, monitor_interval), 10),
     ]
     for name, fn, interval, delay in threads:
         threading.Thread(target=loop, args=(name, fn, interval, delay), daemon=True).start()

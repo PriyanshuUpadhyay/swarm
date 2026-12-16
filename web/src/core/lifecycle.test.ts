@@ -98,15 +98,15 @@ describe("chats", () => {
     app.life.pickRun("ended", { provider, model, effort: null, account: null });
     await app.life.resumeChat("ended");
 
-    expect(post).toHaveBeenCalledWith("/api/chat/continue", {
+    expect(post).toHaveBeenCalledWith("/api/chat/continue", expect.objectContaining({
       old_session: "ended", provider, model, carry: "clean",
-    });
+    }));
   });
 
   it.each(["codex", "claude", "pi"])("links a same-CLI session when an ended %s chat has no turn", async (provider) => {
     const { app, post } = endedWithoutTurn(provider);
     await app.life.resumeChat("ended");
-    expect(post).toHaveBeenCalledWith("/api/chat/continue", { old_session: "ended", provider, carry: "clean" });
+    expect(post).toHaveBeenCalledWith("/api/chat/continue", expect.objectContaining({ old_session: "ended", provider, carry: "clean" }));
   });
 
   it("drops an ended pick when the chair returns in another window", () => {
@@ -129,7 +129,7 @@ describe("chats", () => {
       throw new ApiError(409, "model switch cancelled");
     });
     await cancelled.life.switchModel("chat-1", "codex", "gpt-5", null);
-    expect(cancelled.life.state.handoffs["chat-1"]).toEqual({ old: "chat-1", phase: "cancelled", canCancel: false, error: null, carry: "file" });
+    expect(cancelled.life.state.handoffs["chat-1"]).toMatchObject({ old: "chat-1", phase: "cancelled", canCancel: false, error: null, carry: "file" });
 
     const failed = fakeApp(async () => {
       throw new ApiError(409, "Wait for the current reply to finish, or stop it before switching model.");
@@ -154,7 +154,7 @@ describe("chats", () => {
     const { life } = fakeApp(() => new Promise(() => {}));
     life.openSwitchModel("chat-1");
     void life.switchModel("chat-1", "claude", "sonnet", null, null, "resume");
-    life.onHandoff({ old_session: "chat-1", phase: "starting", canCancel: false });
+    life.onHandoff({ old_session: "chat-1", attempt: life.state.handoffs["chat-1"].attempt, phase: "starting", canCancel: false });
     expect(life.state.switchModel).toBeNull();
   });
 
@@ -167,7 +167,7 @@ describe("chats", () => {
     void life.switchModel("chat-1", "codex", "gpt-5", null);
     expect(calls.filter((c) => c.startsWith("/api/chat/continue"))).toHaveLength(2);
     void life.cancelSwitch("chat-2");
-    expect(calls.at(-1)).toBe('/api/chat/continue/cancel {"old_session":"chat-2"}');
+    expect(calls.at(-1)).toBe("/api/chat/continue/cancel " + JSON.stringify({ old_session: "chat-2", attempt: life.state.handoffs["chat-2"].attempt }));
     expect(life.state.handoffs["chat-1"]?.phase).toBe("preparing");
   });
 
@@ -221,19 +221,37 @@ describe("chats", () => {
   });
 
   it("sends the carry and effort of a switch", async () => {
-    const app = fakeApp(async () => ({ session: "chat-1" }));
-    await app.life.switchModel("chat-1", "pi", "anthropic/claude-sonnet-5-5", null, "high", "resume");
-    expect(app.calls).toContain('/api/chat/continue {"old_session":"chat-1","provider":"pi","model":"anthropic/claude-sonnet-5-5","carry":"resume","effort":"high"}');
+    const post = vi.fn(async () => ({ session: "chat-1" }));
+    const { life } = fakeApp(post);
+    const pending = life.switchModel("chat-1", "pi", "anthropic/claude-sonnet-5-5", null, "high", "resume");
+    const { attempt } = life.state.handoffs["chat-1"];
+    await pending;
+    expect(post).toHaveBeenCalledWith("/api/chat/continue", {
+      old_session: "chat-1", attempt, provider: "pi", model: "anthropic/claude-sonnet-5-5", carry: "resume", effort: "high",
+    });
+  });
+
+  it("explains automatic fallback and follows only the open chat", async () => {
+    const { life, calls, app } = fakeApp(() => Promise.resolve({}));
+    Object.assign(app.draft, { openId: "chat-1" });
+    const fallback = "AGY quota exhausted. Switched to Pi.";
+    life.onHandoff({ old_session: "chat-2", session: "other", fallback });
+    expect(calls).not.toContain("open other");
+    life.onHandoff({ old_session: "chat-1", session: "next", fallback });
+    await Promise.resolve();
+    expect(calls).toContain(`notice ${fallback}`);
+    expect(calls).toContain("open next");
   });
 
   it("follows handoff frames for its own chat until a final phase", () => {
     const { life } = fakeApp(() => new Promise(() => {}));
     void life.switchModel("chat-1", "codex", "gpt-5", null, null, "summary");
-    life.onHandoff({ old_session: "other-chat", phase: "starting", canCancel: false });
-    life.onHandoff({ old_session: "chat-1", phase: "summarizing", canCancel: true });
-    expect(life.state.handoffs["chat-1"]).toEqual({ old: "chat-1", phase: "summarizing", canCancel: true, error: null, carry: "summary" });
-    life.onHandoff({ old_session: "chat-1", phase: "cancelled", canCancel: false });
-    life.onHandoff({ old_session: "chat-1", phase: "starting", canCancel: false });
+    const { attempt } = life.state.handoffs["chat-1"];
+    life.onHandoff({ attempt, old_session: "other-chat", phase: "starting", canCancel: false });
+    life.onHandoff({ attempt, old_session: "chat-1", phase: "summarizing", canCancel: true });
+    expect(life.state.handoffs["chat-1"]).toEqual({ attempt, old: "chat-1", phase: "summarizing", canCancel: true, error: null, carry: "summary" });
+    life.onHandoff({ attempt, old_session: "chat-1", phase: "cancelled", canCancel: false });
+    life.onHandoff({ attempt, old_session: "chat-1", phase: "starting", canCancel: false });
     expect(life.state.handoffs["chat-1"]?.phase).toBe("cancelled");
   });
 });
@@ -354,25 +372,6 @@ describe("linked chat draft and notes", () => {
 
     expect(write.mock.calls.filter(([key]) => key === NOTES_STORE)).toHaveLength(1);
     expect(new App(new Api("test")).notes.list("next").map((note) => note.quote)).toEqual(["An earlier reply"]);
-  });
-});
-
-describe("linked chat reader", () => {
-  it("clears the older-page spinner when a stale reply arrives after linkage", async () => {
-    let reply!: (response: Response) => void;
-    const response = new Promise<Response>((resolve) => { reply = resolve; });
-    const app = new App(new Api("test", () => response));
-    const chat = app.reading.newChat("leaf");
-    app.draft.openId = chat.id;
-    Object.assign(chat, { loaded: true, state: "ready", older: 12, linkedTail: false });
-    const older = app.reading.loadOlder();
-    expect(app.state.chair.loadingOlder).toBe(true);
-
-    Object.assign(chat, { linkedTail: true, older: "leaf:12" });
-    app.notify();
-    reply(Response.json({ page: { start_offset: 0, end_offset: 12 }, rows: [], usage: null }));
-    await older;
-    expect(app.state.chair.loadingOlder).toBe(false);
   });
 });
 

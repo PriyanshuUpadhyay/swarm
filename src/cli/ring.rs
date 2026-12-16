@@ -96,31 +96,33 @@ impl Bus<'_> {
             deadline: Some(deadline),
             ..adapter.clone()
         };
+
         let acp = super::pty_host::acp_status(pane).is_some();
-        let vars = [("pane", pane)];
-        let read = || {
-            adapter
-                .capture_within(&vars, PANE_READ_TIMEOUT)
-                .unwrap_or_default()
-        };
-        if waits_on_question(
-            connection, &adapter, session_id, agent, provider, pane, &read,
-        ) {
+        let stored = stored_wait_and_log(self.conn, self.session, agent).unwrap_or_default();
+        if waits_on_question(stored, &adapter, provider, pane, proof, || {
+            capture_rows(&adapter, pane)
+        }) {
             return Ok(Some(RingResult::Held));
         }
-        if !acp && proof == Proof::Wait {
-            match provider {
-                Some(provider) if swarm::screen::reads_composer(provider) => {
-                    let _ = wait_for_input_box(provider, &read);
-                }
-                _ => {}
+
+        if !acp
+            && proof == Proof::Wait
+            && let Some(provider) = provider.filter(|p| swarm::screen::reads_composer(*p))
+        {
+            let (input, _) = wait_for_input_box(provider, &adapter, pane);
+            if matches!(input, InputBox::HookReview | InputBox::Question)
+                || (provider == Provider::Codex && input == InputBox::TimedOut)
+            {
+                return Ok(Some(RingResult::Held));
             }
         }
+
         let rung_at = unix_now()?;
         adapter.run("ring", &[("pane", pane), ("text", &text)])?;
         if proof == Proof::Later {
             return Ok(None);
         }
+
         let mut enters = 0;
         loop {
             std::thread::sleep(RING_POLL);
@@ -181,7 +183,11 @@ impl Bus<'_> {
         } else {
             (String::new(), Some(String::new()))
         };
-        if provider.is_some_and(|p| swarm::screen::holds(p, &rows, &ring_text(self.root))) {
+        let text = ring_text(self.root);
+        if provider.is_some_and(|p| swarm::screen::holds(p, &rows, &text)) {
+            if provider == Some(Provider::Codex) && !codex_retry_safe(screen.as_deref(), &text) {
+                return Ok(RingStep::Read(None));
+            }
             return Ok(RingStep::Held);
         }
         self.ring_proof(agent, provider, &rows, screen.as_deref(), rung_at)
@@ -271,32 +277,39 @@ pub(crate) fn ring_enter(adapter: &swarm::adapter::Adapter, pane: &str) -> CliRe
     Ok(())
 }
 
-/// Whether `agent_id` waits on a question: its stored state is `blocked`, or its pane shows a
-/// question. A dialog takes the ring's Enter as its answer, so a ring now would choose the first
-/// choice for the owner. A failed store read only skips the stored state, and a pane whose CLI is
-/// unknown has no question that swarm can read, so its screen is not read.
-fn waits_on_question(
+fn stored_wait_and_log(
     connection: &rusqlite::Connection,
-    adapter: &swarm::adapter::Adapter,
     session_id: &str,
     agent_id: &str,
-    provider: Option<Provider>,
-    pane: &str,
-    read: &impl Fn() -> String,
-) -> bool {
-    let (state, log): (Option<String>, Option<String>) = connection
-        .query_row(
-            "SELECT state, log FROM agent WHERE session_id = ?1 AND id = ?2",
-            (session_id, agent_id),
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap_or_default();
-    if matches!(
+) -> rusqlite::Result<(bool, Option<String>)> {
+    let (state, log): (Option<String>, Option<String>) = connection.query_row(
+        "SELECT state, log FROM agent WHERE session_id = ?1 AND id = ?2",
+        (session_id, agent_id),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let waiting = matches!(
         state
             .as_deref()
             .and_then(|state| AgentState::from_sql(state, None, None)),
         Some(AgentState::Waiting { .. })
-    ) {
+    );
+    Ok((waiting, log))
+}
+
+/// Hold for a stored or visible question, or for a nonwaiting Codex ring with no readable pane.
+/// A dialog takes the ring's Enter as its answer, so a ring now would choose the first
+/// choice for the owner. A failed store read only skips the stored state, and a pane whose CLI is
+/// unknown has no question that swarm can read, so its screen is not read.
+fn waits_on_question(
+    stored: (bool, Option<String>),
+    adapter: &swarm::adapter::Adapter,
+    provider: Option<Provider>,
+    pane: &str,
+    proof: Proof,
+    read: impl FnOnce() -> String,
+) -> bool {
+    let (waiting, log) = stored;
+    if waiting {
         return true;
     }
     if let Some((state, prompt)) = super::pty_host::acp_status(pane) {
@@ -305,33 +318,121 @@ fn waits_on_question(
     if provider.is_none() {
         return false;
     }
+
     let rows = read();
     let screen = screen_of(adapter, &[("pane", pane)], &rows).unwrap_or_else(|| rows.clone());
-    swarm::screen::question_open(
-        provider,
-        &screen,
-        || Some(rows.clone()),
-        log.as_deref().map(std::path::Path::new),
+
+    // A dialog can appear after capture. Its visible rows can prove a wait even when
+    // the older history cannot supply the missing top of the question.
+    let blocked = if provider == Some(Provider::Codex) {
+        (proof == Proof::Later && rows.trim().is_empty() && screen.trim().is_empty())
+            || codex_question(&rows, &screen).is_some()
+    } else {
+        pane_waiting(provider, &screen)
+    };
+
+    blocked
+        || swarm::screen::question_open(
+            provider,
+            &screen,
+            || Some(rows.clone()),
+            log.as_deref().map(std::path::Path::new),
+        )
+}
+
+fn pane_waiting(provider: Option<Provider>, rows: &str) -> bool {
+    matches!(
+        swarm::screen::read_pane(provider, rows),
+        Some(AgentState::Waiting { .. })
     )
 }
 
-/// Wait until `provider`'s CLI draws its input box, for at most `RING_READY_TIMEOUT`. A question on
-/// screen, such as a folder trust prompt, also ends the wait. True when the first read ends it, so
-/// the CLI was not starting.
-pub(crate) fn wait_for_input_box(provider: Provider, read: &impl Fn() -> String) -> bool {
-    let ready = std::time::Instant::now() + RING_READY_TIMEOUT;
-    let mut first = true;
-    while std::time::Instant::now() < ready {
-        let rows = read();
-        if swarm::screen::composer(provider, &rows).is_some()
-            || swarm::screen::prompt(&rows).is_some()
-        {
-            return first;
-        }
-        first = false;
-        std::thread::sleep(std::time::Duration::from_millis(200));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputBox {
+    Ready,
+    Delayed,
+    TimedOut,
+    HookReview,
+    Question,
+}
+
+/// Either read can show a question too incomplete for an answer card but able to take Enter.
+fn codex_question(rows: &str, screen: &str) -> Option<InputBox> {
+    if swarm::screen::codex_hook_review_open(screen)
+        || (rows != screen && swarm::screen::codex_hook_review_open(rows))
+    {
+        return Some(InputBox::HookReview);
     }
-    false
+
+    // A free-text question can be Waiting without any selectable choices.
+    let question = |frame: &str| {
+        swarm::screen::codex_question_open(frame) || pane_waiting(Some(Provider::Codex), frame)
+    };
+    (question(screen) || (rows != screen && question(rows))).then_some(InputBox::Question)
+}
+
+/// A dialog can replace the held text between capture and screen. For adapters without
+/// a screen verb, screen_of supplies the capture instead.
+fn codex_retry_safe(screen: Option<&str>, text: &str) -> bool {
+    screen.is_some_and(|rows| swarm::screen::codex_holds_draft(rows, text))
+}
+
+fn capture_rows(adapter: &swarm::adapter::Adapter, pane: &str) -> String {
+    adapter
+        .capture_within(&[("pane", pane)], PANE_READ_TIMEOUT)
+        .unwrap_or_default()
+}
+
+fn startup_input(
+    provider: Provider,
+    adapter: &swarm::adapter::Adapter,
+    pane: &str,
+    ready: InputBox,
+    rows: &mut String,
+) -> Option<InputBox> {
+    if provider == Provider::Codex {
+        let screen = adapter
+            .screen(&[("pane", pane)], PANE_READ_TIMEOUT)
+            .unwrap_or_default();
+        if let Some(question) = codex_question(rows, &screen) {
+            return Some(question);
+        }
+
+        if rows.trim().is_empty() {
+            *rows = screen;
+        }
+    } else if swarm::screen::prompt(rows).is_some() {
+        return Some(ready);
+    }
+    swarm::screen::composer(provider, rows).map(|_| ready)
+}
+
+/// A question also ends the startup wait. Codex marks both its composer and its hook
+/// choices with `›`, so inspect the prompt on the same read before treating it as ready.
+fn wait_for_input_box(
+    provider: Provider,
+    adapter: &swarm::adapter::Adapter,
+    pane: &str,
+) -> (InputBox, String) {
+    let ready = std::time::Instant::now() + RING_READY_TIMEOUT;
+    let ready = adapter.deadline.map_or(ready, |end| end.min(ready));
+    let adapter = swarm::adapter::Adapter {
+        deadline: Some(ready),
+        ..adapter.clone()
+    };
+
+    let mut rows = String::new();
+    let mut state = InputBox::Ready;
+    while std::time::Instant::now() < ready {
+        rows = capture_rows(&adapter, pane);
+        if let Some(input) = startup_input(provider, &adapter, pane, state, &mut rows) {
+            return (input, rows);
+        }
+        state = InputBox::Delayed;
+        let left = ready.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(left.min(std::time::Duration::from_millis(200)));
+    }
+    (InputBox::TimedOut, rows)
 }
 
 /// The pane's screen for `ring_proof`: the `screen` verb's output, or the capture `rows` when the

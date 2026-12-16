@@ -1,7 +1,6 @@
 //! Server action execute.
 
 use super::*;
-use std::collections::BTreeSet;
 
 pub(super) fn action_target(
     app: &Server,
@@ -37,6 +36,7 @@ pub(super) fn action_target(
 
 pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, ApiError> {
     match action {
+        Action::Recover(failure, seq) => failure.recover(app, seq).await,
         Action::Send(body) => send(app, body).await,
         Action::Interrupt(body) => interrupt(app, body).await,
         Action::Close(body) => {
@@ -124,6 +124,19 @@ async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
     }
 
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
+    // A queued send must not reach a replaced chair. Ordinary sends can still
+    // target archived chats; Flow checks both conditions again before typing.
+    if agent == "orchestrator" && !body.flow_followup {
+        let db = read_connection(&app.root)?;
+        let (_, continued) = swarm::store::continuation_source_state(&db, &body.session)?;
+        if continued {
+            return Err(error(
+                StatusCode::CONFLICT,
+                swarm::store::CHAT_CONTINUED_MESSAGE,
+            ));
+        }
+    }
+
     let text = if action_provider(app, &body.session, &agent)?
         == Some(swarm::providers::Provider::Claude)
     {
@@ -247,7 +260,7 @@ async fn archived(app: &App) -> Result<Value, ApiError> {
             &saved.owner,
             discovery::now(),
         );
-        Ok::<_, ApiError>(archived_titles(&snapshot, &saved.owner))
+        Ok::<_, ApiError>(tree::archived_titles(&snapshot, &saved.owner))
     })
     .await??;
     for session in sessions {
@@ -257,20 +270,6 @@ async fn archived(app: &App) -> Result<Value, ApiError> {
     }
     value["ok"] = json!(true);
     Ok(value)
-}
-
-fn archived_titles(snapshot: &Value, owner: &choices::OwnerChoices) -> BTreeMap<String, String> {
-    let workspaces: BTreeSet<_> = snapshot["archived"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|session| session["workspace"].as_str())
-        .collect();
-    workspaces
-        .into_iter()
-        .flat_map(|workspace| tree::archived_chats(snapshot, workspace, owner))
-        .map(|chat| (chat.id, chat.title))
-        .collect()
 }
 
 /// Names a chat worktree's branch from the chat's first prompt, and its sidebar row with it

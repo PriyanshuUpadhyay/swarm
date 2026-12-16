@@ -1,31 +1,29 @@
-// Shared types and selectors for the Flow 5-stage state machine (1B/2A/3A/4A and 5A/6A).
+// Shared types and selectors for the Flow 4-stage state machine (Event -> Rules -> Chat -> Deliver).
 
 import type { Snapshot } from "./api";
-import { SKIP_PREFIX, type FlowEvent } from "./flow";
+import type { FlowEvent, FlowPendingEvent } from "./flow";
 import type { Status } from "./nav";
-import { agentsOf, chairOfSession, isChair, paneStatus, type PaneStatus } from "./panes";
+import { agentsOf, isChair, paneStatus, type PaneStatus } from "./panes";
 
-export const FLOW_STAGES = ["Event", "Lead", "Decision", "Chat", "Deliver"] as const;
+export const FLOW_STAGES = ["Event", "Rules", "Chat", "Deliver"] as const;
 type StageName = (typeof FLOW_STAGES)[number];
-type StageStep = 1 | 2 | 3 | 4 | 5;
+type StageStep = 1 | 2 | 3 | 4;
 export type StageState = "done" | "working" | "waiting" | "failed" | "ended" | "bypass" | "todo";
-export type StageTrack = [StageState, StageState, StageState, StageState, StageState];
-
-export const LEAD_BRANCHES = ["spawn", "followup", "notify-dm", "skip"] as const;
-export type LeadBranch = (typeof LEAD_BRANCHES)[number];
+export type StageTrack = [StageState, StageState, StageState, StageState];
 
 export type ChatDecisionMeta = {
-  leadDetail: string;
-  leadConn: string;
-  decisionLabel: string;
-  decisionConn: string;
+  ruleLabel: string;
+  ruleDetail: string;
+  ruleConn: string;
 };
 
-// Single source of truth for chat-creating Lead dispositions and their stage copy/connectors.
+// Single source of truth for chat-creating rule dispositions (plus legacy Lead rows) and their stage copy/connectors.
 export const CHAT_DECISION_META: Record<string, ChatDecisionMeta> = {
-  lead_spawned: { leadDetail: "Triaged trigger", leadConn: "spawn", decisionLabel: "Spawn worktree chat", decisionConn: "open" },
-  lead_followup: { leadDetail: "Matched open session", leadConn: "follow", decisionLabel: "Follow up existing chat", decisionConn: "reopen" },
-  review_chat_starting: { leadDetail: "Started PR review", leadConn: "spawn", decisionLabel: "Review started", decisionConn: "open" },
+  rule_spawned: { ruleLabel: "Spawn worktree chat", ruleDetail: "Deterministic rule", ruleConn: "spawn" },
+  rule_followup: { ruleLabel: "Follow up existing chat", ruleDetail: "Matched open chat", ruleConn: "follow" },
+  lead_spawned: { ruleLabel: "Spawn worktree chat", ruleDetail: "Legacy routing decision", ruleConn: "spawn" },
+  lead_followup: { ruleLabel: "Follow up existing chat", ruleDetail: "Legacy routing decision", ruleConn: "follow" },
+  review_chat_starting: { ruleLabel: "Review started", ruleDetail: "Started PR review", ruleConn: "spawn" },
 };
 
 export type StageNodeInfo = {
@@ -35,7 +33,6 @@ export type StageNodeInfo = {
   headline: string;
   detail: string;
   connectorLabel?: string;
-  branches?: readonly string[];
 };
 
 export function stageNode(
@@ -43,7 +40,7 @@ export function stageNode(
   state: StageState,
   headline: string,
   detail: string,
-  extra?: Pick<StageNodeInfo, "connectorLabel" | "branches">,
+  extra?: Pick<StageNodeInfo, "connectorLabel">,
 ): StageNodeInfo {
   return { step, name: FLOW_STAGES[step - 1], state, headline, detail, ...extra };
 }
@@ -53,21 +50,11 @@ export function stageHeading(step: StageStep, label: string = FLOW_STAGES[step -
 }
 
 export function trackFromStages(stages: readonly StageNodeInfo[]): StageTrack {
-  return [stages[0].state, stages[1].state, stages[2].state, stages[3].state, stages[4].state];
-}
-
-export function isIntakeDisposition(disposition: string): boolean {
-  return disposition === "sent_to_lead" || disposition === "queued_for_lead";
+  return [stages[0].state, stages[1].state, stages[2].state, stages[3].state];
 }
 
 export function isChatDecisionDisposition(disposition: string): boolean {
   return Object.hasOwn(CHAT_DECISION_META, disposition);
-}
-
-export function isLeadDecisionDisposition(disposition: string): boolean {
-  return isChatDecisionDisposition(disposition)
-    || disposition === "lead_notified_dm"
-    || disposition.startsWith(SKIP_PREFIX);
 }
 
 export type FlowWorkerSummary = {
@@ -91,18 +78,14 @@ type MachineRowBase<G extends string = Status> = {
 
 export type PendingMachineRow = MachineRowBase & {
   eventKey: string;
-  kind: "pending" | "sent";
-  stalled: boolean;
+  status: FlowPendingEvent["status"];
   canDismiss: boolean;
   itemKey: string;
   stages: StageNodeInfo[];
   linkedEvents: FlowEvent[];
 };
 
-export type PreLeadExitRow = MachineRowBase & {
-  eventKey: string;
-  canResend: boolean;
-};
+export type PreRuleExitRow = MachineRowBase;
 
 export const DECISION_FILTERS = [
   { id: "all", label: "All", countKey: "all" },
@@ -111,21 +94,20 @@ export const DECISION_FILTERS = [
   { id: "failed", label: "Failed", countKey: "failed" },
 ] as const;
 
-type DecisionRowKind = "chat" | "notify_dm" | "lead_skip";
+type DecisionRowKind = "chat" | "notify_dm" | "rule_skip";
 export type DecisionFilter = (typeof DECISION_FILTERS)[number]["id"];
 
 export type DecisionMachineRow = MachineRowBase<Status | "idle"> & {
   kind: DecisionRowKind;
   itemKey: string;
   badgeTone: "neutral" | "waiting" | "done" | "failed" | "skip";
-  leadDecisionUnixSecs: number;
   stages: StageNodeInfo[];
   sessionId: string | null;
+  startId?: string;
   workspace: string | null;
   sourceUrl: string | null;
   draftPrUrl: string | null;
   linkedEvents: FlowEvent[];
-  matchedIntakeKeys: string[];
   eventCount: number;
   workers: FlowWorkerSummary[];
   holdingWorkers: FlowWorkerSummary[];
@@ -139,52 +121,17 @@ export type DecisionCounts = Record<(typeof DECISION_FILTERS)[number]["countKey"
 
 export type FlowMachineModel = {
   pendingRows: PendingMachineRow[];
-  preLeadExits: PreLeadExitRow[];
+  preRuleExits: PreRuleExitRow[];
+  legacyRequests: FlowEvent[];
   decisionRows: DecisionMachineRow[];
   counts: DecisionCounts;
-  leadStatus: LeadChairLiveStatus;
   pendingCount: number;
-  sentCount: number;
-  stalledCount: number;
-  sentCapped: boolean;
+  debouncingCount: number | null;
   itemsTotal: number;
   eventsLoaded: number;
   eventsTotal: number;
   eventsCapped: boolean;
 };
-
-export type LeadChairLiveStatus = "working" | "blocked" | "idle" | "unknown";
-
-export type PendingLeadPhase = "queued" | "idle" | "waiting" | "active";
-
-export function pendingLeadPhase(
-  row: Pick<PendingMachineRow, "kind" | "stalled" | "track">,
-): PendingLeadPhase {
-  if (row.kind === "pending") return "queued";
-  if (row.stalled) return "idle";
-  if (row.track[1] === "waiting") return "waiting";
-  return "active";
-}
-
-export function matchedKeysOfEvent(ev: FlowEvent): string[] {
-  if (ev.matched_intake_keys?.length) return ev.matched_intake_keys;
-  return ev.matched_intake_key ? [ev.matched_intake_key] : [];
-}
-
-export function leadChairLiveStatus(
-  leadSessionId: string | null,
-  swarmSnapshot: Snapshot | null,
-): LeadChairLiveStatus {
-  if (!swarmSnapshot) return "unknown";
-
-  const chair = chairOfSession(swarmSnapshot, leadSessionId);
-  if (!chair) return "idle";
-
-  const status = paneStatus(chair);
-  if (status === "working") return "working";
-  if (status === "blocked") return "blocked";
-  return "idle";
-}
 
 // Flow intentionally ranks blocked workers ahead of working workers (unlike background.ts GROUP_ORDER)
 // so human-input blockers surface immediately after failed panes.
@@ -198,10 +145,6 @@ const WORKER_SORT_ORDER: Record<PaneStatus, number> = {
 
 export function itemKeyOfEvent(event: FlowEvent): string | null {
   return event.item_key || null;
-}
-
-export function triggerKeyOf(event: FlowEvent): string | null {
-  return event.trigger_key ?? itemKeyOfEvent(event);
 }
 
 export function workersForSession(

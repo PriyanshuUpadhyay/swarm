@@ -158,6 +158,7 @@ impl Fixture {
                 streams: HashMap::new(),
                 followers: HashMap::new(),
                 retiring: HashMap::new(),
+                transcript_reads: HashMap::new(),
                 row_cache: VecDeque::new(),
                 starts_done: VecDeque::new(),
                 starts_running: HashSet::new(),
@@ -249,15 +250,26 @@ pub(super) async fn post_route(
     route: &str,
     body: Value,
 ) -> Result<Json<Value>, ApiError> {
+    post_with_capability(app, route, body, Some("1")).await
+}
+
+pub(super) async fn post_with_capability(
+    app: &App,
+    route: &str,
+    body: Value,
+    capability: Option<&str>,
+) -> Result<Json<Value>, ApiError> {
     async fn send(
         mut router: impl axum::ServiceExt<Request, Response = Response, Error = Infallible>,
         request: Request,
     ) -> Response {
         router.call(request).await.unwrap()
     }
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri(route)
+    let mut request = Request::builder().method(Method::POST).uri(route);
+    if let Some(value) = capability {
+        request = request.header("X-Swarm-Send-Unconfirmed", value);
+    }
+    let request = request
         .header(header::HOST, format!("127.0.0.1:{}", app.port))
         .header(header::AUTHORIZATION, format!("Bearer {}", app.token))
         .header(header::CONTENT_TYPE, "application/json")

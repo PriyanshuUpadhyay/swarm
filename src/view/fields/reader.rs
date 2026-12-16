@@ -6,7 +6,7 @@ use crate::view::{
     choices::OwnerChoices,
     discovery::{self, command_seconds_left},
     github::{self, LookupError},
-    tree::Tree,
+    tree::{Checkout, Tree},
 };
 use serde_json::Value;
 use std::{
@@ -16,7 +16,7 @@ use std::{
 
 struct GithubStamp {
     at: i64,
-    branch: Option<String>,
+    checkout: Option<Checkout>,
     merged_head: Option<String>,
 }
 
@@ -25,7 +25,7 @@ pub struct FieldReader {
     pub fields: BTreeMap<String, WorkspaceFields>,
     dirty_at: BTreeMap<String, i64>,
     github_at: BTreeMap<String, GithubStamp>,
-    diff_at: BTreeMap<String, (i64, String)>,
+    diff_at: BTreeMap<String, (i64, Checkout)>,
     cursor: Option<String>,
     cut_path: Option<String>,
     selected: Option<String>,
@@ -54,17 +54,21 @@ impl FieldReader {
         owner: &OwnerChoices,
         at: i64,
         mut inspect: impl FnMut(&str, Instant) -> Option<usize>,
-        mut lookup: impl FnMut(&str, Option<&str>, Instant) -> Result<Option<Vec<Value>>, LookupError>,
-        mut totals: impl FnMut(&str, &str, Instant) -> Option<LineTotals>,
+        mut lookup: impl FnMut(
+            &str,
+            Option<&Checkout>,
+            Instant,
+        ) -> Result<Option<Vec<Value>>, LookupError>,
+        mut totals: impl FnMut(&str, &Checkout, Instant) -> Option<LineTotals>,
     ) -> bool {
-        let branches: BTreeMap<_, _> = tree
+        let active: BTreeMap<_, _> = tree
             .projects
             .iter()
             .flat_map(|p| &p.workspaces)
             .filter(|w| {
                 !w.missing && !w.removed && !w.chats.is_empty() && !owner.archived.contains(&w.path)
             })
-            .filter_map(|w| Some((w.path.as_str(), w.branch.as_deref()?)))
+            .filter_map(|w| Some((w.path.as_str(), w.checkout()?)))
             .collect();
 
         let dirty: BTreeSet<_> = requested_paths("dirty", tree, &owner.fields)
@@ -74,18 +78,18 @@ impl FieldReader {
         let github: BTreeSet<_> = requested_paths("pr", tree, &owner.fields)
             .into_iter()
             .chain(requested_paths("ci", tree, &owner.fields))
-            .chain(branches.keys().copied())
+            .chain(active.keys().copied())
             .map(str::to_owned)
             .collect();
 
         let previous = self.fields.clone();
         let deadline = Instant::now() + github::LOOKUP_TIMEOUT;
         let time_left = || command_seconds_left(deadline).is_some();
-        let branch_of = |path: &str| tree.workspace(path).and_then(|(_, w)| w.branch.as_ref());
+        let checkout_of = |path: &str| tree.workspace(path).and_then(|(_, w)| w.checkout());
 
         self.dirty_at.retain(|path, _| dirty.contains(path));
         self.github_at.retain(|path, stamp| {
-            let keep = github.contains(path) && stamp.branch.as_ref() == branch_of(path);
+            let keep = github.contains(path) && stamp.checkout == checkout_of(path);
             if !keep && let Some(fields) = self.fields.get_mut(path) {
                 fields.set_github(WorkspaceFields::default());
             }
@@ -100,8 +104,8 @@ impl FieldReader {
             self.cut_path = None;
         }
 
-        self.diff_at.retain(|path, (_, branch)| {
-            let keep = branches.get(path.as_str()).copied() == Some(branch.as_str());
+        self.diff_at.retain(|path, (_, checkout)| {
+            let keep = active.get(path.as_str()) == Some(checkout);
             if !keep && let Some(fields) = self.fields.get_mut(path) {
                 fields.diff = None;
             }
@@ -111,14 +115,14 @@ impl FieldReader {
         self.fields
             .retain(|path, _| dirty.contains(path) || github.contains(path));
         if let Some(path) = self.selected.as_deref()
-            && let Some(&branch) = branches.get(path)
+            && let Some(checkout) = active.get(path)
             && self
                 .diff_at
                 .get(path)
                 .is_none_or(|(last, _)| at - last >= 10)
         {
-            self.diff_at.insert(path.into(), (at, branch.into()));
-            self.fields.entry(path.into()).or_default().diff = totals(path, branch, deadline);
+            self.diff_at.insert(path.into(), (at, checkout.clone()));
+            self.fields.entry(path.into()).or_default().diff = totals(path, checkout, deadline);
         }
 
         let paths: Vec<_> = dirty.union(&github).collect();
@@ -132,7 +136,6 @@ impl FieldReader {
                 break;
             }
 
-            let branch = branch_of(path);
             let read_dirty =
                 dirty.contains(path) && self.dirty_at.get(path).is_none_or(|last| at - last >= 10);
             let read_github = github.contains(path)
@@ -152,7 +155,8 @@ impl FieldReader {
                     .take_if(|cut| cut.as_str() == path.as_str())
                     .is_some();
 
-                let merged_head = match lookup(path, branch.map(String::as_str), deadline) {
+                let checkout = checkout_of(path);
+                let merged_head = match lookup(path, checkout.as_ref(), deadline) {
                     Err(LookupError::Deadline(_)) => {
                         if retry {
                             self.cursor = Some(path.clone());
@@ -203,7 +207,7 @@ impl FieldReader {
                     path.clone(),
                     GithubStamp {
                         at,
-                        branch: branch.cloned(),
+                        checkout,
                         merged_head,
                     },
                 );

@@ -9,21 +9,30 @@
 use super::Event;
 use super::native_json::{Fields, object};
 use super::pi::Fact;
+use crate::view::transcript::event::Handoff;
 use serde_json::Value;
 
-pub(super) fn join_text(content: Option<&Value>) -> String {
+pub(super) fn join_text(fact: &mut Fact, content: Option<&Value>) -> String {
     let Some(content) = content else {
         return String::new();
     };
     if let Some(text) = content.as_str() {
         return text.into();
     }
+    let Some(blocks) = content.as_array() else {
+        fact.incomplete_content();
+        return String::new();
+    };
+
     let mut parts = Vec::new();
-    for raw in content.as_array().into_iter().flatten() {
-        if let Some(block) = object(raw)
-            && block.text("type") == "text"
-        {
-            parts.push(block.text("text"));
+    for block in blocks {
+        match block["type"].as_str() {
+            Some("text") => parts.push(block["text"].as_str().unwrap_or_else(|| {
+                fact.incomplete_content();
+                ""
+            })),
+            Some("image") => {}
+            _ => fact.incomplete_content(),
         }
     }
     parts.join("\n")
@@ -59,6 +68,7 @@ pub(super) fn append_skill(fact: &mut Fact, text: &str) -> bool {
     let Some(tag_end) = head.find("\">\n") else {
         return false;
     };
+
     let rest = &head[tag_end + "\">\n".len()..];
     let Some(mut body_len) = rest.find(CLOSE) else {
         return false;
@@ -72,6 +82,7 @@ pub(super) fn append_skill(fact: &mut Fact, text: &str) -> bool {
         }
         next = rest[at + 1..].find(CLOSE).map(|next| at + 1 + next);
     }
+
     let name = &head[..name_end];
     let before = text[..start].trim_matches([' ', '\t', '\r', '\n']);
     let after = rest[body_len + CLOSE.len()..].trim_matches([' ', '\t', '\r', '\n']);
@@ -80,9 +91,21 @@ pub(super) fn append_skill(fact: &mut Fact, text: &str) -> bool {
         (false, true) => before.to_owned(),
         _ => after.to_owned(),
     };
-    fact.push(
-        Event::SystemMessage { kind: "command".into(), text: format!("<command-message>{name}</command-message>\n<command-name>/skill:{name}</command-name>\n<command-args>{words}</command-args>") },
-    );
+
+    let command = format!("/skill:{name}");
+    fact.handoff.get_or_insert_with(|| {
+        let prompt = if words.is_empty() {
+            command.clone()
+        } else {
+            format!("{command} {words}")
+        };
+        Handoff::OwnerCommand(prompt.into_boxed_str())
+    });
+    fact.push(Event::SystemMessage {
+        kind: "command".into(),
+        text: format!("<command-message>{name}</command-message>\n<command-name>{command}</command-name>\n<command-args>{words}</command-args>"),
+    });
+
     fact.push_with_meta(
         Event::SystemMessage {
             kind: "skill_body".into(),

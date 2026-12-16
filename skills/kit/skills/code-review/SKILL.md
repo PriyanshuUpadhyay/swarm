@@ -22,6 +22,7 @@ Pick the mode from the request and start directly from its reference file. Ask t
 
 More references, each read on its own trigger:
 
+- [references/simplify.md](references/simplify.md): read when check mode starts the `simplify` seat.
 - [references/whole.md](references/whole.md): read when check mode starts the `whole` seat.
 - [references/maintain.md](references/maintain.md): read when you add or change a rule, a lens, or a repo rules file.
 - [references/cleanup-rules.md](references/cleanup-rules.md): read at cleanup steps 2 to 5, for the user's rules the global file lacks.

@@ -23,7 +23,7 @@ pub struct Agent {
     pub state_source: Option<Source>,
     pub state_detail: Option<String>,
     pub state_kind: Option<WaitKind>,
-    /// The chat log the agent's provider hooks reported; null until the first report.
+    /// The agent's reported or discovered chat log; null until it is known.
     pub log: Option<String>,
     /// The question the agent's screen shows now, if any; `swarm answer` picks a choice.
     pub prompt: Option<crate::screen::Prompt>,

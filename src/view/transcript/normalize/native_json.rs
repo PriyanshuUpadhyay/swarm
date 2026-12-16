@@ -89,6 +89,7 @@ pub(super) fn parse_question_item(item: &Value) -> super::Question {
 
     let text = item.text("question");
     super::Question {
+        id: item.text("id"),
         question: if text.is_empty() {
             item.text("title")
         } else {

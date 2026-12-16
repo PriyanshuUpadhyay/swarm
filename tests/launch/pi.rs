@@ -194,3 +194,29 @@ fn a_pi_seat_gets_its_seat_block_in_the_system_prompt() {
         "{script}"
     );
 }
+
+/// A pi worker that has sent no status feed has no stored log, but Pi names its file by the id
+/// swarm gave it, so the listing finds the file.
+#[test]
+fn the_agent_listing_finds_the_log_of_a_pi_worker_with_no_status_feed() {
+    let home = scratch("pi-unreported-log");
+    let (session, connection) = seat_session(&home, "pi", "true");
+    std::fs::write(
+        home.join("screen"),
+        include_str!("../fixtures/screens/pi-idle.txt"),
+    )
+    .unwrap();
+    assert!(listed_seat(&home, &session)["log"].is_null());
+
+    let file = home.join(format!(
+        ".pi/agent/sessions/--work--/2026-10-14T00-00-00-000Z_{session}-seat.jsonl"
+    ));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}\n").unwrap();
+    assert_eq!(listed_seat(&home, &session)["log"], file.to_str().unwrap());
+
+    // Replacement checks the stored log against the one it saw before staging.
+    let rows = swarm::store::agents(&connection, &session).unwrap();
+    let seat = rows.iter().find(|row| row.id == "seat").unwrap();
+    assert!(seat.log.is_none());
+}

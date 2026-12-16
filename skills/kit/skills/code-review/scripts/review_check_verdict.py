@@ -38,6 +38,8 @@ def closes(kind, problem, answer):
 
 
 def crashes(problem):
+    # Keep the verb in “inputs crash rule evaluation”.
+    problem = re.sub(r"\bthe crash[ -]rules?\b", "the rule", problem, flags=re.I)
     return not OLDER.match(problem.strip()) and any(not DENIED.search(problem[:m.start()]) for m in CRASH.finditer(problem))
 
 
@@ -131,6 +133,8 @@ def verdict(name, only=None):
                              f"{(t['head'] or 'working tree')[:7]}", b["tail"][-1] if b["tail"] else "no output"))
     if only and not (d / only).is_file():
         raise SystemExit(f"{only}: no such file in {d}; name the seat file you wrote")
+
+    simplified = set()
     linted = 0
     for src, cells in rows(d, seats):
         if only and src != only:
@@ -139,6 +143,7 @@ def verdict(name, only=None):
         if len(cells) != 7:
             problems.append(f"{src}: a row has {len(cells)} cells, not 7: {' | '.join(cells)}")
             continue
+
         uid, rule, loc, quote, kind, problem, proof = cells
         quote, kind = quote.strip("`"), kind.lower()
         ids = {r.strip().strip("`") for r in rule.split(",")} - {"-", ""}
@@ -149,6 +154,7 @@ def verdict(name, only=None):
         if kind in ("fix", "ask", "note") and len(ids) > 1:
             problems.append(f"{uid}: a {kind} row names one rule, or `-` for a finding that no rule owns")
             continue
+
         unknown = ids - set(checklist[uid]["rules"]) - set(checklist[uid].get("tool", []))
         for rule_id in sorted(unknown):
             problems.append(f"{uid}: {rule_id} is not in this unit's checklist")
@@ -156,6 +162,7 @@ def verdict(name, only=None):
         if ids & set(checklist[uid].get("tool", [])):
             problems.append(f"{uid}: {', '.join(sorted(ids & set(checklist[uid]['tool'])))} belongs to the build gate, not a seat")
             continue
+
         if seats and src == "02-review.md":
             owners = checklist[uid].get("owners", {})
             owned = {r for r in ids if r in owners}
@@ -170,32 +177,42 @@ def verdict(name, only=None):
             if wrong or uid not in seats[seat]["units"]:
                 problems.append(f"seat {seat}: {uid}: row includes checks owned by another seat: {', '.join(sorted(wrong))}")
                 continue
+
         if proof.lower().strip(". ") in GENERIC:
             problems.append(f"{uid} {rule}: a {kind} needs a proof that names the case, the input, or why the rule cannot apply")
             continue
-        path = loc.split(":")[0].strip("`")
-        if kind in ("pass", "n/a"):  # a quote from the unit, or from code the diff removed in that file
-            src = d / "head" / u["file"]
-            head = src.read_text(encoding="utf-8").splitlines() if src.exists() else []
-            scope = head[max(u["range"][0] - 1, 0):u["range"][1]] + diff[u["file"]]["removed"]
+
+        passing = kind in ("pass", "n/a")
+        path = u["file"] if passing else loc.split(":")[0].strip("`")
+        lo, hi = u["range"]
+        simplify = src == "02-review-simplify.md"
+        if simplify and path != u["file"]:
+            problems.append(f"{uid}: cite this unit and put other files in the proof")
+            continue
+        info = diff.get(path, {})
+        removed = [line for n, line in info.get("removed", []) if not simplify or lo <= n <= hi]
+
+        if passing:
+            head_file = d / "head" / u["file"]
+            head = head_file.read_text(encoding="utf-8").splitlines() if head_file.exists() else []
+            scope = head[max(lo - 1, 0):hi] + removed
         else:  # the quote must be at the line the row names, or in code the diff removed from that file
             at = re.search(r":(\d+)(?:-(\d+))?", loc)
-            new = diff.get(path, {}).get("new", {})
+            new = info.get("new", {})
             numbers = [n for n in range(int(at.group(1)), int(at.group(2) or at.group(1)) + 1) if n in new] if at else []
+            if simplify:
+                numbers = [n for n in numbers if lo <= n <= hi]
             new_lines = [new[n] for n in numbers]
-            # A crash on code the change added is a defect the change made, whatever kind the seat chose
-            # (trial 5: a crash on a bad stored date stayed a note). A limit: answer still closes it. A context line
-            # is older code. An indented or moved line still counts, because removing a guard also moves its line.
-            made = [new[n] for n in numbers if n in diff.get(path, {}).get("added", ())]
-            if kind == "note" and crashes(problem) and any(quote in line for line in made):
-                kind = "fix"
-            # A TASTE- row is the owner's rule, so its break on added code is a fix (eval round 5: seats kept
-            # filing a hand-synced key list as a note after check.md said fix).
-            if kind == "note" and any(i.startswith("TASTE-") for i in ids) and any(quote in line for line in made):
-                kind = "fix"
-            # A second, fresh seat that disproves a fix turns it into an ask, so the owner decides; it never drops it.
-            # Decide this before answers match, so a plain answer can close the refuted row. A refuted row is the
-            # owner's call whatever its wording, so an older-defect wording asks for no proof (owner, 2026-12-03).
+
+            # Context lines are older code. Moved lines still count: moving a line can remove its guard.
+            made = [new[n] for n in numbers if n in info.get("added", ())]
+            # A broken TASTE rule is an owner requirement, not an optional suggestion (eval round 5).
+            if kind == "note" and any(quote in line for line in made):
+                if crashes(problem) or any(i.startswith("TASTE-") for i in ids):
+                    kind = "fix"
+
+            # Refute before matching answers: the owner can close a refuted fix with a plain answer,
+            # even when its wording would otherwise require proof of an older defect (owner, 2026-12-03).
             why = disproved.get((path, quote)) if kind == "fix" else None
             if why:
                 kind = "ask"
@@ -204,13 +221,18 @@ def verdict(name, only=None):
                                           and any(alt[1] == source.strip() for source in new_lines)
                                           and (closes(kind, "" if why else problem, alt[2])
                                                or (why and closes("fix", problem, alt[2])))), None))] if kind in ("ask", "fix") else []
-            scope = new_lines + diff.get(path, {}).get("removed", [])
+            scope = new_lines + removed
+
         if not any(quote in line for line in scope):
-            where = "in the unit" if kind in ("pass", "n/a") else f"at {loc.strip('`')} or in code removed from {path}"
+            where = "in the unit" if passing else f"at {loc.strip('`')} or in code removed from {path}"
             problems.append(f"{uid}: quote not found {where}: {quote!r}")
             continue
+
+        if simplify:
+            simplified.add(uid)
         seen.add(uid)
         done[uid] |= ids
+
         if kind in ("fix", "ask", "note"):
             open_defect = kind == "ask" and not matches and defect(problem)  # read before the rule ID goes in front
             problem = f"{rule}: {problem}" if ids else problem
@@ -264,16 +286,20 @@ def verdict(name, only=None):
         body = re.sub(rf"^(?:{'|'.join(PROOF)})\s*", "", text, flags=re.I)
         if body.lower().strip(". ") in GENERIC:
             problems.append(f"answers.md {path} `{quote}`: an answer needs a record the user approved or a failing test")
+
+    if "simplify" in seats and only in (None, "02-review-simplify.md"):
+        problems += [f"seat simplify: {uid}: no row" for uid in seats["simplify"]["units"] if uid not in simplified]
     if only:
+        # Seat lint returns before verdict so a bad quote goes back to the seat that wrote it.
         if not linted:
             problems.append(f"{only}: no row starts with | u<n> |, so nothing was checked")
-        # A seat runs this as it writes, so a bad quote goes back to the same seat before the verdict.
         print(*(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", p) for p in problems or [f"{only}: rows ok"]), sep="\n")
         return 1 if problems else 0
 
-    whole = d / "02-review-whole.md"
-    if "whole" in seats and not (whole.exists() and re.search(r"^Intent: \S", whole.read_text(encoding="utf-8"), re.M)):
-        problems.append("seat whole: 02-review-whole.md needs an `Intent:` line; see references/whole.md")
+    for seat, label in (("whole", "Intent"), ("simplify", "Simplify")):
+        report = d / f"02-review-{seat}.md"
+        if seat in seats and not (report.is_file() and re.search(rf"^{label}: +\S", report.read_text(encoding="utf-8"), re.M)):
+            problems.append(f"seat {seat}: {report.name} needs a nonempty `{label}:` line; see references/{seat}.md")
 
     missing = {uid: [r for r in checklist[uid]["rules"] if r not in done[uid]] for uid in units}
     if seats:

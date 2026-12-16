@@ -3,11 +3,39 @@
 import { describe, expect, it } from "vitest";
 import { chair, session } from "./chat-fixtures";
 import { accountCli, accountColor, agentInput, chooseModel, cliName, levelWord, limitText, runLabel, runTip, savedCarry, switchOutcome, usageLabel, usageTitle } from "./composer";
+import { harness } from "./composer-harness";
+import { tree } from "./nav-fixtures";
 import type { Meter } from "./settings-types";
 
 
 describe("run chip", () => {
   const run = (provider: string, model: string | null, effort: string | null = null, account: string | null = null) => ({ provider, model, effort, account });
+
+  it.each([
+    { state: "working", usage_limit: {}, switchCarry: "summary", carry: "file" },
+    { state: "working", usage_limit: {}, switchCarry: "clean", carry: "clean" },
+    { state: "error", usage_limit: null, switchCarry: "summary", carry: "file" },
+    { state: "done", usage_limit: null, switchCarry: "summary", carry: "summary" },
+  ] as const)("switches from $state with $switchCarry selected using $carry", ({ state, usage_limit, switchCarry, carry }) => {
+    const { app, posts, snapshot } = harness(undefined, () => new Promise(() => {}));
+    app.draft.tree = { ...tree([]), prefs: { switchCarry } };
+    snapshot({ state, usage_limit });
+    app.life.pickRun("chat", { provider: "codex", model: "gpt-5", effort: null, account: null });
+    expect(posts).toEqual([{ path: "/api/chat/continue", body: { old_session: "chat", attempt: app.life.state.handoffs.chat.attempt, provider: "codex", model: "gpt-5", carry } }]);
+  });
+
+  it("defers a pick during a reply and accepts confirmation when the reply hits a usage limit", () => {
+    const { app, posts, snapshot } = harness(undefined, () => new Promise(() => {}));
+    app.draft.openId = "chat";
+    snapshot({ state: "working" });
+    app.life.pickRun("chat", { provider: "claude", model: "sonnet", effort: null, account: null });
+    expect(app.life.runBusy("chat")).toBe(true);
+    snapshot({ state: "working", usage_limit: {} });
+    expect(posts).toEqual([]);
+    expect(app.life.runBusy("chat")).toBe(false);
+    app.life.confirmSwitch("chat");
+    expect(posts).toEqual([{ path: "/api/chat/continue", body: { old_session: "chat", attempt: app.life.state.handoffs.chat.attempt, provider: "claude", model: "sonnet", carry: "resume" } }]);
+  });
 
   it("names the account, model and thinking, and the CLI where no account is", () => {
     expect(runLabel(agentInput(session(), [chair({ provider: "claude", model: "claude-sonnet-5-5", effort: "high", account: "work" })]))).toBe("work · claude-sonnet-5-5 · high");

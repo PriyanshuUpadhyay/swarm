@@ -10,6 +10,26 @@ use super::*;
 
 pub(super) mod pi;
 
+/// Only launches selected by a profile can be switched automatically.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProfileRoute {
+    pub pane: String,
+    pub runner: String,
+    pub cwd: std::path::PathBuf,
+    #[serde(default)]
+    pub tried: Vec<String>,
+}
+
+/// Record the model Pi actually starts so the route and the account refer to the same login.
+pub(crate) fn expand_pi_default(runner: &mut swarm::config::Runner) {
+    if runner.provider == Provider::Pi
+        && runner.model == "default"
+        && let Some(model) = swarm::providers::pi_default_model()
+    {
+        runner.model = model;
+    }
+}
+
 pub(crate) fn launch(
     root: &std::path::Path,
     connection: &mut rusqlite::Connection,
@@ -23,15 +43,23 @@ pub(crate) fn launch(
         use std::io::Write;
         let _ = writeln!(std::io::stderr(), "{notice}");
     }
+
     let LaunchOptions {
         agent_id,
         role,
+        replace_failed_pane,
+        failed_at,
+        failed_seq,
+        failed_log_sha256,
+        failed_detail_sha256,
         provider: mut requested_provider,
         model,
         effort,
         account,
         cwd,
+        automated,
     } = options;
+
     let (agent_id, role) = (agent_id.as_str(), role.as_str());
     let (mut requested_model, mut effort) = (model.as_deref(), effort.as_deref());
     if !swarm::bus::valid_agent_id(agent_id) {
@@ -41,7 +69,7 @@ pub(crate) fn launch(
         return Err(reason.into());
     }
     // Fail before any trust write, so a stray launch outside a session changes nothing.
-    session_id()?;
+    let session = session_id()?;
     let cli_default = matches!(mode, LaunchMode::CliDefault);
     let repeat_default =
         matches!(&mode, LaunchMode::Fresh { force: false, extra } if extra.is_empty());
@@ -117,8 +145,32 @@ pub(crate) fn launch(
     let cwd = std::fs::canonicalize(&cwd)
         .map_err(|error| format!("swarm: bad --cwd {}: {error}", cwd.display()))?;
 
+    let replacement = if let Some(pane) = replace_failed_pane {
+        if !matches!(account, AccountPick::Auto) {
+            return Err("swarm: a replacement requires automatic account selection".into());
+        }
+
+        let turn = FailedTurn {
+            pane,
+            at: failed_at.ok_or("swarm: replacement needs --failed-at")?,
+            seq: failed_seq.ok_or("swarm: replacement needs --failed-seq")?,
+            log_sha256: failed_log_sha256.ok_or("swarm: replacement needs --failed-log-sha256")?,
+            detail_sha256: failed_detail_sha256,
+        };
+        Some(FailedPane::check(
+            root, connection, &session, agent_id, role, &cwd, turn,
+        )?)
+    } else {
+        None
+    };
+
     // CLI-default mode keeps the one-off provider settings without using a role model.
     let model = requested_model.or(cli_default.then_some("default"));
+    let ordinary_profile = (repeat_default || resume.is_some())
+        && model.is_none()
+        && effort.is_none()
+        && matches!(account, AccountPick::Auto);
+
     let (mut runner, probe): (swarm::config::Runner, Probe) = match model {
         // A one-off model runs exactly that runner, with no fallback (ADR 0033). It keeps the
         // role's runner for that provider, so its sandbox and permission stay (ADR 0163).
@@ -127,6 +179,7 @@ pub(crate) fn launch(
             let profile = config
                 .profile(role)
                 .map_err(|error| format!("swarm: {error}"))?;
+
             let provider = match requested_provider {
                 Some(provider) => provider,
                 None if role == "chat" => {
@@ -140,10 +193,21 @@ pub(crate) fn launch(
                         format!("swarm: {role}: profile has no runner; add --provider")
                     })?,
             };
-            let runner = swarm::config::one_off(profile, provider, model)
-                .map_err(|error| format!("swarm: {error}"))?;
+
+            let runner = if replacement.is_some() {
+                replacement_runner(
+                    profile,
+                    provider,
+                    model,
+                    effort.ok_or("swarm: replacement needs --effort")?,
+                )?
+            } else {
+                swarm::config::one_off(profile, provider, model)
+                    .map_err(|error| format!("swarm: {error}"))?
+            };
             (runner, Probe::new(&config, Some(account.as_str())))
         }
+
         None => {
             let (runner, _, probe) = resolve_role(
                 role,
@@ -155,37 +219,45 @@ pub(crate) fn launch(
             (runner, probe)
         }
     };
-    // A switch keeps the chat and changes only its run, so the effort is the owner's pick.
-    // pi's `default` hides which login it runs on, so the chat shows no account to switch.
-    if !cli_default
-        && runner.provider == Provider::Pi
-        && runner.model == "default"
-        && let Some(model) = swarm::providers::pi_default_model()
-    {
-        runner.model = model;
+
+    if !cli_default {
+        expand_pi_default(&mut runner);
     }
+    // A switch keeps the chat and changes only its run, so the effort is the owner's pick.
     if let Some(effort) = effort {
         if !runner.provider.info().efforts.contains(&effort) {
             return Err(format!("swarm: --effort {effort} is not a level of this CLI").into());
         }
         runner.effort = effort.into();
     }
+    if let Some(failed) = &replacement {
+        failed.check_next(&runner)?;
+    }
+
     let account_deadline = probe.deadline;
     if let Some(reason) = swarm::bus::fable_refusal(agent_id, role, &runner.model) {
         return Err(reason.into());
     }
 
-    let argv = if cli_default {
-        swarm::bus::argv_with_cli_default
+    let home = swarm::paths::home()?;
+    let mut command = if cli_default {
+        swarm::bus::argv_with_cli_default(agent_id, role, &runner, &home, &cwd)?
     } else {
-        swarm::bus::argv
+        let host = replacement
+            .as_ref()
+            .and_then(|failed| failed.host.as_deref());
+        swarm::bus::argv_with_pty_host(agent_id, role, &runner, &home, &cwd, host)?
     };
-    let mut command = argv(agent_id, role, &runner, &swarm::paths::home()?, &cwd)?;
+
     let kind = runner.provider;
     let mut extra = swarm::bus::extra_args(kind, &extra, force)?;
-    if let Some((_, id)) = &resume {
+    if let Some((original, id)) = &resume {
+        if kind != *original {
+            return Err(format!("swarm: cannot resume {original} history with {kind}; switch model with a file handoff instead").into());
+        }
         extra = resume_args(kind, id);
     }
+
     // Trust and pane environment must use the same native pick.
     // A provider with no account source launches on its CLI's own login, so `auto` means
     // nothing there; the chat profile passes it whichever runner starts.
@@ -243,11 +315,11 @@ pub(crate) fn launch(
     };
     let mut pane_dir = cwd.clone();
     let user_home = std::path::PathBuf::from(env_var("HOME")?);
-    // The app makes a chair launch in the folder the owner picked, and hides its pane, so
-    // that pick is consent for that one folder (owner answer I1, ADR 0043).
+    // A manual chair's folder pick gives consent for that one folder (ADR 0043).
+    // Automation has no such pick, but still honors the owner's standing consent.
     let consent = if standing_consent() {
         TrustConsent::Standing
-    } else if agent_id == "orchestrator" {
+    } else if agent_id == "orchestrator" && !automated {
         TrustConsent::Picked
     } else {
         TrustConsent::Ask
@@ -270,6 +342,7 @@ pub(crate) fn launch(
         }
         swarm::store::set_chair_provider(connection, &session_id()?, kind)?;
     }
+    let mut pi_dir = None;
     match kind {
         Provider::Codex | Provider::Agy => match trust_target(&cwd, &user_home) {
             Ok(target) if kind == Provider::Codex => {
@@ -308,15 +381,16 @@ pub(crate) fn launch(
         Provider::Pi => {
             // pi has no hooks. It takes the session id swarm gives it, so its log is found by
             // that id, and it reads the host contract from its system prompt (ADR 0086).
-            let session = session_id()?;
             // A resume opens the stored session, which `session new` may have named.
-            let id = match &resume {
-                Some((_, id)) => id.clone(),
-                None => format!("{session}-{agent_id}"),
+            let id = match (&resume, &replacement) {
+                (Some((_, id)), _) => id.clone(),
+                (None, Some(failed)) => failed.launch_id.clone(),
+                (None, None) => format!("{session}-{agent_id}"),
             };
+            let dir = cwd.join(swarm::providers::pi_agent_dir(&user_home));
             let args = pi::launch_args(
                 root,
-                &cwd.join(swarm::providers::pi_agent_dir(&user_home)),
+                &dir,
                 &session,
                 agent_id,
                 &id,
@@ -325,6 +399,7 @@ pub(crate) fn launch(
                     .as_ref()
                     .is_some_and(|account| account.env.contains_key("PI_CODEX_HOME")),
             )?;
+            pi_dir = Some(dir);
             extra.splice(0..0, args);
             if agent_id == "orchestrator" {
                 swarm::store::set_chair(connection, &session, Some((kind.id(), &id)))?;
@@ -384,23 +459,44 @@ pub(crate) fn launch(
     // Every adapter's spawn verb opens the pane in the working directory it runs in.
     env::set_current_dir(&pane_dir)?;
 
-    spawn_agent(
+    let pane = spawn_agent(
         connection,
         root,
         agent_id,
         role,
         SpawnOptions {
             provider: kind,
+            pi_dir: pi_dir.as_deref(),
             account: picked.as_ref(),
             command: &command,
             runner: &runner,
             cli_default_model: cli_default,
+            replacement: replacement.as_ref(),
         },
         account_deadline,
     )?;
+
+    let path = profile_path(root, &session, agent_id);
+    if ordinary_profile {
+        let marker = ProfileRoute {
+            pane,
+            cwd,
+            runner: runner.label(),
+            tried: Vec::new(),
+        };
+
+        if let Err(error) = serde_json::to_string(&marker)
+            .map_err(std::io::Error::other)
+            .and_then(|text| swarm::paths::write_atomic(&path, &text))
+        {
+            eprintln!("swarm: could not record the profile launch: {error}");
+        }
+    } else if replacement.is_none() {
+        let _ = std::fs::remove_file(path);
+    }
+
     // A resumed chat is open again, and an imported one now has panes the app reaches.
     if resume.is_some() {
-        let session = session_id()?;
         swarm::store::set_sessions_archived(connection, std::slice::from_ref(&session), false)?;
         connection.execute(
             "UPDATE session SET adapter = ?2 WHERE id = ?1 AND adapter IS NULL",

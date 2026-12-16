@@ -6,7 +6,7 @@ import type { App } from "../core/app";
 import { safeUrl } from "../core/changes";
 import { plural } from "../core/count";
 import { eventStatusMeta } from "../core/flow";
-import type { CanvasNode, CanvasTarget, CanvasTone } from "../core/flow-canvas";
+import { mapNodeTargetRef, type CanvasNode, type CanvasTarget, type CanvasTone } from "../core/flow-canvas";
 import type { FlowWorkerSummary } from "../core/flow-machine";
 import type { PaneStatus } from "../core/panes";
 import { cn } from "../lib/utils";
@@ -105,24 +105,20 @@ function EventNodeBody({ node, now }: { node: CanvasNode; now: number }) {
   );
 }
 
-function HubNodeBody({ node, onOpenChat }: { node: CanvasNode; onOpenChat: (id: string) => void }) {
+function HubNodeBody({ node }: { node: CanvasNode }) {
   const c = node.hubCounts;
-  const sessionId = node.sessionId;
   if (!c) return null;
+
+  const queueText = c.debouncing
+    ? `${c.pending} (${c.debouncing} debouncing)`
+    : `${c.pending} pending`;
 
   return (
     <div className="flex flex-1 flex-col gap-1.5 text-xs">
-      <div className="flex justify-between"><span className="text-muted-foreground">Pending</span><span className={c.pending > 0 ? "text-waiting" : "text-foreground"}>{c.pending} queued · {c.sent} sent</span></div>
+      <div className="flex justify-between"><span className="text-muted-foreground">Queue</span><span className={node.stageState === "waiting" ? "text-waiting" : "text-foreground"}>{queueText}</span></div>
       <div className="flex justify-between"><span className="text-muted-foreground">Active</span><span className="text-foreground">{plural(c.active, "chat")}</span></div>
       <div className="flex justify-between"><span className="text-muted-foreground">Needs you</span><span className={c.waiting > 0 ? "text-waiting" : "text-foreground"}>{c.waiting}</span></div>
       <div className="flex justify-between"><span className="text-muted-foreground">Events</span><span className="text-muted-foreground">{c.eventsLoaded} loaded</span></div>
-      <div className="flex-1" />
-      {sessionId && (
-        <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-          onPointerDown={(e) => e.stopPropagation()} onClick={() => onOpenChat(sessionId)}>
-          Open Lead chat
-        </Button>
-      )}
     </div>
   );
 }
@@ -148,8 +144,7 @@ function DeliverNodeBody({ node }: { node: CanvasNode }) {
 }
 
 function MapClusterBody({ node, onSelectTarget }: { node: CanvasNode; onSelectTarget: (target: CanvasTarget) => void }) {
-  const rowId = node.rowId;
-  const itemKey = node.itemKey;
+  const target = mapNodeTargetRef(node);
 
   return (
     <div className="flex flex-1 flex-col justify-between gap-1.5 text-xs">
@@ -158,14 +153,14 @@ function MapClusterBody({ node, onSelectTarget }: { node: CanvasNode; onSelectTa
           {node.detail}
         </p>
       )}
-      {node.kind === "map_cluster" && rowId && itemKey && (
+      {node.kind === "map_cluster" && target && (
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-xs text-muted-foreground">{node.selected ? "Selected path" : node.badge}</span>
           <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              onSelectTarget({ kind: "item", rowId, itemKey });
+              onSelectTarget({ kind: "item", ...target });
             }}>
             {node.tone === "waiting" ? "Open full question card ↗" : "Open item ↗"}
           </Button>
@@ -178,12 +173,10 @@ function MapClusterBody({ node, onSelectTarget }: { node: CanvasNode; onSelectTa
 function StaticNodeBody({
   node,
   now,
-  onOpenChat,
   onSelectTarget,
 }: {
   node: CanvasNode;
   now: number;
-  onOpenChat: (id: string) => void;
   onSelectTarget: (target: CanvasTarget) => void;
 }) {
   switch (node.kind) {
@@ -192,7 +185,7 @@ function StaticNodeBody({
       return <EventNodeBody node={node} now={now} />;
 
     case "hub":
-      return <HubNodeBody node={node} onOpenChat={onOpenChat} />;
+      return <HubNodeBody node={node} />;
 
     case "deliver":
       return <DeliverNodeBody node={node} />;
@@ -201,17 +194,15 @@ function StaticNodeBody({
     case "map_event":
       return <MapClusterBody node={node} onSelectTarget={onSelectTarget} />;
 
-    case "decision":
+    case "rules":
       return (
         <div className="flex flex-col gap-1.5 text-xs">
-          <span className="w-fit rounded bg-selected px-1.5 py-0.5 font-mono text-xs text-foreground">{node.badge}</span>
+          {node.badge && <span className="w-fit rounded bg-selected px-1.5 py-0.5 font-mono text-xs text-foreground">{node.badge}</span>}
           <span className="text-foreground">{node.detail}</span>
           {node.workspace && <span className="truncate font-mono text-xs text-muted-foreground">{node.workspace}</span>}
         </div>
       );
 
-    case "candidate":
-    case "lead":
     case "chat":
     case "worker":
     case "workers_group":
@@ -231,7 +222,7 @@ function NodeHeader({
   onOpenChat: (id: string) => void;
 }) {
   const sessionId = node.sessionId;
-  const showTab = Boolean(sessionId) && (node.kind === "chat" || node.kind === "lead");
+  const showTab = Boolean(sessionId) && node.kind === "chat";
 
   return (
     <header
@@ -246,7 +237,7 @@ function NodeHeader({
         {node.title}
       </span>
 
-      {node.badge && node.kind !== "decision" && (
+      {node.badge && node.kind !== "rules" && (
         <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs text-muted-foreground">{node.badge}</span>
       )}
       {node.subtitle && <span className="shrink-0 font-mono text-xs text-muted-foreground">{node.subtitle}</span>}
@@ -300,9 +291,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   onSelectTarget: (target: CanvasTarget) => void;
   onJumpToWaiting?: (workerId: string) => void;
 }) {
-  const isLive = (node.kind === "chat" && node.stageState !== "bypass")
-    || node.kind === "worker"
-    || (node.kind === "lead" && Boolean(node.pendingRow));
+  const isLive = (node.kind === "chat" && node.stageState !== "bypass" && node.stageState !== "todo")
+    || node.kind === "worker";
   const handleFocus = () => onFocus(node);
   const handleStartDrag = (e: React.PointerEvent) => onStartDrag(node, e);
 
@@ -327,7 +317,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
         ) : node.kind === "workers_group" ? (
           <WorkersGroupBody workers={node.workers ?? []} onJumpToWaiting={onJumpToWaiting} />
         ) : (
-          <StaticNodeBody node={node} now={now} onOpenChat={onOpenChat} onSelectTarget={onSelectTarget} />
+          <StaticNodeBody node={node} now={now} onSelectTarget={onSelectTarget} />
         )}
       </div>
     </article>

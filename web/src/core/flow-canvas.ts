@@ -1,17 +1,13 @@
-// Entry point for Flow Infinite Canvas graphs (5A focused item view + 6A live nodes).
+// Entry point for Flow 4-stage Infinite Canvas graphs (focused item view + live worker nodes).
 
 import { plural } from "./count";
 import { sourceLabel } from "./flow";
 import {
   isChatDecisionDisposition,
-  LEAD_BRANCHES,
-  pendingLeadPhase,
   stageHeading,
-  triggerKeyOf,
   type DecisionMachineRow,
   type FlowMachineModel,
   type FlowWorkerSummary,
-  type LeadBranch,
   type PendingMachineRow,
   type StageState,
 } from "./flow-machine";
@@ -35,6 +31,11 @@ import {
 export * from "./flow-canvas-types";
 export * from "./flow-canvas-map";
 
+const PENDING_CARD_W = 224;
+const PENDING_CARD_H = 176;
+const PENDING_ROW_Y = 72;
+const PENDING_EVENT_X = 20;
+
 const INDIVIDUAL_WORKER_LIMIT = 2;
 const WORKER_SINGLE_W = 256;
 const WORKER_GROUP_W = 320;
@@ -42,15 +43,6 @@ const WORKER_GAP_Y = 20;
 const WORKER_DEFAULT_H = 210;
 const WORKER_WAITING_H = 340;
 const WIRE_ANCHOR_PAD = 24;
-
-type CandidateSpec = { wireLabel: string; title: string; detail: string };
-
-const LEAD_CANDIDATES: Record<LeadBranch, CandidateSpec> = {
-  spawn: { wireLabel: "spawn", title: stageHeading(3, "Candidate: Spawn chat"), detail: "Opens new worktree + Chair chat" },
-  followup: { wireLabel: "follow", title: stageHeading(3, "Candidate: Follow up"), detail: "Reopens existing session if related" },
-  "notify-dm": { wireLabel: "DM", title: stageHeading(3, "Candidate: Notify DM"), detail: "Direct reply, no worktree chat" },
-  skip: { wireLabel: "skip", title: stageHeading(3, "Candidate: Skip"), detail: "Terminal · logs short reason" },
-};
 
 const WORKER_TONE: Record<PaneStatus, CanvasTone> = {
   error: "failed",
@@ -79,55 +71,84 @@ const WORKER_WIRE_TONE: Record<PaneStatus, CanvasWire["tone"]> = {
 function buildPendingCanvas(
   row: PendingMachineRow,
   model: FlowMachineModel,
-  leadSessionId: string | null,
   overrides: LayoutOverrides,
 ): CanvasGraph {
   const evNode = applyPos({
-    id: `ev:${row.id}`, kind: "event", x: 20, y: 72, w: 224, h: 176,
-    title: stageHeading(1, row.kind === "sent" ? "Sent to Lead" : "Incoming Event"),
+    id: `ev:${row.id}`, kind: "event",
+    x: PENDING_EVENT_X, y: PENDING_ROW_Y, w: PENDING_CARD_W, h: PENDING_CARD_H,
+    title: stageHeading(1, "Incoming Event"),
     badge: sourceLabel(row.source), stageState: "done", tone: "done",
     rowId: row.id, itemKey: row.itemKey, detail: row.title, events: row.linkedEvents, pendingRow: row,
   }, overrides);
 
-  const leadNode = applyPos({
-    id: "lead:shared", kind: "lead", x: 312, y: 52, w: 396, h: 530,
-    title: stageHeading(2, "Shared Flow Lead"), subtitle: pendingLeadPhase(row),
-    stageState: row.track[1], tone: "focus", sessionId: leadSessionId, agentId: "chair",
-    detail: "Message shared Flow Lead (next turn; does not override in-flight decision)", pendingRow: row,
+  const rulesNode = applyPos({
+    id: `rules:${row.id}`, kind: "rules",
+    x: 308, y: PENDING_ROW_Y, w: 248, h: PENDING_CARD_H,
+    title: stageHeading(2), badge: row.badge, subtitle: row.status,
+    stageState: row.track[1], tone: row.track[1] === "waiting" ? "waiting" : "focus",
+    detail: row.detail, pendingRow: row,
+  }, overrides);
+
+  const chatNode = applyPos({
+    id: `chat:${row.id}`, kind: "chat",
+    x: 624, y: PENDING_ROW_Y, w: PENDING_CARD_W, h: PENDING_CARD_H,
+    title: stageHeading(3, `Chat (${row.stages[2].headline.toLowerCase()})`), stageState: row.track[2], tone: "ghost",
+    detail: row.stages[2].detail,
+  }, overrides);
+
+  const delivNode = applyPos({
+    id: `deliver:${row.id}`, kind: "deliver",
+    x: 912, y: PENDING_ROW_Y, w: PENDING_CARD_W, h: 148,
+    title: stageHeading(4), subtitle: row.stages[3].headline, stageState: row.track[3], tone: "ghost",
+    detail: row.stages[3].detail,
   }, overrides);
 
   const nodes: CanvasNode[] = [evNode];
   const wires: CanvasWire[] = [
-    { id: "w-ev-lead", x1: evNode.x + evNode.w, y1: evNode.y + 84, x2: leadNode.x, y2: leadNode.y + 180, kind: "h", tone: "done", dashed: false, label: row.kind === "sent" ? "sent" : "queue" },
+    {
+      id: "w-ev-rules",
+      x1: evNode.x + evNode.w, y1: evNode.y + evNode.h / 2,
+      x2: rulesNode.x, y2: rulesNode.y + rulesNode.h / 2,
+      kind: "h", tone: "done", dashed: false,
+      label: row.stages[0].connectorLabel,
+    },
   ];
 
-  // Only show another queued (not already sent) item behind the held gate.
-  const nextQueued = model.pendingRows.find((p) => p.kind === "pending" && p.id !== row.id);
+  const nextQueued = model.pendingRows.find((p) => p.id !== row.id && p.status !== "dispatching");
   if (nextQueued) {
     const qn = applyPos({
-      id: `queued:${nextQueued.id}`, kind: "queued_next", x: 20, y: 280, w: 224, h: 152,
-      title: "Queued next", badge: sourceLabel(nextQueued.source), stageState: "waiting", tone: "waiting",
+      id: `queued:${nextQueued.id}`, kind: "queued_next",
+      x: PENDING_EVENT_X, y: 280, w: PENDING_CARD_W, h: 152,
+      title: nextQueued.badge, badge: sourceLabel(nextQueued.source), stageState: nextQueued.track[1],
+      tone: nextQueued.track[1] === "waiting" ? "waiting" : "focus",
       rowId: nextQueued.id, itemKey: nextQueued.itemKey, detail: nextQueued.title, pendingRow: nextQueued,
     }, overrides);
 
     nodes.push(qn);
-    wires.push({ id: "w-queued-gate", x1: qn.x + qn.w, y1: qn.y + 76, x2: leadNode.x - 16, y2: qn.y + 76, kind: "gate", tone: "waiting", dashed: true, label: "held" });
-  }
-  nodes.push(leadNode);
-
-  LEAD_BRANCHES.forEach((branch, i) => {
-    const outcome = LEAD_CANDIDATES[branch];
-    const cn = applyPos({
-      id: `cand:${outcome.wireLabel}`, kind: "candidate", x: 786, y: 52 + i * 136, w: 344, h: 112,
-      title: outcome.title, subtitle: `flow_ctl ${branch}`, stageState: "todo", tone: "ghost", detail: outcome.detail,
-    }, overrides);
-
-    nodes.push(cn);
+    const gateY = qn.y + qn.h / 2;
     wires.push({
-      id: `w-lead-${outcome.wireLabel}`, x1: leadNode.x + leadNode.w, y1: leadNode.y + 110 + i * 96,
-      x2: cn.x, y2: cn.y + cn.h / 2, kind: "h", tone: "muted", dashed: true, label: `${outcome.wireLabel}?`,
+      id: "w-queued-gate", x1: qn.x + qn.w, y1: gateY, x2: rulesNode.x - 16, y2: gateY,
+      kind: "gate", tone: "waiting", dashed: true, label: "held",
     });
-  });
+  }
+
+  nodes.push(rulesNode, chatNode, delivNode);
+
+  wires.push(
+    {
+      id: "w-rules-chat",
+      x1: rulesNode.x + rulesNode.w, y1: rulesNode.y + rulesNode.h / 2,
+      x2: chatNode.x, y2: chatNode.y + chatNode.h / 2,
+      kind: "h", tone: row.track[1] === "waiting" ? "waiting" : "muted", dashed: true,
+      label: row.stages[1].connectorLabel,
+    },
+    {
+      id: "w-chat-deliver",
+      x1: chatNode.x + chatNode.w, y1: chatNode.y + chatNode.h / 2,
+      x2: delivNode.x, y2: delivNode.y + delivNode.h / 2,
+      kind: "h", tone: "muted", dashed: true, label: "next",
+    },
+  );
 
   return { title: row.title, nodes, wires };
 }
@@ -146,7 +167,7 @@ function appendIndividualWorkers(
     const cardH = w.status === "blocked" ? WORKER_WAITING_H : WORKER_DEFAULT_H;
     const wn = applyPos({
       id: `worker:${row.id}:${w.id}`, kind: "worker", x: colX, y: nextY, w: WORKER_SINGLE_W, h: cardH,
-      title: `4${String.fromCharCode(97 + idx)}. ${w.id}`, subtitle: w.role,
+      title: `3${String.fromCharCode(97 + idx)}. ${w.id}`, subtitle: w.role,
       stageState: WORKER_STAGE[w.status], tone: WORKER_TONE[w.status],
       sessionId: row.sessionId, agentId: w.id, rowId: row.id, itemKey: row.itemKey, workers: [w],
     }, overrides);
@@ -178,7 +199,7 @@ function appendGroupedWorkers(
 
   const wg = applyPos({
     id: `workers-group:${row.id}`, kind: "workers_group", x: colX, y: nextY, w: WORKER_GROUP_W, h: 248,
-    title: stageHeading(4, `Chat · Workers (${row.workers.length})`), subtitle: "failed first",
+    title: stageHeading(3, `Chat · Workers (${row.workers.length})`), subtitle: "failed first",
     stageState: failedCount > 0 ? "failed" : hasActiveWorker ? "working" : "done",
     tone: failedCount > 0 ? "failed" : "neutral", sessionId: row.sessionId, rowId: row.id, itemKey: row.itemKey, workers: row.workers,
   }, overrides);
@@ -191,7 +212,7 @@ function appendGroupedWorkers(
   if (waitingWorker) {
     const wp = applyPos({
       id: `worker:${row.id}:${waitingWorker.id}`, kind: "worker", x: colX, y: nextY, w: WORKER_GROUP_W, h: WORKER_WAITING_H,
-      title: `4w. ${waitingWorker.id} · Waiting`, subtitle: waitingWorker.role,
+      title: `3w. ${waitingWorker.id} · Waiting`, subtitle: waitingWorker.role,
       stageState: "waiting", tone: "waiting", sessionId: row.sessionId, agentId: waitingWorker.id, rowId: row.id, itemKey: row.itemKey, workers: [waitingWorker],
     }, overrides);
 
@@ -231,13 +252,13 @@ function appendWorkerAndDeliverNodes(
       ? appendGroupedWorkers(row, chatNode, colX, nodes, wires, overrides)
       : appendIndividualWorkers(row, chatNode, colX, nodes, wires, overrides);
 
-  const delivStage = row.stages[4];
+  const delivStage = row.stages[3];
   const held = row.holdingWorkers.length > 0;
 
   const delivNode = applyPos({
     id: `deliver:${row.id}`, kind: "deliver", x: colX, y: nextY,
     w: hasGroup ? WORKER_GROUP_W : WORKER_SINGLE_W, h: 148,
-    title: stageHeading(5), subtitle: held ? "held" : delivStage.state,
+    title: stageHeading(4), subtitle: held ? "held" : delivStage.state,
     stageState: delivStage.state, tone: deliverTone(delivStage.state),
     detail: delivStage.headline, draftPrUrl: row.draftPrUrl, holdingWorkers: row.holdingWorkers,
   }, overrides);
@@ -254,29 +275,8 @@ function appendWorkerAndDeliverNodes(
     id: "w-chat-deliver", x1: chatNode.x + chatNode.w, y1: chatAnchorY,
     x2: delivNode.x, y2: delivNode.y + delivNode.h / 2, kind: "h", tone: wireTone,
     dashed: held || delivStage.state === "todo" || delivStage.state === "bypass",
-    label: held ? "held" : row.stages[3].connectorLabel,
+    label: held ? "held" : row.stages[2].connectorLabel,
   });
-}
-
-function matchedDecisionTime(row: DecisionMachineRow, itemKey: string, minTs: number): number | null {
-  if (row.kind !== "chat") {
-    // Standalone skip/notify rows already paired to another intake must never absorb a different off-page handoff.
-    if (row.matchedIntakeKeys.length > 0) return null;
-    return row.itemKey === itemKey && row.leadDecisionUnixSecs >= minTs ? row.leadDecisionUnixSecs : null;
-  }
-
-  // Match strictly on the trigger key and exclude chat decisions already paired to another intake event.
-  const chatDecisions = row.linkedEvents.filter((e) => isChatDecisionDisposition(e.disposition));
-  const ownDecision = chatDecisions.find(
-    (e) => e.received_unix_secs >= minTs
-      && !e.matched_intake_key
-      && triggerKeyOf(e) === itemKey,
-  );
-  if (ownDecision) return ownDecision.received_unix_secs;
-
-  return chatDecisions.length === 0 && row.itemKey === itemKey && row.leadDecisionUnixSecs >= minTs
-    ? row.leadDecisionUnixSecs
-    : null;
 }
 
 function resolveDecisionForTarget(
@@ -284,27 +284,28 @@ function resolveDecisionForTarget(
   model: FlowMachineModel,
 ): DecisionMachineRow | undefined {
   const exact = model.decisionRows.find((r) => r.id === target.rowId);
-  if (exact) return exact;
+  if (exact) {
+    // Before attachment, only the original start can supply the first session ID.
+    if (!target.sessionId && target.startId) return target.startId === exact.startId ? exact : undefined;
+    return target.sessionId === undefined || target.sessionId === exact.sessionId ? exact : undefined;
+  }
   const eventKey = target.eventKey;
   if (!eventKey) return undefined;
 
-  // Prefer the decision explicitly paired 1-to-1 with this intake event_key before falling back to timestamps.
-  const paired = model.decisionRows.find((r) => r.matchedIntakeKeys.includes(eventKey));
-  if (paired) return paired;
+  // A missing event may have aged out of history. A later decision for the item is not a match.
+  const standalone = model.decisionRows.find((r) => r.id === `skip:${eventKey}` || r.id === `notify:${eventKey}`);
+  if (standalone) return standalone;
 
-  // Never fall back to timestamp matching a later revision's decision when this event already hit a terminal pre-Lead exit.
-  if (model.preLeadExits.some((e) => e.id === `exit:${eventKey}`)) return undefined;
-
-  const minTs = target.handoffUnixSecs ?? 0;
-  const matches: { row: DecisionMachineRow; ts: number }[] = [];
-
-  for (const row of model.decisionRows) {
-    const ts = matchedDecisionTime(row, target.itemKey, minTs);
-    if (ts !== null) matches.push({ row, ts });
-  }
-
-  matches.sort((a, b) => a.ts - b.ts);
-  return matches[0]?.row;
+  // An item key survives replacement sessions. Events carry no session ID, so only
+  // a complete history with one recorded spawn can identify a single generation.
+  if (model.eventsCapped || model.eventsLoaded !== model.eventsTotal) return undefined;
+  return model.decisionRows.find((row) => {
+    if (row.kind !== "chat") return false;
+    const decisions = row.linkedEvents.filter((e) => isChatDecisionDisposition(e.disposition));
+    return decisions[0]?.disposition === "rule_spawned"
+      && decisions.slice(1).every((e) => e.disposition === "rule_followup")
+      && decisions.some((e) => e.event_key === eventKey);
+  });
 }
 
 type ResolvedItem =
@@ -323,11 +324,13 @@ function resolveItemTarget(
   return decision ? { kind: "decision", row: decision } : null;
 }
 
-/** Resolves a transitioning pending/sent item target to its current row so layout and map selection stay in sync. */
+/** Resolves a transitioning queued item target to its current row so layout and map selection stay in sync. */
 export function resolveCanvasTarget(target: CanvasTarget, model: FlowMachineModel): CanvasTarget {
   if (target.kind === "map") return target;
   const resolved = resolveItemTarget(target, model);
   if (!resolved) return target;
+  // Keep the event key while the bridge is still attaching the session.
+  if (resolved.kind === "decision" && resolved.row.kind === "chat" && !resolved.row.sessionId) return target;
   return resolved.kind === "pending" ? pendingTarget(resolved.row) : decisionTarget(resolved.row);
 }
 
@@ -341,7 +344,8 @@ export function mapNodeTargetRef(node: CanvasNode): ItemTargetRef | null {
     rowId: node.rowId,
     itemKey: node.itemKey,
     eventKey: node.eventKey,
-    handoffUnixSecs: node.handoffUnixSecs,
+    sessionId: node.sessionId,
+    startId: node.startId,
   });
 }
 
@@ -361,14 +365,14 @@ export function nextScopeTarget(
   return resolveInitialCanvasTarget(model);
 }
 
-// Differs from mapClusterAppearance: checks stage 4 (track[3]) so delivery_failed keeps Chat focused rather than red.
+// Differs from mapClusterAppearance: checks stage 3 (track[2]) so delivery_failed keeps Chat focused rather than red.
 function chatNodeTone(row: DecisionMachineRow, chatBypassed: boolean): CanvasTone {
   if (row.isWaiting) return "waiting";
-  if (row.track[3] === "failed") return "failed";
+  if (row.track[2] === "failed") return "failed";
   return chatBypassed ? "ghost" : "focus";
 }
 
-function decisionWireTone(row: DecisionMachineRow, chatBypassed: boolean): CanvasWire["tone"] {
+function ruleWireTone(row: DecisionMachineRow, chatBypassed: boolean): CanvasWire["tone"] {
   if (row.isWaiting) return "waiting";
   return chatBypassed ? "muted" : "done";
 }
@@ -376,12 +380,11 @@ function decisionWireTone(row: DecisionMachineRow, chatBypassed: boolean): Canva
 export function buildItemCanvasGraph(
   target: Extract<CanvasTarget, { kind: "item" }>,
   model: FlowMachineModel,
-  leadSessionId: string | null,
   overrides: LayoutOverrides,
 ): CanvasGraph {
   const resolved = resolveItemTarget(target, model);
   if (!resolved) return { title: target.itemKey, nodes: [], wires: [], missing: true };
-  if (resolved.kind === "pending") return buildPendingCanvas(resolved.row, model, leadSessionId, overrides);
+  if (resolved.kind === "pending") return buildPendingCanvas(resolved.row, model, overrides);
 
   const row = resolved.row;
 
@@ -392,33 +395,26 @@ export function buildItemCanvasGraph(
     sourceUrl: row.sourceUrl, detail: row.title, events: row.linkedEvents,
   }, overrides);
 
-  const leadNode = applyPos({
-    id: `lead:${row.id}`, kind: "lead", x: 298, y: 52, w: 196, h: 192,
-    title: stageHeading(2, "Flow Lead"), stageState: row.track[1], tone: "done",
-    sessionId: leadSessionId, detail: row.stages[1].detail,
+  const rulesNode = applyPos({
+    id: `rules:${row.id}`, kind: "rules", x: 298, y: 120, w: 206, h: 164,
+    title: stageHeading(2), badge: row.badge, stageState: row.track[1],
+    tone: row.track[1] === "ended" ? "ghost" : "done",
+    detail: row.stages[1].headline, workspace: row.workspace,
   }, overrides);
 
-  const decNode = applyPos({
-    id: `dec:${row.id}`, kind: "decision", x: 298, y: 292, w: 196, h: 146,
-    title: stageHeading(3), badge: row.badge, stageState: row.track[2],
-    tone: row.track[2] === "ended" ? "ghost" : "done",
-    detail: row.stages[2].headline, workspace: row.workspace,
-  }, overrides);
-
-  const chatBypassed = row.track[3] === "bypass";
+  const chatBypassed = row.track[2] === "bypass";
   const chatNode = applyPos({
-    id: `chat:${row.id}`, kind: "chat", x: 562, y: 52, w: 386, h: chatBypassed ? 180 : 596,
-    title: stageHeading(4, chatBypassed ? "Chat (bypassed)" : `Chat · ${row.title}`), subtitle: row.badge,
-    stageState: row.track[3], tone: chatNodeTone(row, chatBypassed),
+    id: `chat:${row.id}`, kind: "chat", x: 572, y: 52, w: 386, h: chatBypassed ? 180 : 596,
+    title: stageHeading(3, chatBypassed ? "Chat (bypassed)" : `Chat · ${row.title}`), subtitle: row.badge,
+    stageState: row.track[2], tone: chatNodeTone(row, chatBypassed),
     rowId: row.id, itemKey: row.itemKey, sessionId: row.sessionId, agentId: "chair",
     workspace: row.workspace, detail: row.detail,
   }, overrides);
 
-  const nodes: CanvasNode[] = [evNode, leadNode, decNode, chatNode];
+  const nodes: CanvasNode[] = [evNode, rulesNode, chatNode];
   const wires: CanvasWire[] = [
-    { id: "w-ev-lead", x1: evNode.x + evNode.w, y1: evNode.y + 110, x2: leadNode.x, y2: leadNode.y + 96, kind: "h", tone: "done", dashed: false, label: row.stages[0].connectorLabel },
-    { id: "w-lead-dec", x1: leadNode.x + leadNode.w / 2, y1: leadNode.y + leadNode.h, x2: decNode.x + decNode.w / 2, y2: decNode.y, kind: "v", tone: row.track[2] === "ended" ? "muted" : "done", dashed: false, label: "pick" },
-    { id: "w-dec-chat", x1: decNode.x + decNode.w, y1: decNode.y + 72, x2: chatNode.x, y2: chatNode.y + (chatBypassed ? 90 : 250), kind: "h", tone: decisionWireTone(row, chatBypassed), dashed: chatBypassed, label: row.stages[2].connectorLabel },
+    { id: "w-ev-rules", x1: evNode.x + evNode.w, y1: evNode.y + 110, x2: rulesNode.x, y2: rulesNode.y + rulesNode.h / 2, kind: "h", tone: "done", dashed: false, label: row.stages[0].connectorLabel },
+    { id: "w-rules-chat", x1: rulesNode.x + rulesNode.w, y1: rulesNode.y + rulesNode.h / 2, x2: chatNode.x, y2: chatNode.y + (chatBypassed ? 90 : 250), kind: "h", tone: ruleWireTone(row, chatBypassed), dashed: chatBypassed, label: row.stages[1].connectorLabel },
   ];
 
   appendWorkerAndDeliverNodes(row, chatNode, nodes, wires, overrides);
@@ -429,10 +425,9 @@ export function buildGraphForTarget(
   target: CanvasTarget,
   model: FlowMachineModel,
   selectedRowId: string | null,
-  leadSessionId: string | null,
   overrides: LayoutOverrides,
 ): CanvasGraph {
   return target.kind === "map"
-    ? buildMapCanvasGraph(model, selectedRowId, leadSessionId, overrides)
-    : buildItemCanvasGraph(target, model, leadSessionId, overrides);
+    ? buildMapCanvasGraph(model, selectedRowId, overrides)
+    : buildItemCanvasGraph(target, model, overrides);
 }

@@ -8,6 +8,7 @@ pub(crate) struct Probe {
     pub(crate) min_usage_left_pct: u8,
     /// `--account <name>`: only that account counts. None or `auto` counts every account.
     pub(crate) account: Option<String>,
+    agy: std::cell::RefCell<swarm::usage::AgyQuota>,
     /// A resume opens the session owner's account, not the automatic pick.
     pub(crate) resuming: bool,
     pub(crate) accounts: std::cell::RefCell<
@@ -22,6 +23,7 @@ impl Probe {
             deadline: account_pick_deadline(),
             min_usage_left_pct: config.min_usage_left_pct,
             account: account.filter(|name| *name != "auto").map(str::to_string),
+            agy: Default::default(),
             resuming: false,
             accounts: Default::default(),
         }
@@ -36,6 +38,29 @@ impl Probe {
             return Some((
                 swarm::config::SkipCode::CliMissing,
                 format!("{} CLI not found on PATH", provider.id()),
+            ));
+        }
+
+        if provider == Provider::Agy {
+            let mut quota = self.agy.borrow_mut();
+            let window = quota.limiting_window(&runner.model, self.deadline)?;
+            // AGY has a single CLI login, not a list of selectable accounts.
+            let login = swarm::config::AccountState {
+                signed_in: true,
+                remaining_pct: Some((100 - window.used_pct?).max(0)),
+            };
+
+            // A zero reserve allows low balances, not a fully depleted bucket.
+            let (code, reason) = swarm::config::account_skip(
+                provider,
+                Some(&[login]),
+                self.min_usage_left_pct.max(1),
+            )?;
+
+            let period = swarm::usage::AgyQuota::period(window);
+            return Some((
+                code,
+                format!("AGY {}{period} quota: {reason}", window.label),
             ));
         }
 

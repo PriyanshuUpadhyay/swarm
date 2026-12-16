@@ -55,7 +55,10 @@ def references(symbols, head, own, lang):
 
 def revision(path):
     lines = path.read_text(encoding="utf-8").splitlines(True)
-    return hashlib.sha1("".join(lines if path.name == "answers.md" else lines[1:]).encode()).hexdigest()[:12]
+    # A seat report can start with evidence or a summary instead of a Status header.
+    if path.name != "answers.md" and lines and lines[0].startswith("Status:"):
+        lines = lines[1:]
+    return hashlib.sha1("".join(lines).encode()).hexdigest()[:12]
 
 
 
@@ -70,7 +73,7 @@ def local_patch():
 
 
 def parse_diff(patch):
-    """{path: {"new": {line: text}, "added": set, "removed": [text], "hunks": [(start, end, removes)]}}.
+    """{path: {"new": {line: text}, "added": set, "removed": [(new-side anchor, text)], "hunks": [(start, end, removes)]}}.
     A deleted file is keyed by its old path and has no new side."""
     files, cur, old, n = {}, None, None, 0
     for line in patch.splitlines():
@@ -84,14 +87,21 @@ def parse_diff(patch):
             m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
             n = int(m.group(1))
             files[cur]["hunks"].append([n, n + max(int(m.group(2) or 1), 1) - 1, False])
+
         elif cur and files[cur]["hunks"] and line[:1] in ("+", " "):
             files[cur]["new"][n] = line[1:]
             if line[0] == "+":
                 files[cur]["added"].add(n)
             n += 1
         elif cur and files[cur]["hunks"] and line[:1] == "-":
-            files[cur]["removed"].append(line[1:])
+            files[cur]["removed"].append((n, line[1:]))
             files[cur]["hunks"][-1][2] = True
+
+    # Replacements belong to the new lines. A pure deletion follows the last kept
+    # line, not the next function's header. At the start of a hunk there is no predecessor.
+    for info in files.values():
+        info["removed"] = [(n - 1 if n not in info["added"] and n - 1 in info["new"] else n, text)
+                           for n, text in info["removed"]]
     return files
 
 

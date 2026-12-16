@@ -1,4 +1,5 @@
 //! GitHub reads use the same repository and PR identity boundary as sidebar fields.
+use super::lifecycle::github_origin_until as repository;
 use super::{discovery, github, lifecycle::Error};
 use serde_json::{Value, json};
 use std::{
@@ -36,11 +37,6 @@ fn git(root: &str, args: &[&str], deadline: Instant) -> Result<String> {
     String::from_utf8(bytes)
         .map(|s| s.trim().to_owned())
         .map_err(|_| Error::Failed("Git returned invalid UTF-8".into()))
-}
-fn repository(root: &str, deadline: Instant) -> Result<String> {
-    let url = git(root, &["remote", "get-url", "--", "origin"], deadline)?;
-    github::repository(&url)
-        .ok_or_else(|| Error::Invalid("This project has no GitHub origin".into()))
 }
 pub fn issues(root: &str) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -102,7 +98,7 @@ pub fn pr(root: &str) -> Result<Value> {
     let open = github::lookup_open_until(root, deadline).ok_or_else(|| {
         Error::Failed("GitHub could not identify the open PRs for this branch".into())
     })?;
-    let Some(before) = open.first() else {
+    let Some(before) = open.requests.first() else {
         return Ok(json!({"pullRequest":null,"checks":[]}));
     };
 
@@ -120,7 +116,7 @@ pub fn pr(root: &str) -> Result<Value> {
             "view",
             &before["number"].to_string(),
             "--repo",
-            repo,
+            &format!("github.com/{repo}"),
             "--json",
             "number,title,body,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,reviewDecision,statusCheckRollup,url",
         ],
@@ -143,16 +139,15 @@ pub fn pr(root: &str) -> Result<Value> {
     }
 
     let local_head = git(root, &["rev-parse", "HEAD"], deadline)?;
-    let branch = git(
-        root,
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        deadline,
-    )?;
-    if request["headRefName"] != branch {
+    let branch = git(root, &["branch", "--show-current"], deadline)?;
+    if discovery::checkout(root, &branch).as_ref() != Some(&open.checkout)
+        || matches!(open.checkout.bound_repo(), Some(repo) if repository(root, deadline)? != repo)
+    {
         return Err(Error::Failed(
             "The branch changed during the read. Refresh it".into(),
         ));
     }
+
     Ok(
         json!({"checks":request["statusCheckRollup"],"localHead":local_head,
         "differsFromLocalHead": request["headRefOid"] != local_head,"pullRequest":request}),

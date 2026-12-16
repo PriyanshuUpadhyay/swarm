@@ -94,18 +94,36 @@ pub fn continuation_logs(
     connection: &Connection,
     leaf: &str,
 ) -> rusqlite::Result<Vec<ContinuationLog>> {
+    read_chain(connection, leaf, -1)
+}
+
+/// Refuse an incomplete history rather than carrying a prefix of an oversized chain.
+pub fn recovery_logs(
+    connection: &Connection,
+    leaf: &str,
+) -> rusqlite::Result<Vec<ContinuationLog>> {
+    const MAX_AUTO_LOGS: i64 = 64;
+    read_chain(connection, leaf, MAX_AUTO_LOGS)
+}
+
+fn read_chain(
+    connection: &Connection,
+    leaf: &str,
+    limit: i64,
+) -> rusqlite::Result<Vec<ContinuationLog>> {
     let mut read = connection.prepare_cached(&format!(
         "WITH RECURSIVE chain(id, cwd, predecessor) AS (
            SELECT id, cwd, continuation_of FROM session WHERE id = ?1
            UNION ALL
            SELECT s.id, s.cwd, s.continuation_of FROM chain
            JOIN session s ON s.id = chain.predecessor AND s.id < chain.id AND s.cwd = chain.cwd
+           LIMIT ?2
          )
          SELECT s.id, s.continuation_of, s.chair_provider, s.chair_id, s.chair_log,
                 s.archived_at IS NOT NULL, {CHAIR_DAYS}
          FROM chain JOIN session s ON s.id = chain.id ORDER BY chain.id",
     ))?;
-    let mut rows = read.query([leaf])?;
+    let mut rows = read.query((leaf, limit))?;
     let first = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
 
     if let Some(missing) = first.get::<_, Option<String>>(1)? {

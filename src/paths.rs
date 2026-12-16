@@ -5,6 +5,18 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     replace_text(path, text, 0o666, |error| error, |_| Ok(()))
 }
 
+/// Atomic write with exact Unix mode.
+pub fn write_atomic_mode(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    replace_text(
+        path,
+        text,
+        mode,
+        |e| e,
+        |f| f.set_permissions(std::fs::Permissions::from_mode(mode)),
+    )
+}
+
 pub(crate) fn replace_text<E>(
     path: &Path,
     text: &str,

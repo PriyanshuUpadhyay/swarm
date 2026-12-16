@@ -5,6 +5,7 @@
 import { ChevronDownIcon, CopyIcon, PencilIcon, PlusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import type { App } from "../core/app";
+import { openTab } from "../core/app-nav-read";
 import { plural } from "../core/count";
 import type { Starting } from "../core/new-chat";
 import { workspaceRow, type Tab, type Tabs } from "../core/nav";
@@ -28,7 +29,7 @@ const startTab = (s: Starting): Tab => ({ id: START + s.id, session: "", title: 
 export function TabStrip({ app }: { app: App }) {
   // Only the strip's own fields: a rows frame in the open chat must not render the strip.
   const tabs = useSyncExternalStore(app.subscribe, () => app.state.tabs);
-  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
+  const active = useSyncExternalStore(app.subscribe, () => openTab(app.state));
   const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace);
   const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
   const scroller = useRef<HTMLDivElement>(null);
@@ -43,7 +44,7 @@ export function TabStrip({ app }: { app: App }) {
   // A starting chat is a tab of the workspace it started from until it opens (ADR 0149).
   const startTabs = useMemo(() => Object.values(starts).filter((s) => s.from === workspace).map(startTab), [starts, workspace]);
   const list = useMemo(() => [...(tabs?.tabs ?? []), ...startTabs], [tabs, startTabs]);
-  const selected = viewing ? list.find((t) => t.id === START + viewing) : list.find((t) => t.session === openId);
+  const selected = viewing ? list.find((t) => t.id === START + viewing) : active;
   // The keys reach open chats and starting chats; a server tab that starts or closes waits.
   const keyed = list.filter((tab) => tab.pending === null || startOf(tab));
   const focusable = selected && keyed.includes(selected) ? selected : keyed[0];
@@ -76,7 +77,7 @@ export function TabStrip({ app }: { app: App }) {
     const start = startOf(tab);
     if (start) return app.newChat.view(start);
     app.newChat.hide();
-    if (tab.session !== openId) app.navigation.openChat(tab.session);
+    if (tab.session !== app.state.openId) app.navigation.openChat(tab.session);
   };
   const close = (tab: Tab) => {
     const start = startOf(tab);

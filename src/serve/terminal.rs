@@ -11,6 +11,8 @@ use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
+mod input;
+
 pub(super) const SOCKET_PATH: &str = "/api/terminal";
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_TICKETS: usize = 16;
@@ -27,6 +29,8 @@ const HANG_UP_GRACE: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Target {
     Attach {
+        session: String,
+        agent: String,
         adapter: String,
         pane: String,
     },
@@ -103,6 +107,7 @@ fn target(app: &Server, request: &TicketRequest) -> Result<Target, ApiError> {
             .map(Target::File)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "shell output unavailable"));
     }
+
     let pane = {
         let hub = app.hub.lock().unwrap();
         live_agents(&hub.agents[&request.session])
@@ -110,6 +115,7 @@ fn target(app: &Server, request: &TicketRequest) -> Result<Target, ApiError> {
             .and_then(|agent| agent["pane"].as_str().map(str::to_string))
     }
     .ok_or_else(|| error(StatusCode::NOT_FOUND, "no live agent"))?;
+
     let read_failed = || error(StatusCode::INTERNAL_SERVER_ERROR, "database read failed");
     let connection = read_connection(&app.root).map_err(|_| read_failed())?;
     let adapter = swarm::store::adapter_of(&connection, &request.session)
@@ -120,6 +126,7 @@ fn target(app: &Server, request: &TicketRequest) -> Result<Target, ApiError> {
             _ => read_failed(),
         })?
         .unwrap_or_default();
+
     // Only this adapter is known to run each agent in a session of its own, so an attach shows
     // just that agent and restores its size (adapters/tmux-swarm.conf).
     if adapter != "tmux-swarm" {
@@ -128,7 +135,12 @@ fn target(app: &Server, request: &TicketRequest) -> Result<Target, ApiError> {
             "this chat's panes have no terminal here",
         ));
     }
-    Ok(Target::Attach { adapter, pane })
+    Ok(Target::Attach {
+        session: request.session.clone(),
+        agent: request.agent.clone(),
+        adapter,
+        pane,
+    })
 }
 
 /// The canonical path of a Claude task output file this user owns, or None. Claude Code writes
@@ -168,15 +180,22 @@ pub(super) async fn terminal_socket(
     let Some(target) = redeem(&query.ticket) else {
         return error(StatusCode::UNAUTHORIZED, "terminal ticket required").into_response();
     };
+    let root = app.root.clone();
+    let ready = blocking(move || input::lock(&root, &target).map(|guard| (target, guard))).await;
+    let (target, guard) = match ready.flatten() {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
+    };
+
     upgrade.on_upgrade(move |socket| async move {
         let _slot = slot;
         match target {
-            Target::Attach { adapter, pane } => {
+            Target::Attach { adapter, pane, .. } => {
                 let command = attach_command(&app.root, &adapter, &pane);
-                attach(command.map_err(|err| err.to_string()), socket).await
+                attach(command.map_err(|err| err.to_string()), socket, guard).await
             }
             Target::File(path) => follow_file(&app.root, &path, socket).await,
-            Target::Shell(id) => attach(Ok(shells::attach_command(&id)), socket).await,
+            Target::Shell(id) => attach(Ok(shells::attach_command(&id)), socket, guard).await,
         }
     })
 }
@@ -258,13 +277,18 @@ fn pty_writer(
 
 /// Bytes both ways between the socket and a PTY that runs a tmux `attach`. Leaving closes the
 /// PTY, which ends only the tmux client; the agent's or the shell's session stays.
-async fn attach(command: Result<CommandBuilder, String>, mut socket: WebSocket) {
+async fn attach(
+    command: Result<CommandBuilder, String>,
+    mut socket: WebSocket,
+    guard: Option<Arc<std::fs::File>>,
+) {
     let started = command
         .map_err(Box::<dyn std::error::Error>::from)
         .and_then(|command| {
             let pair = native_pty_system().openpty(size(80, 24))?;
             let child = pair.slave.spawn_command(command)?;
             drop(pair.slave);
+
             let ends = (|| -> Result<_, Box<dyn std::error::Error>> {
                 Ok((pair.master.try_clone_reader()?, pty_writer(&*pair.master)?))
             })();
@@ -279,7 +303,8 @@ async fn attach(command: Result<CommandBuilder, String>, mut socket: WebSocket) 
             }
         })
         .map_err(|err| err.to_string());
-    let (master, child, mut reader, mut writer) = match started {
+
+    let (master, child, mut reader, writer) = match started {
         Ok(parts) => parts,
         Err(err) => {
             let _ = socket
@@ -288,6 +313,7 @@ async fn attach(command: Result<CommandBuilder, String>, mut socket: WebSocket) 
             return;
         }
     };
+
     let (output, mut from_pty) = mpsc::channel::<Vec<u8>>(64);
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
@@ -297,19 +323,12 @@ async fn attach(command: Result<CommandBuilder, String>, mut socket: WebSocket) 
             }
         }
     });
+
     // Bounded, so a client that stops reading its input slows the socket instead of growing memory.
-    let (input, mut to_pty) = mpsc::channel::<Vec<u8>>(64);
-    std::thread::spawn(move || {
-        while let Some(bytes) = to_pty.blocking_recv() {
-            if writer
-                .write_all(&bytes)
-                .and_then(|()| writer.flush())
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
+    let (input, to_pty) = mpsc::channel::<Vec<u8>>(64);
+    let writer_guard = guard.clone();
+    std::thread::spawn(move || input::forward(writer, to_pty, writer_guard));
+
     loop {
         tokio::select! {
             bytes = from_pty.recv() => match bytes {
@@ -320,12 +339,14 @@ async fn attach(command: Result<CommandBuilder, String>, mut socket: WebSocket) 
                 }
                 None => break,
             },
+
             message = socket.recv() => match message {
                 Some(Ok(Message::Binary(bytes))) => {
                     if input.send(bytes.to_vec()).await.is_err() {
                         break;
                     }
                 }
+
                 Some(Ok(Message::Text(text))) => {
                     if let Ok(Control::Resize { cols, rows }) = serde_json::from_str(&text) {
                         let _ = master.resize(size(cols, rows));
@@ -336,11 +357,13 @@ async fn attach(command: Result<CommandBuilder, String>, mut socket: WebSocket) 
             },
         }
     }
+
     drop(input);
     drop(from_pty);
     drop(master);
     let _ = socket.send(Message::Close(None)).await;
     let _ = tokio::task::spawn_blocking(move || hang_up(child)).await;
+    drop(guard);
 }
 
 /// Ends the attach child the way a closed terminal would. A reader thread can still hold the PTY

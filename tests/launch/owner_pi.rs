@@ -8,7 +8,11 @@ use super::*;
 fn report_wait(home: &Path, session: &str) {
     let output = swarm_input(
         home,
-        &[("SWARM_SESSION_ID", session), ("SWARM_AGENT_ID", "seat")],
+        &[
+            ("SWARM_ADAPTER", "fake"),
+            ("SWARM_SESSION_ID", session),
+            ("SWARM_AGENT_ID", "seat"),
+        ],
         &["status-feed"],
         Some("\x1b]7501;state=blocked:kind=question:app=pi\x07"),
     );

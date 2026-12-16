@@ -3,6 +3,13 @@
 Setup, session, account and usage commands. Agent and pane commands are in
 [commands-agents.md](commands-agents.md).
 
+For `ui` and `serve`, update the Flow bridge and reload the web app before sending.
+API clients must send `X-Swarm-Send-Unconfirmed: 1` on `POST /api/chat/send` and on
+`POST /api/chat/new` with a prompt or issue. Otherwise the server returns HTTP 428 before
+dispatch. Set this header only if the client handles `sendUnconfirmed: true` on an HTTP 409
+or a completed chat start. The message may have arrived. Check the session instead of
+automatically sending it again.
+
 Caller `any` needs no identity. `session` needs a session, and `agent` needs a session and an agent
 id. A chair gets both from its pane, which `swarm session new` registers. A child gets
 `SWARM_SESSION_ID` and `SWARM_AGENT_ID`, which `launch` and `spawn` stamp into its pane. The

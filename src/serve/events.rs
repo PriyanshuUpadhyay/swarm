@@ -93,6 +93,13 @@ pub(super) async fn subscribe(
     if body.keys.len() > 32 {
         return Err(error(StatusCode::BAD_REQUEST, "at most 32 keys"));
     }
+    let reads: Vec<_> = {
+        let mut hub = app.hub.lock().unwrap();
+        body.keys
+            .iter()
+            .map(|entry| hub.begin_read(&entry.key))
+            .collect()
+    };
     let root = app.root.clone();
     let keys = tokio::task::spawn_blocking(move || {
         let mut unique = HashSet::new();
@@ -152,6 +159,9 @@ pub(super) async fn subscribe(
     let mut wait = Vec::new();
     {
         let mut hub = app.hub.lock().unwrap();
+        for ((entry, _), read) in keys.iter().zip(&reads) {
+            hub.check_read(&entry.key, read)?;
+        }
         let client = hub
             .streams
             .get_mut(&id)

@@ -127,9 +127,16 @@ impl Command {
                 let (root, connection) = open_bus()?;
                 add_agent(&connection, &root, &adapter_name(), &session_id()?, &agent_id, &role)
             }
-            Agents { all, .. } => {
+            Agents { all, for_switch, .. } => {
                 let (root, mut connection) = open_bus()?;
-                agents(&root, &mut connection, all)
+                let mode = if all {
+                    AgentListing::All
+                } else if for_switch {
+                    AgentListing::ForSwitch
+                } else {
+                    AgentListing::Current
+                };
+                agents(&root, &mut connection, mode)
             }
             Messages { after, .. } => {
                 let (root, connection) = open_bus()?;
@@ -141,9 +148,9 @@ impl Command {
             }
             Commands { provider: Some(provider), .. } => print_json(&swarm::commands::list(provider, &Default::default(), &env::current_dir()?, swarm::profiles::native::deadline(15))),
             Commands { agent_id, provider: None, .. } => pane_commands(&open_store()?, &agent_id.ok_or("swarm: commands needs an agent id")?),
-            Type { agent_id, flow_followup } => {
+            Type { agent_id, handoff_pane, handoff_source, flow_followup } => {
                 let (root, mut connection) = open_bus()?;
-                type_into(&root, &mut connection, &agent_id, flow_followup)
+                type_into(&root, &mut connection, &agent_id, handoff_pane.as_deref(), handoff_source.as_deref(), flow_followup)
             }
             Answer { agent_id, prompt_id, choice, text, answers } => {
                 let (root, mut connection) = open_bus()?;
@@ -156,8 +163,12 @@ impl Command {
             Interrupt { agent_id } => {
                 let (root, connection) = open_bus()?;
                 let session = session_id()?;
-                let _ = swarm::question::cancel_for_agent(&root, &session, &agent_id);
                 let pane = swarm::store::require_pane(&connection, &session, &agent_id)?;
+                if in_agent_pane() {
+                    let (_, caller) = identity()?;
+                    worker_mail(&connection, &session, &caller)?.commit()?;
+                }
+                swarm::question::cancel_for_pane(&root, &session, &agent_id, &pane)?;
                 swarm::adapter::load(&root, &adapter_name())?.run("interrupt", &[("pane", &pane)])?;
                 Ok(())
             }
@@ -226,23 +237,37 @@ impl Command {
             Exited => {
                 let (root, mut connection) = open_bus()?;
                 let (session_id, agent_id) = identity()?;
+                let pane = own_pane()?;
+                crate::cli::record_staged_exit(&root, &session_id, &agent_id, &pane)?;
                 // A `run` pane can end before swarm stores it. This runs inside that pane, so the
                 // adapter's `self` names it. An id the session does not hold stays an error.
-                let pane = match swarm::store::pane_of(&connection, &session_id, &agent_id) {
-                    Ok(None) => own_pane()?,
-                    _ => swarm::store::require_pane(&connection, &session_id, &agent_id)?,
-                };
-                let text =
-                    swarm::adapter::load(&root, &adapter_name())?.run("capture", &[("pane", &pane)])?;
-                let run_dir = root.join(format!("runs/{session_id}"));
-                std::fs::create_dir_all(&run_dir)?;
-                let log = run_dir.join(format!("{agent_id}.log"));
-                swarm::store::write_atomic(&log, &text)?;
-                let note = format!(
-                    "agent {agent_id} exited without a summary; screen log: {}",
-                    log.display()
-                );
-                Bus::named(&mut connection, &root, &adapter_name(), &session_id).report_dead(&agent_id, &note)
+                let row = swarm::store::agents(&connection, &session_id)?
+                    .into_iter()
+                    .find(|row| row.id == agent_id)
+                    .ok_or_else(|| format!("swarm: no agent {agent_id} in this session"))?;
+                // Once a launch was registered, a missing pane means it was already retired.
+                if row.pane.is_none() && row.profile.is_some() {
+                    return Ok(());
+                }
+
+                if row.pane.as_ref().is_some_and(|id| *id != pane) {
+                    return Ok(());
+                }
+                let adapter = adapter_name();
+                let text = swarm::adapter::load(&root, &adapter)?.run("capture", &[("pane", &pane)])?;
+
+                let mut bus = Bus::named(&mut connection, &root, &adapter, &session_id);
+                bus.report_dead_at(&agent_id, &pane, row.pane.is_none(), || {
+                    let run_dir = root.join(format!("runs/{session_id}"));
+                    std::fs::create_dir_all(&run_dir)?;
+                    let log = run_dir.join(format!("{agent_id}.log"));
+                    swarm::store::write_atomic(&log, &text)?;
+                    Ok(format!(
+                        "agent {agent_id} exited without a summary; screen log: {}",
+                        log.display()
+                    ))
+                })?;
+                Ok(())
             }
             Sweep { every } => {
                 let (root, mut connection) = open_bus()?;
@@ -270,7 +295,10 @@ impl Command {
                 if let Some(hint) = start_hint(&connection, &session_id, &agent_id) {
                     eprintln!("{hint}");
                 }
-                for m in swarm::store::inbox(&connection, &session_id, &agent_id)? {
+                let tx = worker_mail(&connection, &session_id, &agent_id)?;
+                let pending = swarm::store::inbox(&tx, &session_id, &agent_id)?;
+                tx.commit()?;
+                for m in pending {
                     println!("{} {} {} {}", m.seq, m.sender_id, m.kind, m.body_path);
                 }
                 Ok(())

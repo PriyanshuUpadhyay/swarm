@@ -28,6 +28,33 @@ mod tests {
     }
 
     #[test]
+    fn codex_input_box_holds_a_digit_but_not_a_clipped_hook_choice() {
+        let (_, tail) = fixture!("codex-hooks-review")
+            .split_once("› 1. Review hooks\n")
+            .unwrap();
+        let menu = tail.replacen("  2.", "› 2.", 1);
+        let input = format!("{menu}\n› 2");
+        assert!(holds(Provider::Codex, &input, "2"));
+        assert!(codex_input_ready(&input));
+        assert!(!holds(Provider::Codex, &menu, "2"));
+        assert!(!codex_input_ready(&menu));
+    }
+
+    #[test]
+    fn codex_draft_keeps_an_indented_marker_as_input_text() {
+        let wrapped = "› owner text\n  › hi\n\n  ? for shortcuts";
+        assert!(!codex_holds_draft(wrapped, "hi"));
+        assert!(holds(Provider::Codex, wrapped, "owner text › hi"));
+        assert!(codex_holds_draft(wrapped, "owner text › hi"));
+        assert!(!codex_holds_draft("  › hi\n\n  ? for shortcuts", "hi"));
+
+        let current = "› owner text\n\n› hi\n\n  ? for shortcuts";
+        assert!(codex_holds_draft(current, "hi"));
+        assert!(!codex_holds_draft(current, "owner text"));
+        assert!(!holds(Provider::Codex, current, "owner text"));
+    }
+
+    #[test]
     fn pi_input_box_holds_only_an_unsent_ring() {
         let ring = "Reply with only the word ok.";
         assert!(reads_composer(Provider::Pi));

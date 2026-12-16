@@ -103,6 +103,7 @@ export class App {
   writing = 0;
   /** Bumped by each write, so a read that started before it does not take back its revision. */
   writeSeq = 0;
+  choiceConflicts = 0;
   restored = false;
   /** The chat that the page's URL named when it opened (ADR 0088), and whether the URL has
    *  followed the open chat yet; the first follow replaces the URL and later ones push. */
@@ -178,6 +179,12 @@ export class App {
       unkeep();
       abort.abort();
     };
+  }
+
+  /** Invalidates work waiting outside the choice queue when a write conflicts. */
+  choiceGuard() {
+    const conflicts = this.choiceConflicts;
+    return () => conflicts === this.choiceConflicts;
   }
 
   shownChat() {

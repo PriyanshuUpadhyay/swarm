@@ -43,7 +43,8 @@ if ! jq -e --arg type "$module.HUDFocusFilter" '
   .actions.HUDFocusFilter |
   .fullyQualifiedTypeName == $type and .isDiscoverable == true and
   any(.systemProtocols[]; . == "com.apple.link.systemProtocol.FocusConfiguration") and
-  any(.parameters[]; .name == "hideHUD")
+  any(.parameters[]; .name == "hideHUD" and .isOptional == true and
+    (.typeSpecificMetadata | index("LNValueTypeSpecificMetadataKeyDefaultValue") == null))
 ' "$resources/Metadata.appintents/extract.actionsdata" >/dev/null; then
   print -u2 'Missing or invalid Swarm HUD Focus filter metadata.'
   exit 1

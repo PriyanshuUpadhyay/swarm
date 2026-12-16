@@ -47,6 +47,7 @@ pub(super) fn start(
             streams: HashMap::new(),
             followers: HashMap::new(),
             retiring: HashMap::new(),
+            transcript_reads: HashMap::new(),
             row_cache: VecDeque::new(),
             starts_done: VecDeque::new(),
             starts_running: HashSet::new(),
@@ -84,6 +85,14 @@ pub(super) fn start(
         let mut interrupt =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
         start_coordinator(&app, action_queue);
+
+        if app.ui {
+            let sync_app = Arc::clone(&app);
+            tokio::task::spawn_blocking(move || {
+                flow::sync_installed_bridge_on_startup(&sync_app);
+            });
+        }
+
         let listener = tokio::net::TcpListener::from_std(listener)?;
 
         let ping_app = Arc::downgrade(&app);
@@ -150,7 +159,6 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/flow", get(flow::read))
         .route("/api/flow/pause", post(flow::pause))
         .route("/api/flow/resume", post(flow::resume))
-        .route("/api/flow/events/resend", post(flow::resend_event))
         .route("/api/flow/events/dismiss", post(flow::dismiss_event))
         .route(
             "/api/flow/setup",

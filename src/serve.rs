@@ -58,6 +58,10 @@ impl ApiError {
     fn text(&self) -> &str {
         self.body.0["error"].as_str().unwrap_or_default()
     }
+
+    fn send_unconfirmed(&self) -> bool {
+        self.body.0["sendUnconfirmed"] == true
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -143,7 +147,7 @@ struct Server {
     chat_create: tokio::sync::Mutex<()>,
     /// One lock for each project, held while a chat start picks its worktree name and makes it,
     /// so two starts with one prompt get two names (ADR 0149).
-    worktree_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    worktree_locks: Mutex<HashMap<String, Arc<ProjectStarts>>>,
     // shortcut: the cooldown resets on server restart; seed from cache if restart bursts matter.
     usage_refresh:
         Mutex<HashMap<swarm::providers::Provider, (tokio::time::Instant, Option<ApiError>)>>,
@@ -191,11 +195,10 @@ struct CommandsSlot {
 #[derive(Default)]
 struct TreeCache {
     discovery: discovery::Discovery,
-    fields: BTreeMap<String, (Option<String>, fields::WorkspaceFields)>,
+    fields: BTreeMap<String, (Option<tree::Checkout>, fields::WorkspaceFields)>,
     snapshot: Value,
     revision: String,
     saved: Option<choices_store::Saved>,
-    choices_error: Option<String>,
 }
 
 struct Hub {
@@ -204,6 +207,8 @@ struct Hub {
     streams: HashMap<String, Client>,
     followers: HashMap<String, Follower>,
     retiring: HashMap<String, watch::Receiver<bool>>,
+    // In-flight transcript reads must not reinstall a retired worker after a reset.
+    transcript_reads: HashMap<String, Arc<()>>,
     row_cache: VecDeque<(String, ReaderRows)>,
     /// The `done` frames of the last chat starts, for a page whose stream was down (ADR 0149).
     starts_done: VecDeque<(String, Value)>,
@@ -281,6 +286,31 @@ struct Follower {
 }
 
 impl Hub {
+    /// Hold a generation only while a page or subscription is being prepared.
+    fn begin_read(&mut self, key: &str) -> Arc<()> {
+        self.transcript_reads
+            .retain(|_, token| Arc::strong_count(token) > 1);
+        self.transcript_reads
+            .entry(key.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn check_read(&self, key: &str, token: &Arc<()>) -> Result<(), ApiError> {
+        if self
+            .transcript_reads
+            .get(key)
+            .is_some_and(|active| Arc::ptr_eq(active, token))
+        {
+            Ok(())
+        } else {
+            Err(error(
+                StatusCode::CONFLICT,
+                "Worker changed during transcript read",
+            ))
+        }
+    }
+
     /// Marks a chat start running until its `done` frame (ADR 0149).
     fn begin_start(&mut self, id: String) {
         self.starts_running.insert(id);
@@ -367,6 +397,7 @@ mod continue_chat;
 use continue_chat::*;
 
 mod coordinator;
+mod fallback;
 use coordinator::*;
 
 mod daemon;

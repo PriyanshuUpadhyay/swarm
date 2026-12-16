@@ -5,7 +5,7 @@ with a `SKILL.md` that the agent loads directly when the task matches its descri
 
 ## Skills
 
-The plugin ships eleven skills: nine user-invocable workflows and two background skills that serve
+The plugin ships twelve skills: ten user-invocable workflows and two background skills that serve
 swarm panes (ADR 0186). Each skill is self-contained (one hop from `SKILL.md` to its local
 `references/` and `scripts/`), plus nine shared cross-skill blocks in `blocks/`.
 
@@ -19,6 +19,7 @@ swarm panes (ADR 0186). Each skill is self-contained (one hop from `SKILL.md` to
 | `research` | Research one question in a short report with checked links and optional wide search seats |
 | `root-cause-analysis` | Find why a production issue happened from logs or tables |
 | `skill-eval` | Test whether a skill helps: cold check, with/without runs, and blind grade |
+| `state-machine-review` | Find the event order that breaks a workflow and verify the smallest fix |
 | `tdd` | Decide whether a test is worth adding and keep tests fast and behavioral |
 | `swarm-orchestrator` | Background skill: run a swarm session as the parent agent |
 | `swarm-voice` | Background skill: act as one child agent in a swarm session |

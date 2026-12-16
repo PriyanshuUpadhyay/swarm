@@ -34,21 +34,45 @@ pub(crate) fn ended_listing(
     })
 }
 
+#[derive(PartialEq)]
+pub(crate) enum AgentListing {
+    All,
+    Current,
+    ForSwitch,
+}
+
+#[cfg(test)]
 pub(crate) fn list_agents(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
     session_id: &str,
     adapter: &swarm::adapter::Adapter,
 ) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
-    let listing = read_pane_list(adapter)?;
-    list_agents_from(
+    session_listing(connection, root, session_id, adapter, AgentListing::Current)
+}
+
+pub(crate) fn session_listing(
+    connection: &mut rusqlite::Connection,
+    root: &std::path::Path,
+    session_id: &str,
+    adapter: &swarm::adapter::Adapter,
+    mode: AgentListing,
+) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
+    let mut cache = ListingCache::default();
+    let discover = mode == AgentListing::Current;
+    let mut listing = collect_agents(
         connection,
         root,
         session_id,
         adapter,
-        listing,
-        &mut ListingCache::default(),
-    )
+        read_pane_list(adapter)?,
+        &mut cache,
+        mode,
+    )?;
+    if discover {
+        cache.discover_pi_logs(root, [(session_id, &mut listing)], adapter.deadline);
+    }
+    Ok(listing)
 }
 
 /// What one listing leaves for the next, for a caller that lists again and again.
@@ -57,6 +81,8 @@ pub(crate) struct ListingCache {
     /// Each pane's last screen read, by (adapter, pane, provider): the unix second before the
     /// read started, and what it read.
     screens: std::collections::HashMap<(String, String, Option<Provider>), (i64, ListingScreen)>,
+    /// Pi session id to last use (last probe for misses) and path.
+    pi_logs: std::collections::HashMap<String, (std::time::Instant, Option<String>)>,
     /// When each adapter's `list` last failed. It runs again after LIST_RETRY.
     failed_lists: std::collections::HashMap<String, std::time::Instant>,
 }
@@ -118,6 +144,13 @@ fn pane_list_result(
     }
 }
 
+pub(crate) fn current_warning(row: &swarm::store::AgentRow, now: i64) -> bool {
+    let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
+    let working = row.state == Some(AgentState::Working)
+        && swarm::screen::fresh_own_report(row.state_source, row.state_at, now);
+    !(sent || working)
+}
+
 pub(crate) fn list_agents_from(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
@@ -126,8 +159,30 @@ pub(crate) fn list_agents_from(
     listing: Option<String>,
     cache: &mut ListingCache,
 ) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
+    collect_agents(
+        connection,
+        root,
+        session_id,
+        adapter,
+        listing,
+        cache,
+        AgentListing::All,
+    )
+}
+
+fn collect_agents(
+    connection: &mut rusqlite::Connection,
+    root: &std::path::Path,
+    session_id: &str,
+    adapter: &swarm::adapter::Adapter,
+    listing: Option<String>,
+    cache: &mut ListingCache,
+    mode: AgentListing,
+) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
+    let for_switch = mode == AgentListing::ForSwitch;
     let rows = swarm::store::agents(connection, session_id)?;
     let now = unix_now()?;
+
     let alive: Vec<Option<bool>> = rows
         .iter()
         .map(|row| {
@@ -138,6 +193,7 @@ pub(crate) fn list_agents_from(
             })
         })
         .collect();
+
     // A session with no chair yet still lists; it has no one to report to.
     let chair = swarm::store::orchestrator_of(connection, session_id).ok();
     // A chair that `session new` registered names its CLI only on the session, so its screen is
@@ -147,6 +203,7 @@ pub(crate) fn list_agents_from(
             .ok()
             .flatten()
     });
+
     let providers: Vec<_> = rows
         .iter()
         .map(|row| {
@@ -159,6 +216,7 @@ pub(crate) fn list_agents_from(
             }
         })
         .collect();
+
     // The screen check (ADR 0021) reads each live pane once per listing, all at the same
     // time, so six agents cost about one capture.
     // A pane whose window printed nothing since its last read keeps that read for up to
@@ -173,6 +231,7 @@ pub(crate) fn list_agents_from(
                     return Err(Box::new((None, false)));
                 };
                 let provider = *provider;
+
                 let kept = listing
                     .as_deref()
                     .and_then(|list| pane_activity(list, pane))
@@ -188,6 +247,7 @@ pub(crate) fn list_agents_from(
                 if let Some(kept) = kept {
                     return Err(Box::new((Some(kept), false)));
                 }
+
                 Ok(scope.spawn(move || {
                     let screen = read_listing_screen(
                         adapter,
@@ -200,6 +260,7 @@ pub(crate) fn list_agents_from(
                 }))
             })
             .collect();
+
         reads
             .into_iter()
             .map(|read| match read {
@@ -208,6 +269,7 @@ pub(crate) fn list_agents_from(
             })
             .collect()
     });
+
     for ((row, provider), (screen, fresh)) in rows.iter().zip(&providers).zip(&screens) {
         if let (true, Some(pane), Some(screen)) = (*fresh, row.pane.as_deref(), screen) {
             cache
@@ -215,6 +277,7 @@ pub(crate) fn list_agents_from(
                 .insert(screen_key(adapter, pane, *provider), (now, screen.clone()));
         }
     }
+
     // All reads must finish in time; a due ring below can run past their deadline.
     adapter.check_deadline()?;
     let mut swarm_questions = swarm::question::active_by_agent(root, session_id)?;
@@ -231,23 +294,35 @@ pub(crate) fn list_agents_from(
 
         let swarm_question = (alive != Some(false))
             .then(|| swarm_questions.remove(&row.id))
-            .flatten();
+            .flatten()
+            .filter(|request| request.pane == row.pane);
         if let Some(request) = &swarm_question {
             screen = Some(AgentState::waiting(Some(WaitKind::Question)));
             prompt = Some(swarm::question::to_prompt(request));
         }
 
         let screen = screen.as_ref();
-        // The old warning may still be visible while a newer send or hook starts a turn.
-        let usage_limit = usage_limit.filter(|_| {
-            let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
-            let working = row.state == Some(AgentState::Working)
-                && swarm::screen::fresh_own_report(row.state_source, row.state_at, now);
-            !(sent || working)
-        });
+        let switch_state = if for_switch {
+            swarm::screen::switch_state_override(
+                row.state.as_ref(),
+                row.state_at,
+                row.state_source,
+                row.sent_at,
+                screen,
+                usage_limit.is_some(),
+                now,
+            )
+        } else {
+            None
+        };
 
-        let (state, write) = if swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now)
-        {
+        // The old warning may still be visible while a newer send or hook starts a turn.
+        let usage_limit =
+            usage_limit.filter(|_| switch_state.is_none() && current_warning(&row, now));
+
+        let (state, write) = if switch_state.is_some() {
+            (switch_state, None)
+        } else if swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now) {
             (Some(AgentState::Working), None)
         } else {
             swarm::screen::resolve(
@@ -259,6 +334,7 @@ pub(crate) fn list_agents_from(
                 now,
             )
         };
+
         // Native child activity overlays an idle Pi pane, without persisting over OSC or
         // overriding a prompt, blocked state, error, or dead pane.
         let (state, write) = if provider == Some(Provider::Pi)
@@ -271,6 +347,7 @@ pub(crate) fn list_agents_from(
         } else {
             (state, write)
         };
+
         // The app runs no `swarm sweep`, and a ring typed while the CLI still starts is lost,
         // so the listing it polls rings a due message again once the pane shows it idle. A
         // fresh hook outranks the screen, so a turn it reports gets no ring typed into it.
@@ -280,6 +357,7 @@ pub(crate) fn list_agents_from(
         if Some(&row.id) == chair.as_ref() {
             chair_row_idle = idle;
         }
+
         // A ring held for a question goes as soon as the question is gone, even while the agent
         // works, as its first ring would have; `ring_pane` checks the question again.
         let question_gone = screen
@@ -292,7 +370,9 @@ pub(crate) fn list_agents_from(
                 false
             })
         };
-        if (idle || (question_gone && held()))
+
+        if !for_switch
+            && (idle || (question_gone && held()))
             && let Some(pane) = row.pane.as_deref()
             && let Err(error) = Bus::new(connection, root, adapter, session_id).rering_if_due(
                 &row.id,
@@ -302,8 +382,9 @@ pub(crate) fn list_agents_from(
         {
             eprintln!("swarm: {error}");
         }
-        if let Some(seen) = write {
-            match swarm::store::set_screen_state(
+
+        if !for_switch && let Some(seen) = write {
+            let updated = swarm::store::set_screen_state(
                 connection,
                 session_id,
                 &row.id,
@@ -314,7 +395,9 @@ pub(crate) fn list_agents_from(
                     source: row.state_source,
                     at: row.state_at,
                 },
-            ) {
+            );
+
+            match updated {
                 Ok(true) => {
                     if matches!(seen, AgentState::Waiting { .. })
                         && !matches!(row.state, Some(AgentState::Waiting { .. }))
@@ -322,6 +405,7 @@ pub(crate) fn list_agents_from(
                     {
                         eprintln!("swarm: {error}");
                     }
+
                     (row.state_at, row.state_source, row.state) =
                         (Some(now), Some(Source::Screen), Some(seen.clone()));
                 }
@@ -338,12 +422,14 @@ pub(crate) fn list_agents_from(
                     .or_else(|| row.state.as_ref().and_then(AgentState::kind))
             })
             .flatten();
+
         if provider == Some(Provider::Claude)
             && let Some(prompt) = &mut prompt
             && !prompt.id.starts_with(swarm::question::PROMPT_ID_PREFIX)
         {
             tag_permission_prompt(root, session_id, &row.id, prompt)?;
         }
+
         let mut agent = swarm::bus::Agent::from_store(row, alive);
         agent.state = state;
         agent.state_kind = state_kind;
@@ -353,6 +439,15 @@ pub(crate) fn list_agents_from(
         agent.queue = queue;
         agents.push(agent);
     }
+
+    let output = AgentListOutput {
+        agents,
+        attachable: adapter.attach.is_some(),
+    };
+    if for_switch {
+        return Ok(output);
+    }
+
     // The app runs no `swarm sweep`, so its listing also settles rings and reports lost messages
     // and stalls, after its state writes. The app kills the listing at 20 s, so none of its rings
     // waits for proof; the next pass settles them. A report rings the chair's stored pane, which a
@@ -365,6 +460,7 @@ pub(crate) fn list_agents_from(
     {
         eprintln!("swarm: {error}");
     }
+
     // The chair's screen is read again only when there is a report to send. A failed query
     // counts as one, so the report below prints its error.
     let reports_due = chair.as_ref().is_none_or(|chair| {
@@ -378,6 +474,7 @@ pub(crate) fn list_agents_from(
             eprintln!("swarm: {error}");
             false
         });
+
     if chair_still_idle {
         let mut reports = Bus::named(connection, root, &adapter.name, session_id);
         for error in [
@@ -390,13 +487,11 @@ pub(crate) fn list_agents_from(
             eprintln!("swarm: {error}");
         }
     }
-    Ok(AgentListOutput {
-        agents,
-        attachable: adapter.attach.is_some(),
-    })
+    Ok(output)
 }
 
 mod all;
+mod pi_logs;
 pub(crate) use all::*;
 
 #[cfg(test)]
@@ -451,6 +546,10 @@ fn a_new_send_or_fresh_hook_hides_an_old_limit() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(test)]
+#[path = "listing/live_order_tests.rs"]
+mod live_order_tests;
 
 #[cfg(test)]
 #[path = "listing/tests_1.rs"]

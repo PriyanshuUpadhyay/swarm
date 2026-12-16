@@ -138,6 +138,7 @@ pub(crate) fn hook(
     let Some(report) = hook_report(provider, event, &payload, |name| env::var(name).ok())? else {
         return Ok(None);
     };
+
     // A nested run speaks for no agent; its log once replaced a chat's own (ADR 0110).
     if nested_run(&ancestor_commands(std::process::id()), report.provider.id()) {
         return Ok(None);
@@ -146,20 +147,19 @@ pub(crate) fn hook(
     let root = swarm::paths::root_dir()?;
     // The providers give a hook about 3 s; a busy bus loses this report rather than the turn.
     connection.busy_timeout(std::time::Duration::from_secs(1))?;
-    // A CLI that the agent starts, such as a probe `agy -p`, inherits its SWARM_* variables, and
-    // its hook once wrote its own log over a pi chat's log. Only the agent's own CLI speaks for it.
-    // An unknown CLI lets the hook through: a chair with no agent row reads as an error here and
-    // must still store its log, and a busy bus fails the writes below anyway.
-    if swarm::store::stored_provider_of(&connection, &report.session, &report.agent)
-        .ok()
-        .flatten()
-        .is_some_and(|cli| cli.known() != Some(report.provider))
-    {
+
+    let reporter = Reporter::from_env(&report.session, &report.agent);
+    let stored = reporter.store(
+        &connection,
+        Some(report.provider),
+        report.log.as_deref(),
+        report.state.as_ref(),
+        Source::Hook,
+    )?;
+    if !stored {
         return Ok(None);
     }
-    if let Some(log) = &report.log {
-        store_log(&connection, &report.session, &report.agent, log)?;
-    }
+
     let payload: serde_json::Value = if payload.trim().is_empty() {
         serde_json::json!({})
     } else {
@@ -169,18 +169,7 @@ pub(crate) fn hook(
     if let Some(event) = event {
         payload["hook_event_name"] = event.into();
     }
-    let stored = if let Some(state) = &report.state {
-        store_state(
-            &connection,
-            &report.session,
-            &report.agent,
-            state,
-            Source::Hook,
-            unix_now()?,
-        )?
-    } else {
-        false
-    };
+
     // A broken handoff must not discard the state report.
     if report.provider == Provider::Claude {
         swarm::permission::close_permission_requests(
@@ -191,51 +180,147 @@ pub(crate) fn hook(
             permission_now_ms()?,
         )?;
     }
-    if stored {
-        if let Some(provider) = report.usage_provider {
-            // Store the state before a usage read can wait on the log or bus.
-            let _ =
-                swarm::store::update_usage(&connection, &report.session, &report.agent, provider);
-        }
-        if report.provider == Provider::Claude && swarm::permission::is_request(&payload) {
-            return wait_for_permission(&root, &report.session, &report.agent, &payload);
-        }
+
+    if let Some(provider) = report.usage_provider {
+        // Store the state before a usage read can wait on the log or bus.
+        let _ = swarm::store::update_usage(&connection, &report.session, &report.agent, provider);
+    }
+    if report.state.is_some()
+        && report.provider == Provider::Claude
+        && swarm::permission::is_request(&payload)
+    {
+        return wait_for_permission(&root, &report.session, &report.agent, &payload);
     }
     Ok(None)
 }
 
-/// The orchestrator is the chair, so its log is the chat's log. Until a hook stores it, `swarm
-/// sessions --json` and serve look it up from the chair's id (ADR 0131).
+/// The host sets SWARM_PTY_PANE even on feeds without SWARM_ADAPTER. A custom
+/// adapter can inherit an unrelated TMUX_PANE, so ask its self verb instead.
+pub(super) fn report_pane() -> Option<String> {
+    if let Ok(pane) = env::var("SWARM_PTY_PANE")
+        && !pane.is_empty()
+    {
+        return Some(pane);
+    }
+    if swarm::adapter::shipped(&adapter_name()).is_some() {
+        return env::var("TMUX_PANE").ok().filter(|pane| !pane.is_empty());
+    }
+    own_pane().ok()
+}
+
+/// The process that observed a report, not whichever pane holds the seat when SQLite is free.
+struct Reporter<'a> {
+    session: &'a str,
+    agent: &'a str,
+    pane: Option<String>,
+}
+
+impl<'a> Reporter<'a> {
+    fn from_env(session: &'a str, agent: &'a str) -> Self {
+        Self {
+            session,
+            agent,
+            pane: report_pane(),
+        }
+    }
+
+    fn accepts(
+        &self,
+        connection: &rusqlite::Connection,
+        provider: Option<Provider>,
+    ) -> CliResult<bool> {
+        use rusqlite::OptionalExtension;
+        let (session, agent) = (self.session, self.agent);
+        let current =
+            swarm::store::pane_matches(connection, session, agent, self.pane.as_deref(), true)
+                .optional()?;
+        let Some(current) = current else {
+            // A chair can report its session log before its agent row exists (ADR 0131).
+            return Ok(agent == "orchestrator");
+        };
+
+        // A nested CLI can inherit the same pane but cannot speak for another provider.
+        if current && let Some(provider) = provider {
+            return Ok(
+                swarm::store::stored_provider_of(connection, session, agent)?
+                    .is_none_or(|cli| cli.known() == Some(provider)),
+            );
+        }
+        Ok(current)
+    }
+
+    /// Keep every identity check and both writes in the same transaction. Log discovery,
+    /// notifications, usage reads and permission waits all run outside the lock.
+    fn store(
+        &self,
+        connection: &rusqlite::Connection,
+        provider: Option<Provider>,
+        log: Option<&std::path::Path>,
+        state: Option<&AgentState>,
+        source: Source,
+    ) -> CliResult<bool> {
+        let (session, agent) = (self.session, self.agent);
+        let at = unix_now()?;
+
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if !self.accepts(&tx, provider)? {
+            return Ok(false);
+        }
+
+        if let Some(log) = log {
+            swarm::store::set_log(&tx, session, agent, log)?;
+            if agent == "orchestrator" {
+                swarm::store::set_chair_log(&tx, session, log)?;
+            }
+        }
+
+        let Some(report) = state else {
+            tx.commit()?;
+            return Ok(true);
+        };
+        let Some(old) = swarm::store::commit_state(tx, session, agent, report, source, at)? else {
+            return Ok(false);
+        };
+        post_change(connection, session, agent, report, old, at)?;
+        Ok(true)
+    }
+}
+
 pub(crate) fn store_log(
     connection: &rusqlite::Connection,
     session: &str,
     agent: &str,
+    pane: &str,
     log: &std::path::Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    swarm::store::set_log(connection, session, agent, log)?;
-    if agent == "orchestrator" {
-        swarm::store::set_chair_log(connection, session, log)?;
+) -> CliResult {
+    Reporter {
+        session,
+        agent,
+        pane: Some(pane.into()),
     }
+    .store(
+        connection,
+        Some(Provider::Agy),
+        Some(log),
+        None,
+        Source::Host,
+    )?;
     Ok(())
 }
 
-/// Stores an agent's own report of its state, from `source` (`hook` or `host`) at `at`, and posts
-/// a notice when it becomes blocked, or when the chair ends a turn or its turn ends in an error. A
-/// turn that the owner stopped posts nothing, because the owner was there. False when the session
-/// holds no such agent.
-pub(crate) fn store_state(
+fn post_change(
     connection: &rusqlite::Connection,
     session: &str,
     agent: &str,
     report: &AgentState,
-    source: Source,
+    old: Option<AgentState>,
     at: i64,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    // A report for a missing agent gets no notice.
-    let Some(old) = swarm::store::set_state(connection, session, agent, report, source, at)? else {
-        return Ok(false);
-    };
+) -> CliResult {
     let busy = old.as_ref().is_some_and(AgentState::busy);
+
     match report {
         AgentState::Waiting { kind, .. } if !matches!(old, Some(AgentState::Waiting { .. })) => {
             notice_blocked(connection, session, agent, *kind)?;
@@ -246,6 +331,7 @@ pub(crate) fn store_state(
         } if busy => {
             notice_chair_done(connection, session, agent, reply.as_deref(), at)?;
         }
+
         AgentState::Failed(detail) if busy => {
             notice_failed(connection, session, agent, detail.as_deref())?;
         }
@@ -255,32 +341,33 @@ pub(crate) fn store_state(
         | AgentState::Failed(_)
         | AgentState::Idle => {}
     }
-    Ok(true)
+    Ok(())
 }
 
-/// Opens `swarm.db` (when present) and stores one `Source::Host` state report for `(session, agent)`.
-pub(crate) fn store_host_state(
+/// Keep the same origin through a wait, even when the pane could not be identified.
+pub(crate) fn store_host_state_at(
     root: &std::path::Path,
     session: &str,
     agent: &str,
+    pane: Option<&str>,
     report: &AgentState,
 ) {
     if session.is_empty() || agent.is_empty() {
         return;
     }
-
     let db = root.join("swarm.db");
     if !db.is_file() {
         return;
     }
 
-    let Ok(now) = super::unix_now() else {
-        return;
-    };
-
     if let Ok(connection) = swarm::store::open(&db) {
         let _ = connection.busy_timeout(std::time::Duration::from_secs(1));
-        let _ = store_state(&connection, session, agent, report, Source::Host, now);
+        let reporter = Reporter {
+            session,
+            agent,
+            pane: pane.map(str::to_owned),
+        };
+        let _ = reporter.store(&connection, None, None, Some(report), Source::Host);
     }
 }
 
@@ -294,17 +381,15 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut scanner = swarm::host::StatusScanner::default();
     let mut seen_work = false;
-    // pi has no hook to name its log, but `launch` gave it the id `<session>-<agent>` (ADR 0086).
-    // pi writes the file just after it reports working and then reports nothing until the turn
-    // ends, so after a working report the pane's output looks too, at most once a second. Another
-    // CLI under `swarm pty` reports too, but its log comes from its hooks, so it looks for none.
-    let mut logged = swarm::paths::sqlite_db()
-        .and_then(|db| swarm::store::open(&db))
-        .and_then(|connection| swarm::store::stored_provider_of(&connection, &session, &agent))
-        .ok()
-        .flatten()
-        .is_some_and(|provider| provider.known() != Some(Provider::Pi));
+    let db = swarm::paths::sqlite_db()?;
+    let reporter = Reporter::from_env(&session, &agent);
+
+    // The new feed may start while the old pane still owns the row and Pi session file.
+    // Discover the log only on this pane's first report, then probe at most once per second.
+    let mut pi_id: Option<String> = None;
+    let mut logged = false;
     let mut looked: Option<std::time::Instant> = None;
+
     let mut stdin = std::io::stdin().lock();
     let mut chunk = [0; 8192];
     loop {
@@ -312,45 +397,67 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
         if read == 0 {
             return Ok(());
         }
+
         if seen_work
             && !logged
             && looked.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
         {
             looked = Some(std::time::Instant::now());
-            if let Some(path) = pi_chair_log(&format!("{session}-{agent}")) {
-                match swarm::paths::sqlite_db()
-                    .and_then(|db| swarm::store::open(&db))
-                    .and_then(|connection| {
-                        connection.busy_timeout(std::time::Duration::from_secs(1))?;
-                        store_log(&connection, &session, &agent, &path)
-                    }) {
-                    Ok(()) => logged = true,
+            if let Some(path) = pi_id.as_deref().and_then(pi_chair_log) {
+                match swarm::store::open(&db).and_then(|connection| {
+                    connection.busy_timeout(std::time::Duration::from_secs(1))?;
+
+                    reporter.store(
+                        &connection,
+                        Some(Provider::Pi),
+                        Some(&path),
+                        None,
+                        Source::Hook,
+                    )
+                }) {
+                    Ok(stored) => logged = stored,
                     Err(error) => eprintln!("swarm status-feed: {error}"),
                 }
             }
         }
+
         for body in scanner.push(&chunk[..read]) {
             let Some(report) = swarm::host::program_status(&body, seen_work) else {
                 continue;
             };
             seen_work |= report == AgentState::Working;
-            let stored = swarm::paths::sqlite_db()
-                .and_then(|db| swarm::store::open(&db))
-                .and_then(|connection| {
-                    connection.busy_timeout(std::time::Duration::from_secs(1))?;
-                    if !logged && let Some(path) = pi_chair_log(&format!("{session}-{agent}")) {
-                        store_log(&connection, &session, &agent, &path)?;
+
+            let stored = swarm::store::open(&db).and_then(|connection| {
+                connection.busy_timeout(std::time::Duration::from_secs(1))?;
+
+                if !logged && pi_id.is_none() {
+                    if !reporter.accepts(&connection, None)? {
+                        return Ok(false);
+                    }
+                    if reporter.accepts(&connection, Some(Provider::Pi))? {
+                        pi_id = Some(pi_worker_id(
+                            &swarm::paths::root_dir()?,
+                            &session,
+                            &agent,
+                            reporter.pane.as_deref().unwrap_or_default(),
+                        ));
+                    } else {
                         logged = true;
                     }
-                    store_state(
-                        &connection,
-                        &session,
-                        &agent,
-                        &report,
-                        Source::Hook,
-                        unix_now()?,
-                    )
-                });
+                }
+
+                let log = pi_id.as_deref().filter(|_| !logged).and_then(pi_chair_log);
+                let stored = reporter.store(
+                    &connection,
+                    log.as_ref().map(|_| Provider::Pi),
+                    log.as_deref(),
+                    Some(&report),
+                    Source::Hook,
+                )?;
+                logged |= log.is_some() && stored;
+                Ok(stored)
+            });
+
             // The feed must keep reading, or the pane's output backs up; a lost report is the
             // smaller harm, and the next one corrects it.
             if let Err(error) = stored {

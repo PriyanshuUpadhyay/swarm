@@ -11,6 +11,7 @@ use super::{
     *,
 };
 use crate::view::{TextPreview, ToolActivity, ToolState, tool};
+use std::borrow::Cow;
 use view::normalize::codex::rows as codex;
 use view::{
     RECORD, RowKind, TodoItem, UNMAPPED, checklist, pi_child_facts, row, shell_row, subagent_run,
@@ -22,17 +23,57 @@ pub(super) fn project(
     is_codex: bool,
     context: Option<(bool, bool)>,
 ) -> Vec<Row> {
-    let replay;
-    let records = if is_codex
-        && records
+    let (records, _) = replay(records, is_codex);
+    assemble(&records, has_older, is_codex, context, true)
+}
+
+pub(super) fn recovery(
+    records: &[Record],
+    has_older: bool,
+    is_codex: bool,
+) -> Result<Vec<Row>, &'static str> {
+    let (records, removed_work) = replay(records, is_codex);
+    if removed_work {
+        return Err("A Codex rollback hid tool activity. Check its effects before resuming.");
+    }
+
+    // Recovery needs each result, not a growing checklist snapshot for every task change.
+    Ok(assemble(&records, has_older, is_codex, None, false))
+}
+
+fn replay(records: &[Record], is_codex: bool) -> (Cow<'_, [Record]>, bool) {
+    if !is_codex
+        || !records
             .iter()
             .any(|record| matches!(record.event.event, Event::ThreadRolledBack { .. }))
     {
-        replay = codex::rolled_back(records);
-        replay.as_slice()
-    } else {
-        records
-    };
+        return (Cow::Borrowed(records), false);
+    }
+
+    let removed = codex::rolled_back(records);
+    let removed_work = removed.iter().any(|&index| {
+        let event = &records[index].event.event;
+        is_tool_event(event)
+            || matches!(event, Event::SubagentActivity { .. })
+            || matches!(event.system_kind(), "shell_input" | "shell_output")
+    });
+
+    let retained = records
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !removed.contains(index))
+        .map(|(_, record)| record.clone())
+        .collect();
+    (Cow::Owned(retained), removed_work)
+}
+
+fn assemble(
+    records: &[Record],
+    has_older: bool,
+    is_codex: bool,
+    context: Option<(bool, bool)>,
+    expand_tasks: bool,
+) -> Vec<Row> {
     let mut scope = 0;
     let mut saw_tool = false;
     let mut scopes = Vec::with_capacity(records.len());
@@ -184,7 +225,8 @@ pub(super) fn project(
             };
             Some(update)
         });
-        if let Event::ToolCall(call) = &event.event
+        if expand_tasks
+            && let Event::ToolCall(call) = &event.event
             && row.kind() == RowKind::TodoList
             && checklist::is_task_change(&call.name)
         {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Agent, Api, FindSnapshot, Row, RowPage, Session, SubscribeKey } from "./api";
+import { Api, type Agent, type FindSnapshot, type Row, type RowPage, type Session, type SubscribeKey } from "./api";
 import { App } from "./app";
 import { paneId } from "./app-types";
 import { attachCommand, chatWidth, columns, columnWidth, MAX_SPLIT_CHATS, movePane, paneCells, paneStatus, saveSplit, splitShare } from "./panes";
@@ -16,6 +16,25 @@ const session = (extra: Partial<Session> = {}): Session => ({
 });
 const agent = (id: string, extra: Partial<Agent> = {}): Agent => ({ id, role: "code.small", state: null, alive: true, pane: `%${id}`, provider: "claude", log: `/logs/${id}.jsonl`, ...extra });
 const chair = agent("orchestrator", { role: "orchestrator" });
+
+describe("linked chat reader", () => {
+  it("clears the older-page spinner when a stale reply arrives after linkage", async () => {
+    let reply!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { reply = resolve; });
+    const app = new App(new Api("test", () => response));
+    const chat = app.reading.newChat("leaf");
+    app.draft.openId = chat.id;
+    Object.assign(chat, { loaded: true, state: "ready", older: 12, linkedTail: false });
+    const older = app.reading.loadOlder();
+    expect(app.state.chair.loadingOlder).toBe(true);
+
+    Object.assign(chat, { linkedTail: true, older: "leaf:12" });
+    app.notify();
+    reply(Response.json({ page: { start_offset: 0, end_offset: 12 }, rows: [], usage: null }));
+    await older;
+    expect(app.state.chair.loadingOlder).toBe(false);
+  });
+});
 
 describe("pane cells", () => {
   it("reads one status per agent: no pane or not alive is ended, and no state is done", () => {
@@ -142,7 +161,53 @@ function harness(agents: Agent[] = [chair, agent("reviewer", { created_at: 1 }),
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const texts = (lines: { row: Row }[]) => lines.map((l) => l.row.text);
 
+it("keeps an unconfirmed child answer locked across chat switches until the question goes away", async () => {
+  const prompt = { id: "prompt-hash", question: "Run the tests?", choices: ["Yes", "No"] };
+  const { app, snapshot } = harness([chair, agent("reviewer", { provider: "codex", state: "blocked", prompt })]);
+  const attempts: (RequestInfo | URL)[] = [];
+  const api = new Api("test", (path) => {
+    attempts.push(path);
+    return Promise.resolve(Response.json({ error: "Answer unconfirmed", sendUnconfirmed: true }, { status: 409 }));
+  });
+  app.api.action = api.action.bind(api);
+  app.draft.snapshot?.sessions.push(session({ id: "other" }));
+  app.navigation.openChat("chat");
+  const id = paneId("chat", "reviewer");
+  await app.composing.answer(id, prompt, 1);
+
+  app.navigation.openChat("other");
+  const unchanged = app.state.snapshot;
+  if (!unchanged) throw new Error("Missing chat snapshot");
+  app.streaming.applySnapshot(unchanged);
+  app.navigation.openChat("chat");
+  await app.composing.answer(id, prompt, 0);
+  expect(attempts).toEqual(["/api/chat/answer"]);
+
+  // A later question can have the same prompt id, even if the first disappeared while away.
+  app.navigation.openChat("other");
+  snapshot([chair, agent("reviewer")]);
+  snapshot();
+  app.navigation.openChat("chat");
+  await app.composing.answer(id, prompt, 0);
+  expect(attempts).toHaveLength(2);
+});
+
 describe("child columns", () => {
+  it("ignores a retired worker's tail when the old response arrives last", async () => {
+    let reply!: (response: Response) => void;
+    const slow = new Promise<Response>((resolve) => { reply = resolve; });
+    const tail = (end: number) => Response.json({ page: { start_offset: 0, end_offset: end }, rows: [], usage: null });
+    let initial = true;
+    const app = new App(new Api("test", async () => initial ? slow : tail(7)));
+    const worker = app.reading.newChat("session", "worker");
+    const old = app.reading.loadTail(worker);
+    initial = false;
+    await app.streaming.reset(worker.key);
+    reply(tail(900));
+    await old;
+    expect(app.reading.childChat("session", "worker").end).toBe(7);
+  });
+
   it("shows one cell per child and loads a column's rows only when it shows", async () => {
     const { app, rowCalls, subscriptions } = harness();
     app.navigation.openChat("chat");
@@ -306,6 +371,7 @@ describe("pane focus and zoom", () => {
     app.panes.setPaneVisible("reviewer", true);
     await settle();
     app.panes.focusPane("reviewer");
+    app.draft.snapshot?.sessions.push(session({ id: "other" }));
     app.navigation.openChat("other");
     await settle();
     expect(app.state.strip).toMatchObject({ cells: [], focused: null });

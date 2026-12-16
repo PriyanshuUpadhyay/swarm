@@ -39,15 +39,18 @@ pub(super) fn spawn(
     n: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _spawning = lock(&SPAWN);
+
     // The pipe-pane line of tmux-swarm, so the child's OSC 7501 reports reach the store. It
     // starts first, so a failure leaves no shell behind.
     let mut feed = std::process::Command::new("sh")
         .args(["-c", feed])
+        .env("SWARM_PTY_PANE", pane)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()?;
     let feed_in = feed.stdin.take().expect("piped stdin");
+
     // A stalled feed must not stop the child, so a full pipe drops the bytes, as status-feed
     // already accepts a lost report.
     // SAFETY: fcntl on an fd this process owns.
@@ -60,6 +63,7 @@ pub(super) fn spawn(
             libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
         );
     }
+
     let stop_feed = |mut feed: std::process::Child| {
         let _ = feed.kill();
         let _ = feed.wait();
@@ -77,6 +81,7 @@ pub(super) fn spawn(
             return Err(error.into());
         }
     };
+
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|shell| !shell.is_empty())
@@ -85,6 +90,7 @@ pub(super) fn spawn(
         .file_name()
         .map_or("sh".into(), |name| name.to_string_lossy().into_owned());
     let mut command = std::process::Command::new(&shell);
+
     // A leading dash makes it a login shell, as tmux starts one.
     command
         .arg0(format!("-{name}"))
@@ -97,6 +103,7 @@ pub(super) fn spawn(
         .env("TERM", "xterm-256color")
         .envs(env)
         .env("SWARM_PTY_PANE", pane);
+
     let started = (|| {
         let writer = (
             std::fs::File::from(master.try_clone()?),
@@ -106,6 +113,7 @@ pub(super) fn spawn(
             .stdin(std::process::Stdio::from(slave.try_clone()?))
             .stdout(std::process::Stdio::from(slave.try_clone()?))
             .stderr(std::process::Stdio::from(slave));
+
         // SAFETY: the closure calls only setsid and ioctl, which are async-signal-safe.
         unsafe {
             command.pre_exec(|| {
@@ -117,6 +125,7 @@ pub(super) fn spawn(
         }
         command.spawn().map(|child| (writer, child))
     })();
+
     let ((master_file, mut writer), mut child) = match started {
         Ok(started) => started,
         Err(error) => {
@@ -124,6 +133,7 @@ pub(super) fn spawn(
             return Err(error.into());
         }
     };
+
     let parser = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, SCROLLBACK)));
     let activity = Arc::new(AtomicU64::new(
         crate::cli::unix_now().map_or(0, |now| now as u64),
@@ -131,6 +141,7 @@ pub(super) fn spawn(
     let (input, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
     let replies = input.clone();
     let viewers = Viewers::new(Mutex::new(Some(Vec::new())));
+
     // It ends when the pane leaves the list and the reader ends, which drop the senders, or when
     // the child is gone.
     std::thread::spawn(move || {
@@ -170,6 +181,7 @@ pub(super) fn spawn(
         }));
         // Each viewer's writer ends when its queue goes, and closes the viewer's stream.
         lock(&viewers).take();
+
         // The pane is gone once its shell and everything it left have exited, as in tmux.
         let gone = lock(&children).remove(&n);
         if let (Err(_), Some(Child::Pty(hosted))) = (read, &gone) {

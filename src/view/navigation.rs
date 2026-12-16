@@ -16,6 +16,9 @@ pub struct SidebarRow {
     pub kind: &'static str,
     pub depth: u8,
     pub parent_id: Option<String>,
+    /// Other checkouts under this workspace row, even when a fold hides their chats.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grouped_workspaces: Vec<String>,
     pub expanded: bool,
     pub has_children: bool,
     pub children_summary: Option<String>,
@@ -125,6 +128,18 @@ pub fn workspace_detail(
     in_project: bool,
     ids: &BTreeMap<String, Vec<String>>,
 ) -> String {
+    let mut parts = workspace_qualifiers(project, workspace, owner, in_project, ids);
+    parts.push(super::fields::count_text(workspace.chats.len(), "chat"));
+    parts.join(" · ")
+}
+
+pub(super) fn workspace_qualifiers(
+    project: &Project,
+    workspace: &Workspace,
+    owner: &OwnerChoices,
+    in_project: bool,
+    ids: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
     let title = workspace_title(project, workspace, owner, in_project);
     let others: Vec<_> = ids
         .get(&title_key(&title))
@@ -133,6 +148,7 @@ pub fn workspace_detail(
         .filter(|p| *p != &workspace.path)
         .cloned()
         .collect();
+
     let custom = nonblank(owner.names.get(&workspace.path).map(String::as_str)).is_some();
     let mut parts = Vec::new();
     if !others.is_empty() {
@@ -142,6 +158,7 @@ pub fn workspace_detail(
     if !in_project && custom && !parts.contains(&project_name) {
         parts.push(project_name);
     }
+
     if let Some(branch) = &workspace.branch
         && !parts.contains(branch)
         && branch != &title
@@ -149,8 +166,7 @@ pub fn workspace_detail(
     {
         parts.push(branch.clone());
     }
-    parts.push(super::fields::count_text(workspace.chats.len(), "chat"));
-    parts.join(" · ")
+    parts
 }
 pub fn selected_chat<'a>(
     tree: &'a Tree,

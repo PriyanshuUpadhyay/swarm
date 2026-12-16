@@ -19,26 +19,27 @@ use std::time::Duration;
 use swarm::agent_state::{AgentState, WaitKind};
 use swarm::paths::root_dir;
 use swarm::question::{
-    MCP_SERVER_NAME, QuestionAnswer, QuestionItem, QuestionPoll, TOOL_NAME, add_request,
-    format_answers_json, mcp_tool_definition, parse_questions_args, poll_request, remove_request,
+    MCP_SERVER_NAME, QuestionAnswer, QuestionItem, QuestionPoll, QuestionRequest, TOOL_NAME,
+    add_request, format_answers_json, mcp_tool_definition, parse_questions_args, poll_request,
+    remove_request,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-struct RemoveOnDrop {
-    root: PathBuf,
-    session: String,
-    agent: String,
-    id: String,
+struct RemoveOnDrop<'a> {
+    root: &'a Path,
+    session: &'a str,
+    request: &'a QuestionRequest,
 }
 
-impl Drop for RemoveOnDrop {
+impl Drop for RemoveOnDrop<'_> {
     fn drop(&mut self) {
-        let _ = remove_request(&self.root, &self.session, &self.id);
-        super::hooks::store_host_state(
-            &self.root,
-            &self.session,
-            &self.agent,
+        let _ = remove_request(self.root, self.session, &self.request.id);
+        super::hooks::store_host_state_at(
+            self.root,
+            self.session,
+            &self.request.agent,
+            self.request.pane.as_deref(),
             &AgentState::Working,
         );
     }
@@ -73,18 +74,20 @@ fn ask_owner_blocking(
     cancelled: &AtomicBool,
     watch_ppid: Option<u32>,
 ) -> Result<AskOutcome, Box<dyn std::error::Error>> {
-    let id = add_request(root, session, agent, std::process::id(), questions)?;
+    let pane = super::hooks::report_pane();
+    let db = swarm::store::open(&root.join("swarm.db"))?;
+    let request = add_request(&db, root, session, agent, pane, questions)?;
     let _cleanup = RemoveOnDrop {
-        root: root.to_path_buf(),
-        session: session.to_owned(),
-        agent: agent.to_owned(),
-        id: id.clone(),
+        root,
+        session,
+        request: &request,
     };
 
-    super::hooks::store_host_state(
+    super::hooks::store_host_state_at(
         root,
         session,
         agent,
+        request.pane.as_deref(),
         &AgentState::waiting(Some(WaitKind::Question)),
     );
 
@@ -92,7 +95,7 @@ fn ask_owner_blocking(
         if cancelled.load(Ordering::Relaxed) || parent_exited(watch_ppid) {
             break AskOutcome::Cancelled;
         }
-        match poll_request(root, session, &id)? {
+        match poll_request(&db, root, session, &request)? {
             QuestionPoll::Waiting => std::thread::sleep(POLL_INTERVAL),
             QuestionPoll::Answered(answers) => break AskOutcome::Answered(answers),
             QuestionPoll::Cancelled => break AskOutcome::Cancelled,
@@ -500,7 +503,9 @@ mod tests {
                 },
             ],
         };
-        swarm::question::answer_request(&root, &session, &agent, &req_id, &batch).unwrap();
+
+        let db = swarm::store::open(&root.join("swarm.db")).unwrap();
+        swarm::question::answer_request(&db, &root, &session, &agent, &req_id, &batch).unwrap();
 
         handle.join().unwrap();
 

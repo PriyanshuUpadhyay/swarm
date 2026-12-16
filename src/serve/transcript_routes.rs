@@ -36,8 +36,18 @@ pub(super) fn resolve_log_if_present(
         return subagent::child_log(&resolve_log(root, session, parent)?, call).map(Some);
     }
 
+    stored_log(root, session, agent, agent == "chair")
+}
+
+pub(super) fn stored_log(
+    root: &Path,
+    session: &str,
+    agent: &str,
+    chair: bool,
+) -> Result<Option<Log>, ApiError> {
     let connection = read_connection(root)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database read failed"))?;
+
     let row = connection
         .query_row(
             "SELECT chair_log, chair_provider, chair_id FROM session WHERE id = ?1",
@@ -55,7 +65,8 @@ pub(super) fn resolve_log_if_present(
         .optional()
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "session read failed"))?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown session"))?;
-    let (path, format, pi_id) = if agent == "chair" {
+
+    let (path, format, pi_id) = if chair {
         row
     } else {
         let row = swarm::store::agents(&connection, session)
@@ -63,11 +74,11 @@ pub(super) fn resolve_log_if_present(
             .into_iter()
             .find(|row| row.id == agent)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown agent"))?;
-        (
-            row.log,
-            row.provider.and_then(|name| name.known()),
-            Some(format!("{session}-{agent}")),
-        )
+
+        let path = crate::cli::worker_log_path(root, session, &row);
+        return path
+            .map(|path| checked_log(Some(path), row.provider.and_then(|name| name.known())))
+            .transpose();
     };
 
     // A chair's log is found by its id as the snapshot finds it. pi has no hook to report a seat's
@@ -75,7 +86,7 @@ pub(super) fn resolve_log_if_present(
     // ponytail: each read scans the session folders until a log is stored; store the found path
     // if a read gets slow.
     let path = path.filter(|path| !path.is_empty()).or_else(|| {
-        if agent == "chair"
+        if chair
             && let Some(log) = swarm::store::sessions_with_archived(&connection, false)
                 .ok()
                 .and_then(|rows| rows.into_iter().find(|row| row.id == session))

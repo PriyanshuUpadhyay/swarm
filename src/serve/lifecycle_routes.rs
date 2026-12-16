@@ -5,6 +5,8 @@ pub(super) enum LifecycleAction {
     Options(ProjectPath),
     Impact(WorkspacePath),
     New(lifecycle::NewWorkspace),
+    /// Never select the project's setup script for an automated checkout of PR contents.
+    FlowPr(lifecycle::NewWorkspace, String),
     Archive(WorkspacePath),
     Restore(WorkspacePath),
     Delete(WorkspacePath),
@@ -129,13 +131,13 @@ pub(super) async fn execute_lifecycle(
     app: &App,
     action: LifecycleAction,
 ) -> Result<Value, ApiError> {
-    let (mut result, setup) = apply_lifecycle_action(app, action).await?;
-    if let Some(script) = setup {
+    let (mut result, setup, _) = apply_lifecycle_action(app, action, None).await?;
+    if let Some(setup) = setup {
         let path = result["workspace"]
             .as_str()
             .expect("created workspace")
             .to_owned();
-        result["setup"] = run_setup(app, &path, &script, SETUP_TIMEOUT).await;
+        result["setup"] = setup.run(app, &path).await;
     }
     Ok(result)
 }
@@ -143,12 +145,20 @@ pub(super) async fn execute_lifecycle(
 /// The most time a project's setup script gets.
 pub(super) const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Applies `action` and returns its result, with the project's setup script when the action
-/// made a new workspace, so a caller can report the workspace before the script runs.
+/// The checkout selected under the project lock, before a setup script can change it.
+#[derive(Clone)]
+pub(super) struct PrCheckout {
+    pub(super) common: String,
+    pub(super) meta: swarm::view::pr_meta::PrWorktreeMeta,
+}
+
+/// Chat starts already hold the project lock from the name pick. New workspace takes
+/// the same lock here. Register setup before releasing it, then run outside the lock.
 pub(super) async fn apply_lifecycle_action(
     app: &App,
     action: LifecycleAction,
-) -> Result<(Value, Option<String>), ApiError> {
+    held: Option<tokio::sync::MutexGuard<'_, ()>>,
+) -> Result<(Value, Option<WorkspaceSetup>, Option<PrCheckout>), ApiError> {
     let cloned = app.clone();
     let (tree, saved) = blocking(move || fresh_lifecycle_tree(&cloned, true)).await??;
     let target = match &action {
@@ -187,14 +197,63 @@ pub(super) async fn apply_lifecycle_action(
             run_cli(app, call.args(&["close", "--now", &agent]), None).await?;
         }
     }
-    let setup = if let LifecycleAction::New(request) = &action {
+
+    let mut review = None;
+    let creation = match &action {
+        LifecycleAction::New(request) | LifecycleAction::FlowPr(request, _) => {
+            let project = lifecycle::project(&tree, &request.project).map_err(lifecycle_error)?;
+            let pr = matches!(request.mode, lifecycle::Mode::Pr);
+
+            if pr && held.is_some() {
+                let common = lifecycle::common(project).ok_or_else(|| {
+                    error(StatusCode::BAD_REQUEST, "PR reviews need a Git project")
+                })?;
+                let repo = match &action {
+                    LifecycleAction::FlowPr(_, repo) => Some(repo.clone()),
+                    _ => None,
+                };
+                review = Some((common.to_owned(), request.pr, repo));
+            }
+            Some((app.project_starts(&project.path), pr))
+        }
+        _ => None,
+    };
+
+    let held = match (&creation, held) {
+        (Some((starts, _)), None) => Some(starts.creating.lock().await),
+        (_, held) => held,
+    };
+
+    let script = if let LifecycleAction::New(request) = &action {
         lifecycle::setup_script(&saved.owner, &request.project).map(String::from)
     } else {
         None
     };
+
     let cloned = app.clone();
-    let result =
-        blocking(move || apply_lifecycle(&cloned, action, &tree, &saved, targets.len())).await??;
-    let setup = setup.filter(|_| result["created"] == true);
-    Ok((result, setup))
+    let (result, checkout) = blocking(move || {
+        let result = apply_lifecycle(&cloned, action, &tree, &saved, targets.len())?;
+
+        let checkout = if let Some((common, number, repo)) = review {
+            let meta = result["workspace"]
+                .as_str()
+                .and_then(|path| swarm::view::pr_meta::read_pr_meta(Path::new(path)))
+                .filter(|meta| Some(meta.pr) == number)
+                .filter(|meta| repo.is_none_or(|repo| meta.repo.eq_ignore_ascii_case(&repo)))
+                .ok_or_else(|| error(StatusCode::CONFLICT, "The PR checkout identity changed."))?;
+            Some(PrCheckout { common, meta })
+        } else {
+            None
+        };
+        Ok::<_, ApiError>((result, checkout))
+    })
+    .await??;
+
+    let setup = match &creation {
+        Some((starts, pr)) => starts.prepare(&result, script, *pr)?,
+        None => None,
+    };
+
+    drop(held);
+    Ok((result, setup, checkout))
 }

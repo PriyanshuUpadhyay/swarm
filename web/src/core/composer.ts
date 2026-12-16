@@ -73,6 +73,7 @@ export type AgentInput = {
   /** An unreachable chair whose own CLI session can start again in this chat (ADR 0107). */
   resumable: boolean;
   running: boolean;
+  failed: boolean;
   /** The agent works, as every status surface shows it (paneStatus): its turn runs, or a background
    *  task runs after it. False for a closed pane or a missing agent. */
   works: boolean;
@@ -101,7 +102,8 @@ export const canBranch = (agent: AgentInput) => agent.who === null && !agent.run
 export const canPullQueued = (agent: AgentInput, queued: number, draftEmpty: boolean) =>
   agent.pullBack && !agent.disabled && queued > 0 && draftEmpty;
 
-export const canStopRun = (agent: AgentInput, limit: boolean) => agent.running && (!limit || !agent.usageLimit);
+/** A live usage limit can outlast the turn while the pane still reports working. */
+export const runActive = (agent: AgentInput) => agent.running && !agent.usageLimit;
 
 /** The chair's input, or the input of the child agent `child` (ChildColumnView). */
 export function agentInput(session: Session | undefined, agents: readonly Agent[] | undefined, child: string | null = null): AgentInput {
@@ -133,6 +135,7 @@ export function agentInput(session: Session | undefined, agents: readonly Agent[
     unreachable,
     resumable: unreachable && !child && provider !== null && typeof session?.chair_id === "string",
     running: agent?.state === "working",
+    failed: agent?.state === "error",
     works: !!agent && paneStatus(agent) === "working",
     waiting,
     usageLimit: !child && !waiting && agent?.alive === true && !unreachable ? agent.usage_limit ?? undefined : undefined,
@@ -244,8 +247,11 @@ export const CARRY_OPTIONS = [
   ["clean", "No history"],
 ] as const satisfies [string, string][];
 
-/** An ended chair cannot write a summary; the Resume with File action names the alternative. */
-export const endedCarry = (carry: Carry): Carry => carry === "summary" ? "file" : carry;
+/** The limit shortcut always uses a file (ADR 0168). Other picks keep an explicit no-history choice. */
+export function handoffCarry(chair: AgentInput, saved: Carry, limitPicker = false): Carry {
+  if (limitPicker) return "file";
+  return saved === "summary" && (chair.unreachable || chair.failed || chair.usageLimit) ? "file" : saved;
+}
 
 export function savedCarry(prefs: { switchCarry?: string } | undefined): Carry {
   const mode = prefs?.switchCarry;

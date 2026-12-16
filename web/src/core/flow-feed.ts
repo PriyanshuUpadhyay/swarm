@@ -1,4 +1,4 @@
-import type { Api } from "./api";
+import { ApiError, type Api } from "./api";
 import { waitingCount, type FlowSnapshot, type SetupStep } from "./flow";
 
 const OPEN_POLL_MS = 5_000;
@@ -91,12 +91,11 @@ export class FlowFeed {
     return this.write((deadline) => this.api.flowResume(deadline), signal);
   }
 
-  resendEvent(eventKey: string, signal: AbortSignal) {
-    return this.write((deadline) => this.api.flowResendEvent(eventKey, deadline), signal);
-  }
-
-  dismissEvent(eventKey: string, signal: AbortSignal) {
-    return this.write((deadline) => this.api.flowDismissEvent(eventKey, deadline), signal);
+  async dismissEvent(eventKey: string, signal: AbortSignal, confirmUncertain: boolean) {
+    // A poll can land between the last dialog render and the click.
+    const current = this.snapshot?.pending_events.find((event) => event.event_key === eventKey);
+    if (!current || current.status === "dispatching" || (current.status === "uncertain") !== confirmUncertain) return;
+    return this.write((deadline) => this.api.flowDismissEvent(eventKey, deadline, confirmUncertain), signal);
   }
 
   readSetup(signal: AbortSignal) {
@@ -122,6 +121,9 @@ export class FlowFeed {
       this.writeSeq++;
       this.publish(next, true);
       return next;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) this.resumeAfterWrite = true;
+      throw error;
     } finally {
       this.finishWrite(lifetime);
     }

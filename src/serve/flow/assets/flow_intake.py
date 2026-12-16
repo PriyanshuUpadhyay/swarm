@@ -1,8 +1,9 @@
-"""Slack and Linear thin intake relays for the persistent Swarm Flow Lead."""
+"""Deterministic Slack and Linear intake handlers for the Swarm Flow bridge."""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import (
@@ -11,11 +12,12 @@ from flow_clients import (
     SOURCE_SLACK_MENTION,
     extract_references,
     message_mentions_owner,
+    sanitize_untrusted,
     slack_permalink,
     truncate_text,
     wrap_untrusted,
 )
-from flow_lead import enqueue_trigger
+from flow_rules import DispatchPayload, enqueue_dispatch, pump_dispatch_queue_once
 from flow_store import iso_utc
 
 if TYPE_CHECKING:
@@ -27,33 +29,55 @@ MAX_INTAKE_ATTEMPTS = 3
 LOG = logging.getLogger("flow-composio-bridge")
 
 
+def format_slack_messages(
+    messages: list[dict[str, Any]],
+    label: str,
+    *,
+    limit: int,
+    text_of: Callable[[dict[str, Any]], str],
+    newer_omitted: bool,
+) -> tuple[str, str]:
+    """Keep the full text for reference lookup even when the prompt clips messages."""
+
+    lines: list[str] = []
+    raw_texts: list[str] = []
+    for msg in messages:
+        text = text_of(msg)
+        if text:
+            user = msg.get("user") or msg.get("bot_id") or "unknown"
+            lines.append(f"- [{msg.get('ts') or ''}] {user}: {truncate_text(text, 500)}")
+            raw_texts.append(text)
+
+    if not lines and not newer_omitted:
+        return "", ""
+
+    section = [f"### {label}"]
+    if newer_omitted:
+        section.append("...[newer replies omitted]")
+    if len(lines) > limit:
+        section.append("...[older messages omitted]")
+    section.extend(lines[-limit:])
+    return "\n".join(section), "\n".join(raw_texts)
+
+
 def _collect_slack_messages(
     bridge: Bridge, channel: str, ts: str, thread_ts: str
 ) -> tuple[str, str]:
     try:
         if thread_ts and thread_ts != ts:
-            msgs = bridge.composio.fetch_slack_thread(channel, thread_ts, limit=25)
+            msgs, cursor = bridge.composio.fetch_slack_thread_page(channel, thread_ts)
             label = "Slack thread messages"
         else:
             msgs = list(reversed(bridge.composio.fetch_slack_history(channel, limit=8)))
+            cursor = None
             label = "Recent channel messages"
 
-        lines: list[str] = []
-        raw_texts: list[str] = []
-        for m in msgs:
-            m_user = m.get("user") or m.get("bot_id") or "unknown"
-            m_ts = m.get("ts") or ""
-            m_text = str(m.get("text") or "").strip()
-            if m_text:
-                lines.append(f"- [{m_ts}] {m_user}: {truncate_text(m_text, 500)}")
-                raw_texts.append(m_text)
-
-        if not lines:
-            return "", ""
-
-        clipped = lines[-20:]
-        prefix = "...[older messages omitted]\n" if len(lines) > 20 else ""
-        return f"### {label}\n{prefix}" + "\n".join(clipped), "\n".join(raw_texts)
+        section, raw = format_slack_messages(
+            msgs, label, limit=20,
+            text_of=lambda msg: str(msg.get("text") or "").strip(),
+            newer_omitted=bool(cursor),
+        )
+        return section, raw if thread_ts and thread_ts != ts else ""
     except Exception as exc:
         LOG.exception("slack context fetch failed")
         return f"### Slack context\nCould not read Slack history ({exc}).", ""
@@ -100,9 +124,24 @@ def _collect_pr_refs(bridge: Bridge, pr_nums: list[int]) -> str:
     return "### Referenced GitHub PRs\n" + "\n".join(pr_lines) if pr_lines else ""
 
 
+def collect_slack_refs(bridge: Bridge, text: str) -> list[str]:
+    linear_keys, pr_nums = extract_references(text, repo=bridge.repo())
+    sections: list[str] = []
+
+    lin_section = _collect_linear_refs(bridge, linear_keys)
+    if lin_section:
+        sections.append(lin_section)
+
+    pr_section = _collect_pr_refs(bridge, pr_nums)
+    if pr_section:
+        sections.append(pr_section)
+
+    return sections
+
+
 def enrich_slack_context(
     bridge: Bridge, channel: str, ts: str, thread_ts: str, text: str
-) -> tuple[str, str]:
+) -> tuple[str, str, list[str], list[int]]:
     ch_name = bridge.composio.fetch_slack_channel_name(channel)
     sections: list[str] = []
 
@@ -121,7 +160,7 @@ def enrich_slack_context(
     if pr_section:
         sections.append(pr_section)
 
-    return ch_name, "\n\n".join(sections)
+    return ch_name, "\n\n".join(sections), linear_keys, pr_nums
 
 
 def _filter_slack_mention(cfg: dict[str, Any], data: dict[str, Any]) -> tuple[str | None, dict[str, str]]:
@@ -151,7 +190,12 @@ def _filter_slack_mention(cfg: dict[str, Any], data: dict[str, Any]) -> tuple[st
     return None, {"channel": channel, "user": user, "ts": ts, "thread_ts": thread_ts, "text": text}
 
 
-def handle_slack_mention(bridge: Bridge, data: dict[str, Any]) -> dict[str, Any]:
+def handle_slack_mention(
+    bridge: Bridge,
+    data: dict[str, Any],
+    *,
+    now_unix_secs: float | None = None,
+) -> dict[str, Any]:
     cfg = bridge.config.get("slack") or {}
     if not cfg.get("enabled"):
         return {"status": "ignored", "reason": "slack disabled"}
@@ -162,40 +206,65 @@ def handle_slack_mention(bridge: Bridge, data: dict[str, Any]) -> dict[str, Any]
 
     channel, user, ts = fields["channel"], fields["user"], fields["ts"]
     thread_ts, text = fields["thread_ts"], fields["text"]
-    event_key = f"{SOURCE_SLACK_MENTION}:{channel}:{ts}"
+    event_key = bridge.scoped_key(f"{SOURCE_SLACK_MENTION}:{channel}:{ts}")
     if bridge.store.has_event(event_key):
         return {"status": "duplicate", "event_key": event_key}
-    if bridge.is_paused():
+    if bridge.is_paused(reload=False):
         bridge.store.record_event(event_key, SOURCE_SLACK_MENTION, "ignored_paused")
         return {"status": "ignored_paused", "event_key": event_key}
 
-    ch_name, enriched = enrich_slack_context(bridge, channel, ts, thread_ts, text)
+    ch_name, enriched, linear_keys, pr_nums = enrich_slack_context(bridge, channel, ts, thread_ts, text)
     permalink = slack_permalink(str(cfg.get("workspace_url") or ""), channel, ts)
-    item_key = f"{SOURCE_SLACK_MENTION}:{channel}:{thread_ts}:{ts}"
+    item_key = bridge.scoped_key(f"{SOURCE_SLACK_MENTION}:{channel}:{thread_ts}")
     headline = f"Slack {ch_name}: {text.splitlines()[0].strip()[:90]}"
+    clipped_text = truncate_text(text, 4000)
+    clipped_enriched = truncate_text(enriched, 8000) if enriched else ""
 
-    untrusted = wrap_untrusted(
-        "#### Mention Message",
-        truncate_text(text, 4000),
-        "",
-        truncate_text(enriched, 8000) if enriched else "",
-    )
-    payload = "\n".join([
-        f"- Channel: {ch_name} (`{channel}`, thread `{thread_ts}`)",
+    prompt_vars = {
+        "repo": bridge.repo() or bridge.repo_name(),
+        "repo_name": bridge.repo_name(),
+        "base_branch": bridge.base_branch(),
+        "owner_label": bridge.owner_label(),
+        "channel_name": ch_name,
+        "channel_id": channel,
+        "thread_ts": thread_ts,
+        "permalink": permalink,
+        "author_user_id": user,
+        "mention_text": sanitize_untrusted(clipped_text),
+        "collected_context": sanitize_untrusted(clipped_enriched),
+    }
+
+    followup_text = "\n".join([
+        f"New Slack mention in {ch_name} (`{channel}`, thread `{thread_ts}`): {permalink}",
         f"- Author user ID: `{user}`",
-        f"- Link: {permalink}",
-        f"- Default worker role: `{bridge.swarm_role(SOURCE_SLACK_MENTION)}`",
         "",
-        untrusted,
+        "Handle this update in the context of this existing chat and keep your usual final output sections.",
+        "",
+        wrap_untrusted("#### Mention Message", clipped_text, "", clipped_enriched),
     ])
 
-    return enqueue_trigger(
+    payload: DispatchPayload = {
+        "role": bridge.swarm_role(SOURCE_SLACK_MENTION),
+        "prompt_template": "slack-mention.md",
+        "prompt_vars": prompt_vars,
+        "followup_text": followup_text,
+        "source_url": permalink,
+        "pr_number": None,
+        "head_oid": "",
+        "related_prs": pr_nums,
+        "related_linear_keys": linear_keys,
+    }
+
+    return enqueue_dispatch(
         bridge,
         event_key=event_key,
         source=SOURCE_SLACK_MENTION,
         item_key=item_key,
         title=headline,
         payload=payload,
+        debounce_secs=0,
+        pump_immediately=True,
+        now_unix_secs=now_unix_secs,
     )
 
 
@@ -212,7 +281,12 @@ def _extract_linear_label_ids(issue: dict[str, Any]) -> set[str]:
 
 
 def handle_linear_issue(
-    bridge: Bridge, data: dict[str, Any], delivery_id: str = ""
+    bridge: Bridge,
+    data: dict[str, Any],
+    delivery_id: str = "",
+    *,
+    pump_immediately: bool = True,
+    now_unix_secs: float | None = None,
 ) -> dict[str, Any]:
     cfg = bridge.config.get("linear") or {}
     if not cfg.get("enabled"):
@@ -231,52 +305,76 @@ def handle_linear_issue(
         return {"status": "filtered", "reason": "trigger label absent"}
 
     updated = str(issue.get("updatedAt") or delivery_id or "poll")
-    item_key = f"{SOURCE_LINEAR}:{issue_id}"
-    event_key = f"{SOURCE_LINEAR}:{issue_id}:{updated}"
+    item_key = bridge.scoped_key(f"{SOURCE_LINEAR}:{issue_id}")
+    event_key = bridge.scoped_key(f"{SOURCE_LINEAR}:{issue_id}:{updated}")
     if bridge.store.has_event(event_key):
         return {"status": "duplicate", "event_key": event_key}
-    if bridge.is_paused():
+    if bridge.is_paused(reload=False):
         bridge.store.record_event(event_key, SOURCE_LINEAR, "ignored_paused")
         return {"status": "ignored_paused", "event_key": event_key}
 
     lin_key = str(issue.get("identifier") or issue_id[:8])
     lin_title = str(issue.get("title") or "Untitled Linear issue").strip()
-    lin_desc = str(issue.get("description") or "(no description)").strip()
+    lin_desc = truncate_text(str(issue.get("description") or "(no description)").strip(), 3000)
     lin_url = str(data.get("url") or issue.get("url") or "")
     headline = f"[{lin_key}] {lin_title[:90]}"
 
-    untrusted = wrap_untrusted(
-        "#### Title",
-        lin_title,
+    prompt_vars = {
+        "repo": bridge.repo() or bridge.repo_name(),
+        "repo_name": bridge.repo_name(),
+        "base_branch": bridge.base_branch(),
+        "owner_label": bridge.owner_label(),
+        "linear_key": lin_key,
+        "linear_url": lin_url or "n/a",
+        "linear_title": sanitize_untrusted(lin_title),
+        "linear_description": sanitize_untrusted(lin_desc),
+    }
+
+    followup_text = "\n".join([
+        f"Linear ticket `{lin_key}` updated ({lin_url or 'n/a'}, updated `{updated}`).",
         "",
-        "#### Description",
-        truncate_text(lin_desc, 3000),
-    )
-    payload = "\n".join([
-        f"- Linear Key: `{lin_key}`",
-        f"- Link: {lin_url or 'n/a'}",
-        f"- Updated: `{updated}`",
-        f"- Default worker role: `{bridge.swarm_role(SOURCE_LINEAR)}`",
+        "Review the updated title/description below and incorporate any changes into this chat's work.",
         "",
-        untrusted,
+        wrap_untrusted("#### Title", lin_title, "", "#### Description", lin_desc),
     ])
 
-    return enqueue_trigger(
+    payload: DispatchPayload = {
+        "role": bridge.swarm_role(SOURCE_LINEAR),
+        "prompt_template": "linear-task.md",
+        "prompt_vars": prompt_vars,
+        "followup_text": followup_text,
+        "source_url": lin_url,
+        "pr_number": None,
+        "head_oid": "",
+        "related_prs": [],
+        "related_linear_keys": [],
+    }
+
+    return enqueue_dispatch(
         bridge,
         event_key=event_key,
         source=SOURCE_LINEAR,
         item_key=item_key,
         title=headline,
         payload=payload,
+        debounce_secs=0,
+        pump_immediately=pump_immediately,
+        now_unix_secs=now_unix_secs,
     )
 
 
-def run_linear_poll_once(bridge: Bridge) -> int:
+def run_linear_poll_once(bridge: Bridge, now_unix_secs: float | None = None) -> int:
     bridge.reload_config_if_changed()
-    linear_cfg = bridge.config.get("linear") or {}
+    poll_config = bridge.config
+    workspace = (bridge.project_cwd(), bridge.repo())
+    linear_cfg = poll_config.get("linear") or {}
+
+    def stale() -> bool:
+        return bridge.is_paused() or bridge.config is not poll_config or workspace != (bridge.project_cwd(), bridge.repo())
+
     if not linear_cfg.get("enabled") or not linear_cfg.get("team_id") or not linear_cfg.get("label_id"):
         return 0
-    if bridge.is_paused():
+    if stale():
         return 0
 
     after = bridge.store.get_meta("linear_last_poll_iso") or iso_utc()
@@ -297,9 +395,19 @@ def run_linear_poll_once(bridge: Bridge) -> int:
         issue_id = str(issue.get("id") or "")
         fail_key = f"linear:{issue_id}"
         try:
-            res = bridge.process_trigger("LINEAR_ISSUE_UPDATED_TRIGGER", issue, delivery_id="poll")
+            with bridge.ingest_lock:
+                if stale():
+                    return count
+                res = handle_linear_issue(
+                    bridge,
+                    issue,
+                    delivery_id="poll",
+                    pump_immediately=False,
+                    now_unix_secs=now_unix_secs,
+                )
+
             bridge.clear_failure(fail_key)
-            if res.get("status") in {"sent_to_lead", "queued_for_lead"}:
+            if res.get("status") in {"queued", "debouncing", "dispatched"}:
                 count += 1
         except Exception:
             fails = bridge.record_failure(fail_key)
@@ -310,7 +418,12 @@ def run_linear_poll_once(bridge: Bridge) -> int:
                 bridge.store.record_event(f"{SOURCE_LINEAR}:{issue_id}:failed", SOURCE_LINEAR, "intake_failed")
 
     if all_settled and not truncated:
-        bridge.store.set_meta("linear_last_poll_iso", now_iso)
+        with bridge.ingest_lock:
+            if not stale():
+                bridge.store.set_meta("linear_last_poll_iso", now_iso)
     elif all_settled and truncated:
         LOG.warning("linear poll hit page cap (%d issues); holding watermark at %s", len(issues), after)
+
+    if count > 0:
+        pump_dispatch_queue_once(bridge, now_unix_secs=now_unix_secs)
     return count

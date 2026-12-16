@@ -2,6 +2,15 @@
 
 use super::*;
 
+impl NewChat {
+    fn flow_pr_repo(&self) -> Option<&str> {
+        match &self.place {
+            Some(Place::FlowPr { repo, .. }) => Some(repo),
+            _ => None,
+        }
+    }
+}
+
 /// `POST /api/chat/new`: checks the request, answers at once with a start id, and starts the
 /// chat in the background (ADR 0149). Each step goes out as a `chat-start` frame with that id;
 /// the last one, step `done`, carries the session and its folder, or the error.
@@ -26,28 +35,8 @@ pub(super) async fn new_chat(app: &App, body: NewChat) -> Result<Value, ApiError
     Ok(json!({"ok": true, "start": id}))
 }
 
-/// Starts a handoff in the same folder. Keep the new id so a failed launch can be discarded.
-pub(super) async fn new_chat_now(app: &App, body: NewChat) -> Result<Value, ApiError> {
-    let (_, launch) = checked_start(app, body).await?;
-    let cwd = &launch.body.cwd;
-    let session = open_session(app, cwd).await?;
-
-    if let Err(err) = launch_chair(
-        app,
-        &launch.body,
-        &launch.role,
-        launch.account.as_deref(),
-        cwd,
-        &session,
-        launch.body.model.is_none(),
-    )
-    .await
-    {
-        discard_handoff(app, &chat_call(cwd, Some(&session)), &session).await;
-        return Err(err);
-    }
-    Ok(json!({"ok": true, "session": session, "workspace": cwd}))
-}
+mod pending;
+pub(super) use pending::new_chat_now;
 
 pub(super) async fn discard_handoff(app: &App, next: &CliCall, session: &str) {
     let _ = run_cli(app, next.args(&["close", "--now", "orchestrator"]), None).await;
@@ -65,81 +54,6 @@ async fn archive_failed_session(
     session: &str,
 ) -> Result<String, ApiError> {
     run_cli(app, call.args(&["session", "archive", session]), None).await
-}
-
-/// Checks a new chat request and the folder it names, before any change.
-async fn checked_start(app: &App, body: NewChat) -> Result<(Start, Launch), ApiError> {
-    let role = body.role.clone().unwrap_or_else(|| "chat".into());
-    let account = body.account.clone().or(if body.provider.is_none() {
-        Some("auto".into())
-    } else {
-        None
-    });
-
-    validate_launch_options([
-        Some(role.as_str()),
-        body.provider.as_deref(),
-        body.model.as_deref(),
-        body.effort.as_deref(),
-        account.as_deref(),
-    ])?;
-
-    if body.cwd.contains('\0') || !Path::new(&body.cwd).is_absolute() {
-        return Err(error(StatusCode::BAD_REQUEST, "absolute cwd required"));
-    }
-
-    let place = body.place.clone();
-    let snapshot_app = app.clone();
-    let allowed_cwd = body.cwd.clone();
-
-    let project_of = blocking(move || {
-        let target = chat_target(&snapshot_app, &allowed_cwd, true)?;
-
-        if let Some(common) = &target.worktree_only {
-            match &place {
-                None | Some(Place::Here) => return Err(read_only_error("chat")),
-                Some(Place::Branch { branch }) => {
-                    let name = branch.strip_prefix("origin/").unwrap_or(branch);
-                    if lifecycle::references(common)
-                        .map_err(lifecycle_error)?
-                        .checkouts
-                        .contains_key(name)
-                    {
-                        return Err(error(
-                            StatusCode::CONFLICT,
-                            "Pick a branch with no worktree.",
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // With no place, a hub's main makes the chat's own worktree and any other folder starts
-        // the chat in itself (ADR 0146); the composer's `new` makes one in any git project.
-        Ok::<_, ApiError>(match place {
-            Some(Place::Here) => None,
-            None => target.hub_main.then_some((target.project, Worktree::New)),
-            Some(Place::New) => Some((target.project, Worktree::New)),
-            Some(Place::Branch { branch }) => Some((target.project, Worktree::Branch { branch })),
-            Some(Place::Pr { number }) => Some((target.project, Worktree::Pr { number })),
-            Some(Place::Issue { number }) => Some((target.project, Worktree::Issue { number })),
-        })
-    })
-    .await??;
-
-    let start = Start {
-        app: app.clone(),
-        id: uuid::Uuid::new_v4().to_string(),
-        step: Step::Start,
-    };
-    let launch = Launch {
-        body,
-        role,
-        account,
-        worktree: project_of,
-    };
-    Ok((start, launch))
 }
 
 /// The project a new chat in `cwd` belongs to, and whether `cwd` is its hub's main checkout.
@@ -227,7 +141,11 @@ fn chat_call(cwd: &str, session: Option<&str>) -> CliCall {
 }
 
 /// Makes the swarm session of a new chat in `cwd`, and returns its id.
-async fn open_session(app: &App, cwd: &str) -> Result<String, ApiError> {
+async fn open_session(
+    app: &App,
+    cwd: &str,
+    review: Option<&PrCheckout>,
+) -> Result<String, ApiError> {
     let call = chat_call(cwd, None);
     let _create = app.chat_create.lock().await;
 
@@ -243,8 +161,8 @@ async fn open_session(app: &App, cwd: &str) -> Result<String, ApiError> {
     })
     .await??;
 
-    run_cli(app, call.args(&["init"]), None).await?;
-    let output = run_cli(app, call.args(&["session", "new", "lane"]), None).await?;
+    start_cli(app, call.args(&["init"]), review).await?;
+    let output = start_cli(app, call.args(&["session", "new", "lane"]), review).await?;
     let session = output.trim();
     if uuid::Uuid::parse_str(session).is_err() {
         return Err(error(
@@ -305,12 +223,11 @@ async fn forget_chat(app: &App, cwd: &str, session: Option<&str>, branch: &str) 
 /// Records a chat worktree, then launches the chair of `session`. Returns the record's warning.
 async fn start_chair(
     app: &App,
-    body: &NewChat,
-    role: &str,
-    account: Option<&str>,
+    launch: &Launch,
     cwd: &str,
     session: &str,
     own_worktree: bool,
+    review: Option<&PrCheckout>,
 ) -> Result<Option<String>, ApiError> {
     let mut warning = None;
     if own_worktree {
@@ -325,37 +242,41 @@ async fn start_chair(
         warning = found;
     }
 
-    launch_chair(app, body, role, account, cwd, session, false).await?;
+    launch_chair(app, launch, cwd, session, false, review).await?;
     remember_started_model(app, session).await;
     Ok(warning)
 }
 
 async fn launch_chair(
     app: &App,
-    body: &NewChat,
-    role: &str,
-    account: Option<&str>,
+    launch: &Launch,
     cwd: &str,
     session: &str,
     cli_default_model: bool,
+    review: Option<&PrCheckout>,
 ) -> Result<(), ApiError> {
+    let body = &launch.body;
     let mut call = chat_call(cwd, Some(session));
-    call.args = vec!["launch".into(), "orchestrator".into(), role.to_owned()];
+    call.args = vec!["launch".into(), "orchestrator".into(), launch.role.clone()];
 
     if let Some(provider) = &body.provider {
         call.args.extend(["--provider".into(), provider.clone()]);
     }
+    if matches!(body.place, Some(Place::FlowNew | Place::FlowPr { .. })) {
+        call.args.push(swarm::bus::AUTOMATED_FLAG.into());
+    }
     if cli_default_model {
         call.args.push(swarm::bus::CLI_DEFAULT_MODEL_FLAG.into());
     }
+
     append_run_flags(
         &mut call,
         body.model.as_deref(),
         body.effort.as_deref(),
-        account,
+        launch.account.as_deref(),
     );
 
-    let output = run_cli(app, call, None).await?;
+    let output = start_cli(app, call, review).await?;
     first_line(&output)
         .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "swarm returned no pane"))?;
     Ok(())
@@ -567,8 +488,11 @@ mod menu;
 pub(super) use menu::{new_chat_commands, new_chat_files};
 #[path = "new_chat/start.rs"]
 pub(super) mod start;
-use start::{Launch, Start, Step, Worktree};
+use start::{Launch, Start, Step, checked_start, start_cli};
 
+#[cfg(test)]
+#[path = "new_chat/flow_resume_tests.rs"]
+mod flow_resume_tests;
 #[cfg(test)]
 #[path = "new_chat/tests.rs"]
 mod tests;

@@ -70,7 +70,9 @@ pub(crate) fn flow_chair(
     let Some(rows) = adapter.screen(&[("pane", pane)], PANE_READ_TIMEOUT) else {
         return Ok(Unverified);
     };
-    if swarm::screen::prompt(&rows).is_some() {
+    if swarm::screen::prompt(&rows).is_some()
+        || (provider == Provider::Codex && codex_question(&rows, &rows).is_some())
+    {
         return Ok(Unverified);
     }
 
@@ -99,43 +101,144 @@ pub(crate) fn type_text(
     pane: &str,
     text: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if crate::cli::pty_host::acp_status(pane).is_some() {
+    const QUESTION: &str = "swarm: the agent shows a question; answer it first";
+    if let Some((state, prompt)) = crate::cli::pty_host::acp_status(pane) {
+        // ACP reports native dialogs only. A unified question is live on disk even
+        // before its host records the block in the store.
+        let (blocked, _) = stored_wait_and_log(connection, session_id, agent_id)?;
+        if blocked
+            || prompt.is_some()
+            || matches!(state, AgentState::Waiting { .. })
+            || swarm::question::active_by_agent(root, session_id)?.contains_key(agent_id)
+        {
+            return Err(QUESTION.into());
+        }
         adapter.run("ring", &[("pane", pane), ("text", text)])?;
         return Ok(());
     }
+
     let provider = swarm::store::provider_of(connection, session_id, agent_id)?
         .filter(|provider| swarm::screen::reads_composer(*provider));
-    let vars = [("pane", pane)];
-    let read = || {
-        adapter
-            .capture_within(&vars, PANE_READ_TIMEOUT)
-            .unwrap_or_default()
-    };
-    let started = provider.is_some_and(|provider| wait_for_input_box(provider, &read));
-    if provider == Some(Provider::Pi) {
-        let rows = read();
-        // pi draws its folder trust question in its box's place, and Enter there picks a choice.
-        if swarm::screen::prompt(&rows).is_some() {
-            return Err("swarm: pi's screen shows a question; answer it first".into());
+    type_in_box(adapter, root, pane, text, provider, |rows| {
+        let stored = stored_wait_and_log(connection, session_id, agent_id)?;
+        if swarm::screen::prompt(rows).is_some()
+            || waits_on_question(stored, adapter, provider, pane, Proof::Wait, || {
+                rows.to_owned()
+            })
+        {
+            return Err(QUESTION.into());
         }
+        Ok(())
+    })
+}
+
+/// Only `swarm answer` has validated the owner's choice against the open Codex log question.
+/// Its reply still needs a live input box, not a dialog that would take Enter.
+pub(crate) fn type_codex_reply(
+    adapter: &swarm::adapter::Adapter,
+    root: &std::path::Path,
+    pane: &str,
+    text: &str,
+) -> CliResult {
+    type_in_box(adapter, root, pane, text, Some(Provider::Codex), |rows| {
+        if !swarm::screen::codex_input_ready(rows) {
+            return Err("swarm: the Codex input box is no longer on screen".into());
+        }
+        Ok(())
+    })
+}
+
+fn type_in_box(
+    adapter: &swarm::adapter::Adapter,
+    root: &std::path::Path,
+    pane: &str,
+    text: &str,
+    provider: Option<Provider>,
+    check: impl Fn(&str) -> CliResult,
+) -> CliResult {
+    let (input, rows) = provider
+        .map(|p| wait_for_input_box(p, adapter, pane))
+        .unwrap_or((InputBox::Delayed, String::new()));
+
+    let started = match input {
+        InputBox::HookReview => {
+            return Err("swarm: not sent. Answer the Codex hook review, then resend.".into());
+        }
+        InputBox::Question => {
+            return Err("swarm: not sent. Answer the Codex question, then resend.".into());
+        }
+        InputBox::TimedOut if provider == Some(Provider::Codex) => {
+            return Err("swarm: not sent. Timed out waiting for Codex input. Resend.".into());
+        }
+        InputBox::Ready => true,
+        InputBox::Delayed | InputBox::TimedOut => false,
+    };
+
+    if provider == Some(Provider::Pi) {
+        let checked = || {
+            let rows = capture_rows(adapter, pane);
+            check(&rows)?;
+            Ok(rows)
+        };
+
         // A ring that pi kept unsent is swarm's own text, so Enter sends it before the owner's.
-        let rows = send_held_ring(adapter, root, pane, rows, &read)?;
+        let rows = send_held_ring(adapter, root, pane, checked()?, &checked)?;
         // pi puts its queued messages back in its box on a stop, and the text would join them. An
         // unread box types as before.
         if swarm::screen::composer(Provider::Pi, &rows).is_some_and(|held| !held.is_empty()) {
             return Err("swarm: pi's input box holds text, and this send would join it".into());
         }
+    } else {
+        check(&rows)?;
     }
+
     adapter.run("ring", &[("pane", pane), ("text", text)])?;
     let Some(provider) = provider.filter(|_| !started && adapter.key.is_some()) else {
         return Ok(());
     };
+    retry_enter(adapter, pane, text, provider, check)
+}
+
+fn retry_enter(
+    adapter: &swarm::adapter::Adapter,
+    pane: &str,
+    text: &str,
+    provider: Provider,
+    check: impl Fn(&str) -> CliResult,
+) -> CliResult {
+    let enter = || adapter.run("key", &[("pane", pane), ("key", "Enter")]);
     for _ in 0..RING_ENTER_RETRIES {
+        // Test adapters redraw synchronously when the verb runs.
+        #[cfg(not(test))]
         std::thread::sleep(RING_POLL);
-        if !swarm::screen::holds(provider, &read(), text) {
+        let rows = capture_rows(adapter, pane);
+
+        if !swarm::screen::holds(provider, &rows, text) {
+            // A clipped capture can lose the box without the draft ever leaving it.
+            if provider == Provider::Codex
+                && (!swarm::screen::codex_input_ready(&rows)
+                    || codex_question(&rows, &rows).is_some())
+            {
+                return Err(crate::SendUnconfirmed.into());
+            }
             break;
         }
-        adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
+
+        if provider == Provider::Codex {
+            // The first Enter may have sent the text. A definite failure can trigger a replay.
+            check(&rows).map_err(|_| crate::SendUnconfirmed)?;
+            let screen = screen_of(adapter, &[("pane", pane)], &rows);
+            if !codex_retry_safe(screen.as_deref(), text) {
+                return Err(crate::SendUnconfirmed.into());
+            }
+            enter().map_err(|_| crate::SendUnconfirmed)?;
+            continue;
+        }
+
+        check(&rows).map_err(|error| {
+            format!("{error}. The input box still holds the text. Check it before sending again.")
+        })?;
+        enter()?;
     }
     Ok(())
 }
@@ -147,8 +250,8 @@ fn send_held_ring(
     root: &std::path::Path,
     pane: &str,
     mut rows: String,
-    read: &impl Fn() -> String,
-) -> Result<String, Box<dyn std::error::Error>> {
+    read: &impl Fn() -> CliResult<String>,
+) -> CliResult<String> {
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     let ring = squash(&ring_text(root));
     for _ in 0..RING_ENTER_RETRIES {
@@ -159,7 +262,7 @@ fn send_held_ring(
         }
         adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
         std::thread::sleep(RING_POLL);
-        rows = read();
+        rows = read()?;
     }
     Ok(rows)
 }

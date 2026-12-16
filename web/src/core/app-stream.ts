@@ -2,7 +2,7 @@ import { decodeRow, hasLinkedHistory, sleep, snapshotReceivedAt, type Display, t
 import type { Usage } from "./composer";
 import { readSse, type SseEvent } from "./sse";
 import { mergeRows, units } from "./transcript";
-import { MAX_KEYS, type Chat, paneId } from "./app-types";
+import { MAX_KEYS, type Chat, paneId, parsePaneId } from "./app-types";
 import type { App } from "./app";
 
 /** How often live text types out, and in how many steps it catches up with the screen. */
@@ -37,10 +37,30 @@ export class AppStream {
       this.app.notes.continueNotes(links);
     }
 
+    // Hidden columns have no subscription and miss a replacement's reset frame.
+    if (previous) {
+      for (const chat of this.app.chats.values()) {
+        if (chat.agent === "chair") continue;
+        const pane = (snapshot: Snapshot) => Object.hasOwn(snapshot.agents, chat.sessionId)
+          ? snapshot.agents[chat.sessionId].find((a) => a.id === chat.agent)?.pane
+          : undefined;
+        if (pane(snap) && pane(previous) !== pane(snap)) {
+          this.app.pending.delete(chat.key);
+          this.app.readers.delete(chat.id);
+          this.app.reading.newChat(chat.sessionId, chat.agent);
+          this.app.sentKeys = "";
+        }
+      }
+    }
+
     this.app.life?.reconcileRunPicks(snap);
     // A card stays busy until its question goes; the same question shown again is a new ask.
-    for (const [id, input] of this.app.inputs)
-      if (input.answering && this.app.composing.chair(id).prompt?.id !== input.answering.prompt) input.answering = null;
+    for (const [id, input] of this.app.inputs) {
+      if (!input.answering || this.app.composing.chair(id).prompt?.id === input.answering.prompt) continue;
+      if (!this.app.chats.has(id) && parsePaneId(id)) this.app.inputs.delete(id);
+      else input.answering = null;
+    }
+
     for (const chat of this.app.chats.values()) {
       if (chat.agent === "chair" && chat.linkedTail === false && hasLinkedHistory(snap, chat.sessionId))
         this.app.panes.loadChair(chat);
@@ -271,10 +291,20 @@ export class AppStream {
 
   async reset(key: string) {
     this.app.pending.delete(key);
-    const chat = this.byKey(key);
+    let chat = this.byKey(key);
     if (!chat) return;
-    Object.assign(chat, this.app.reading.freshReaderState());
+    if (chat.agent === "chair") {
+      Object.assign(chat, this.app.reading.freshReaderState());
+    } else {
+      // Requests for the retired worker can still finish. Leave their old Chat detached.
+      this.app.readers.delete(chat.id);
+      chat = this.app.reading.newChat(chat.sessionId, chat.agent);
+      chat.loaded = true;
+    }
     await this.app.reading.loadTail(chat);
+    if (this.byKey(key) !== chat) return;
+    // A replacement may not have written its first log yet. Retry when a snapshot has it.
+    if (chat.agent !== "chair" && chat.state === "error") chat.loaded = false;
     this.app.sentKeys = "";
     this.syncSubscriptions();
     if (chat.sessionId === this.app.draft.openId) this.app.notify();

@@ -7,6 +7,7 @@ use crate::handoff::{
     self, ANSWER_FILE, CLAIM_FILE, ClaimOutcome, Error, REQUEST_FILE, claim_and_publish,
     create_and_publish, optional_file, request_dir,
 };
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,43 @@ pub struct QuestionRequest {
     pub id: String,
     pub agent: String,
     pub pid: u32,
+    // Legacy files without a pane cannot be attributed to a registered worker.
+    #[serde(default)]
+    pub pane: Option<String>,
     pub questions: Vec<QuestionItem>,
+}
+
+impl QuestionRequest {
+    // The chair may start before its agent row exists (ADR 0131).
+    fn may_precede_agent_row(&self) -> bool {
+        self.agent == "orchestrator"
+    }
+
+    fn require_current(&self, db: &Connection, session: &str) -> Result<(), Error> {
+        if self.pane.is_none() && !self.may_precede_agent_row() {
+            return Err("swarm: cannot identify the worker pane for this question".into());
+        }
+
+        let current =
+            crate::store::pane_matches(db, session, &self.agent, self.pane.as_deref(), true)
+                .optional()?;
+        match current {
+            Some(true) => Ok(()),
+            None if self.may_precede_agent_row() => Ok(()),
+            None => Err(format!("swarm: no agent {} in this session", self.agent).into()),
+            Some(false) if self.pane.is_none() => {
+                Err("swarm: cannot identify the chair pane for this question".into())
+            }
+            Some(false) => Err("swarm: this question belongs to a retired pane".into()),
+        }
+    }
+
+    // Serialize publication of either file with the transaction that swaps the worker pane.
+    fn lock_pane<'a>(&self, db: &'a Connection, session: &str) -> Result<Transaction<'a>, Error> {
+        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+        self.require_current(&tx, session)?;
+        Ok(tx)
+    }
 }
 
 /// On-disk owner answer or interrupt cancellation.
@@ -69,24 +106,27 @@ fn pid_alive(pid: u32) -> bool {
     )
 }
 
-/// File a new question request for `(session, agent)` owned by `pid` and return its UUIDv7 id.
+/// File a question from this process and retain its origin for polling.
 pub fn add_request(
+    db: &Connection,
     root: &Path,
     session: &str,
     agent: &str,
-    pid: u32,
+    pane: Option<String>,
     questions: Vec<QuestionItem>,
-) -> Result<String, Error> {
-    let id = uuid::Uuid::now_v7().to_string();
+) -> Result<QuestionRequest, Error> {
     let request = QuestionRequest {
-        id: id.clone(),
+        id: uuid::Uuid::now_v7().to_string(),
         agent: agent.to_owned(),
-        pid,
+        pid: std::process::id(),
+        pane,
         questions,
     };
 
-    create_and_publish(root, session, KIND, &id, &request)?;
-    Ok(id)
+    let tx = request.lock_pane(db, session)?;
+    create_and_publish(root, session, KIND, &request.id, &request)?;
+    tx.commit()?;
+    Ok(request)
 }
 
 fn list_requests(root: &Path, session: &str) -> Result<Vec<QuestionRequest>, Error> {
@@ -102,13 +142,32 @@ pub fn active_by_agent(
     session: &str,
 ) -> Result<HashMap<String, QuestionRequest>, Error> {
     let mut active = HashMap::new();
+    let requests = list_requests(root, session)?;
+    if requests.is_empty() {
+        return Ok(active);
+    }
 
-    for request in list_requests(root, session)? {
+    // Read all current panes once, after the scan. A newer stale file must not hide a live one.
+    let db = Connection::open_with_flags(root.join("swarm.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let panes: HashMap<_, _> = crate::store::agents(&db, session)?
+        .into_iter()
+        .map(|row| (row.id, row.pane))
+        .collect();
+
+    for request in requests {
         if !pid_alive(request.pid) {
             let _ = remove_request(root, session, &request.id);
             continue;
         }
         if active.contains_key(&request.agent) {
+            continue;
+        }
+
+        let current = match panes.get(&request.agent) {
+            Some(pane) => pane.is_some() && pane == &request.pane,
+            None => request.may_precede_agent_row(),
+        };
+        if !current {
             continue;
         }
 
@@ -140,9 +199,26 @@ fn load_live_request(
     Ok((folder, request))
 }
 
+fn publish_answer(
+    db: &Connection,
+    session: &str,
+    request: &QuestionRequest,
+    folder: &Path,
+    answers: Vec<QuestionAnswer>,
+) -> Result<(), Error> {
+    let tx = request.lock_pane(db, session)?;
+    require_claim(claim_and_publish(
+        folder,
+        &AnswerFile::Answered { answers },
+    )?)?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Answer an open question request with a full batch of answers (supports multi-question, MCQ,
 /// and typed answers).
 pub fn answer_request(
+    db: &Connection,
     root: &Path,
     session: &str,
     agent: &str,
@@ -153,16 +229,12 @@ pub fn answer_request(
 
     validate_batch_answer(&request.questions, batch)?;
 
-    require_claim(claim_and_publish(
-        &folder,
-        &AnswerFile::Answered {
-            answers: batch.answers.clone(),
-        },
-    )?)
+    publish_answer(db, session, &request, &folder, batch.answers.clone())
 }
 
 /// Answer a single-question single-select request by zero-based choice index (HUD / legacy path).
 pub fn answer_single_choice(
+    db: &Connection,
     root: &Path,
     session: &str,
     agent: &str,
@@ -184,14 +256,12 @@ pub fn answer_single_choice(
         text: String::new(),
     }];
 
-    require_claim(claim_and_publish(
-        &folder,
-        &AnswerFile::Answered { answers },
-    )?)
+    publish_answer(db, session, &request, &folder, answers)
 }
 
 /// Answer a single-question request with free-text input (legacy `--text` path).
 pub fn answer_single_text(
+    db: &Connection,
     root: &Path,
     session: &str,
     agent: &str,
@@ -213,18 +283,15 @@ pub fn answer_single_text(
         text: trimmed.to_owned(),
     }];
 
-    require_claim(claim_and_publish(
-        &folder,
-        &AnswerFile::Answered { answers },
-    )?)
+    publish_answer(db, session, &request, &folder, answers)
 }
 
-/// Cancel all open questions for `(session, agent)`, e.g. on `swarm interrupt`.
-pub fn cancel_for_agent(root: &Path, session: &str, agent: &str) -> Result<(), Error> {
+/// Interrupt only the selected pane. A retired ACP child can still close after replacement.
+pub fn cancel_for_pane(root: &Path, session: &str, agent: &str, pane: &str) -> Result<(), Error> {
     let mut first_error = None;
 
     for request in list_requests(root, session)? {
-        if request.agent != agent {
+        if request.agent != agent || request.pane.as_deref() != Some(pane) {
             continue;
         }
 
@@ -243,13 +310,21 @@ pub fn cancel_for_agent(root: &Path, session: &str, agent: &str) -> Result<(), E
 }
 
 /// Poll for the owner's answer or cancellation.
-pub fn poll_request(root: &Path, session: &str, id: &str) -> Result<QuestionPoll, Error> {
-    let folder = request_dir(root, session, KIND, id)?;
+pub fn poll_request(
+    db: &Connection,
+    root: &Path,
+    session: &str,
+    request: &QuestionRequest,
+) -> Result<QuestionPoll, Error> {
+    let folder = request_dir(root, session, KIND, &request.id)?;
     if optional_file(&folder.join(REQUEST_FILE))?.is_none() {
         return Ok(QuestionPoll::Cancelled);
     }
 
-    let Some(bytes) = optional_file(&folder.join(ANSWER_FILE))? else {
+    // The pane may have changed even after the owner successfully claimed the request.
+    let answer = optional_file(&folder.join(ANSWER_FILE))?;
+    request.require_current(db, session)?;
+    let Some(bytes) = answer else {
         return Ok(QuestionPoll::Waiting);
     };
 
@@ -284,21 +359,17 @@ mod tests {
             multi_select: false,
         }];
 
-        let id = add_request(
-            &dir,
-            &session,
-            "orchestrator",
-            std::process::id(),
-            questions.clone(),
-        )
-        .unwrap();
+        let db = crate::store::open(&dir.join("swarm.db")).unwrap();
+        let request =
+            add_request(&db, &dir, &session, "orchestrator", None, questions.clone()).unwrap();
+        let id = request.id.clone();
 
         // A stray non-UUID folder must not hide live question requests.
         std::fs::create_dir_all(dir.join("runs").join(&session).join(KIND).join("stray")).unwrap();
         let by_agent = active_by_agent(&dir, &session).unwrap();
         assert_eq!(by_agent.get("orchestrator").unwrap().id, id);
         assert_eq!(
-            poll_request(&dir, &session, &id).unwrap(),
+            poll_request(&db, &dir, &session, &request).unwrap(),
             QuestionPoll::Waiting
         );
 
@@ -313,36 +384,40 @@ mod tests {
         let folder = request_dir(&dir, &session, KIND, &id).unwrap();
         let blocker = folder.join(ANSWER_FILE);
         std::fs::create_dir_all(blocker.join("nested")).unwrap();
-        assert!(answer_request(&dir, &session, "orchestrator", &id, &batch).is_err());
+        assert!(answer_request(&db, &dir, &session, "orchestrator", &id, &batch).is_err());
         std::fs::remove_dir_all(&blocker).unwrap();
 
-        answer_request(&dir, &session, "orchestrator", &id, &batch).unwrap();
-        assert!(answer_request(&dir, &session, "orchestrator", &id, &batch).is_err());
+        answer_request(&db, &dir, &session, "orchestrator", &id, &batch).unwrap();
+        assert!(answer_request(&db, &dir, &session, "orchestrator", &id, &batch).is_err());
         assert!(
             !active_by_agent(&dir, &session)
                 .unwrap()
                 .contains_key("orchestrator")
         );
         assert_eq!(
-            poll_request(&dir, &session, &id).unwrap(),
+            poll_request(&db, &dir, &session, &request).unwrap(),
             QuestionPoll::Answered(batch.answers)
         );
         remove_request(&dir, &session, &id).unwrap();
 
         // Cancel marks waiting requests cancelled and ignores already-claimed ones.
-        let cancel_id = add_request(
+        let cancel = add_request(
+            &db,
             &dir,
             &session,
             "orchestrator",
-            std::process::id(),
+            Some("%1".into()),
             questions,
         )
         .unwrap();
-        cancel_for_agent(&dir, &session, "orchestrator").unwrap();
+
+        cancel_for_pane(&dir, &session, "orchestrator", "%1").unwrap();
         assert_eq!(
-            poll_request(&dir, &session, &cancel_id).unwrap(),
+            poll_request(&db, &dir, &session, &cancel).unwrap(),
             QuestionPoll::Cancelled
         );
-        remove_request(&dir, &session, &cancel_id).unwrap();
+        remove_request(&dir, &session, &cancel.id).unwrap();
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

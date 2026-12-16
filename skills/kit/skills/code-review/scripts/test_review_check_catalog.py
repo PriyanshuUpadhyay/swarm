@@ -101,7 +101,7 @@ def test_repo_rules_origin():
 
 
 def test_whole_seat():
-    """start adds the whole seat and intent.md; verdict names the seat when its file has no Intent line."""
+    """Require design reports, not action on notes."""
     with scratch_repo("whole-seat"):
         base = commit({"value.py": "value = 1\n"}, "base")
         head = commit({"value.py": "value = 2\n"}, "raise the value for the new plan")
@@ -116,29 +116,49 @@ def test_whole_seat():
         rc.start(f"{base}..{head}", "--intent", "pr.md")
         run = Path("tmp/review-check") / f"range-{base[:7]}-{head[:7]}-01"
         seats = json.loads((run / "checklist.json").read_text())["seats"]
-        assert seats["whole"] == {"units": list(load_checklist(run)), "checks": 0, "route": "review.deep"}, seats
+        for seat, route in (("whole", "review.deep"), ("simplify", "review.check")):
+            assert seats[seat] == {"units": list(load_checklist(run)), "checks": 0, "route": route}
         intent = (run / "intent.md").read_text()
         assert "Raise value so the new plan fits." in intent and "raise the value for the new plan" in intent, intent
 
         uid, checks = next(iter(load_checklist(run).items()))
         rows(run, f"| {uid} | {', '.join(checks['rules'])} | x | `value = 2` | n/a | | the test code has no case these rules name |")
-        (run / "02-review-whole.md").unlink()
+        verdict = run / "03-verdict.md"
+        whole = run / "02-review-whole.md"
+        simplify = run / "02-review-simplify.md"
+        whole.unlink()
+        simplify.unlink()
         assert rc.verdict(run.name) == 1
-        assert "seat whole: 02-review-whole.md needs an `Intent:` line" in (run / "03-verdict.md").read_text()
+        assert "needs a nonempty `Intent:`" in verdict.read_text()
+        assert "seat simplify: 02-review-simplify.md" in verdict.read_text()
 
-        (run / "02-review-whole.md").write_text(
-            f"Status: done x\nUses: 01-units@x\n\nIntent: raise the value for the new plan\n\n"
+        whole.write_text("Intent: raise value\n")
+        note = f"| {uid} | - | value.py:1 | `value = 2` | note | inline value | one caller |\n"
+        summary = "Simplify: one caller\n" + note
+        simplify.write_text(summary)
+        assert rc.verdict(run.name) == 0
+        approved = verdict.read_text()
+        assert "Verdict: APPROVE" in approved and "inline value" in approved
+
+        simplify.write_text("Simplify:\n" + note)
+        assert rc.stale_verdict(run, approved.splitlines()) == simplify.name
+        assert rc.verdict(run.name) == 1
+        assert "needs a nonempty `Simplify:`" in verdict.read_text()
+        simplify.write_text(summary)
+
+        whole.write_text(
+            "Status: done x\nUses: 01-units@x\n\nIntent: raise the value for the new plan\n\n"
             f"| {uid} | - | value.py:1 | `value = 2` | ask | potential issue, not confirmed: a reader of the old "
             "value | a caller that compares with 1 |\n")
         assert rc.verdict(run.name) == 0
-        assert "Verdict: NEEDS DISCUSSION" in (run / "03-verdict.md").read_text()
+        assert "Verdict: NEEDS DISCUSSION" in verdict.read_text()
 
     with scratch_repo("docs-only"):
-        base = commit({"notes.md": "one line\n"}, "base")
-        head = commit({"notes.md": "two lines\n"}, "change a note")
+        base = commit({"a.txt": "one\n", "b.rst": "one\n", "c.md": "one\n"}, "base")
+        head = commit({"a.txt": "two\n", "b.rst": "two\n", "c.md": "two\n"}, "change notes")
         rc.start(f"{base}..{head}")
         run = Path("tmp/review-check") / f"range-{base[:7]}-{head[:7]}-01"
-        assert list(json.loads((run / "checklist.json").read_text())["seats"]) == ["whole"], "a change with no rule check still gets the whole seat"
+        assert list(json.loads((run / "checklist.json").read_text())["seats"]) == ["whole"]
 
 
 def test_seat_gaps():

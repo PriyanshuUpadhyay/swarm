@@ -112,6 +112,8 @@ pub(crate) enum Command {
         json: Json,
         #[arg(long)]
         all: bool,
+        #[arg(long, hide = true, conflicts_with = "all")]
+        for_switch: bool,
     },
     Messages {
         #[command(flatten)]
@@ -136,6 +138,10 @@ pub(crate) enum Command {
     Type {
         agent_id: String,
         #[arg(long, hide = true)]
+        handoff_pane: Option<String>,
+        #[arg(long, hide = true, requires = "handoff_pane")]
+        handoff_source: Option<String>,
+        #[arg(long, hide = true, conflicts_with = "handoff_pane")]
         flow_followup: bool,
     },
     Answer {

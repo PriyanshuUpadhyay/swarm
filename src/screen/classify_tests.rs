@@ -21,6 +21,7 @@ mod tests {
                 Some(BLOCKED),
             ),
             (Provider::Claude, fixture!("claude-working"), Some(Working)),
+            (Provider::Claude, "  Esc to interrupt", Some(Working)),
             (Provider::Codex, fixture!("codex-idle"), Some(Idle)),
             (Provider::Codex, fixture!("codex-waiting"), Some(BLOCKED)),
             (Provider::Codex, fixture!("codex-working"), Some(Working)),
@@ -60,6 +61,15 @@ mod tests {
             screen_state(Provider::Claude, &ended),
             Some(AgentState::Idle)
         );
+        let quoted = ended.replace(
+            "Write about the windmill.",
+            "What does Esc to interrupt mean?",
+        );
+        assert_eq!(
+            screen_state(Provider::Claude, &quoted),
+            Some(AgentState::Idle)
+        );
+
         // Codex hides its working row while it writes the answer.
         let writing = fixture!("codex-turn-text");
         assert_eq!(

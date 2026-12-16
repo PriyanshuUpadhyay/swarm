@@ -57,7 +57,6 @@ pub(super) fn apply_choice(app: &App, body: choices::ChoiceWrite) -> Result<Valu
         let mut cache = app.tree_cache.lock().unwrap();
         cache.revision = saved.revision.clone();
         cache.saved = Some(saved.clone());
-        cache.choices_error = None;
     }
     Ok(json!({"revision":saved.revision,"version":app.hub.lock().unwrap().version}))
 }
@@ -103,11 +102,17 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     let (mut snapshot, discovery) = discover_tree_snapshot(app, &saved.owner, false)?;
     store_found_chair_logs(app);
     snapshot.as_object_mut().unwrap().remove("version");
+
     let first_tree = tree::build(&snapshot, &saved.owner);
     let mut discovered_owner = saved.owner.clone();
     remember_projects(&mut discovered_owner, &first_tree);
     let needs_projects = discovered_owner.project_paths != saved.owner.project_paths;
-    let tree = tree::build(&snapshot, &discovered_owner);
+    let tree = if needs_projects {
+        tree::build(&snapshot, &discovered_owner)
+    } else {
+        first_tree
+    };
+
     let mut normalized_state = saved.state.clone();
     normalized_state.record_first_sight(&tree);
     let needs_tabs = tree.projects.iter().flat_map(|p| &p.workspaces).any(|w| {
@@ -116,11 +121,13 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
         })
     });
     let needs_keys = saved.owner.clone().forget_gone_chats(&tree);
+
     let saved = if normalized_state != saved.state || needs_tabs || needs_projects || needs_keys {
         choices_store::update(&app.root, Some(&saved.revision), |owner, state| {
             state.record_first_sight(&tree);
             owner.forget_gone_chats(&tree);
             remember_projects(owner, &tree);
+
             for p in &tree.projects {
                 for w in &p.workspaces {
                     let strip = owner
@@ -136,6 +143,7 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     } else {
         saved
     };
+
     let mut cache = app.tree_cache.lock().unwrap();
     cache.discovery = discovery;
     if cache.snapshot != snapshot || cache.revision != saved.revision {
@@ -175,7 +183,7 @@ pub(super) fn refresh_tree_fields(app: &App, reader: &mut fields::FieldReader) {
         .iter()
         .filter_map(|(path, fields)| {
             let (_, workspace) = tree.workspace(path)?;
-            Some((path.clone(), (workspace.branch.clone(), fields.clone())))
+            Some((path.clone(), (workspace.checkout(), fields.clone())))
         })
         .collect();
 

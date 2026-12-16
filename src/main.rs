@@ -6,6 +6,20 @@ mod serve;
 mod cli;
 use cli::*;
 
+// The server must not infer delivery from a message that an adapter can also print.
+const SEND_UNCONFIRMED_EXIT: i32 = 3;
+
+#[derive(Debug)]
+struct SendUnconfirmed;
+
+impl std::fmt::Display for SendUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("swarm: send unconfirmed. Check Codex before resending.")
+    }
+}
+
+impl std::error::Error for SendUnconfirmed {}
+
 #[deny(
     clippy::wildcard_enum_match_arm,
     clippy::match_wildcard_for_single_variants,
@@ -37,6 +51,9 @@ fn main() {
     });
     if let Err(error) = cli.command.run() {
         eprintln!("{error}");
+        if error.is::<SendUnconfirmed>() {
+            std::process::exit(SEND_UNCONFIRMED_EXIT);
+        }
         std::process::exit(1);
     }
 }

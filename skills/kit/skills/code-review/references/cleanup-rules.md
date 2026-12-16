@@ -45,6 +45,12 @@ Document a public contract only when the signature does not convey its semantics
 effects, or failure modes. The global comment rule covers ordinary comments; this rule covers the
 documented surface other code depends on.
 
+Wire schemas and RPC interface definitions (such as `.proto`, `.capnp`, or OpenAPI specs) are the
+exception where full contract comments belong in the schema file itself, so callers never need to
+read the implementation to use the interface. Comments in both code and docs describe the current
+state of the system, never the task, diff history, or debugging story—put change history in the
+commit message instead.
+
 ## 6 — Type local data and remove repeated validation
 
 Source: review check mode lens C-3; block-consolidation council 2026-10-16 (D11).

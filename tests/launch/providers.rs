@@ -99,6 +99,102 @@ fn a_codex_chair_is_named_at_launch_and_its_log_gives_the_thread_id() {
     assert_eq!(chair()["chair_id"], thread);
 }
 
+fn codex_chair_recording_keys(home: &Path) -> [(&'static str, String); 3] {
+    let env = trust_session(home);
+    launch_in(home, &env, "orchestrator", "review.deep", home);
+    crate::common::cli::adapter(
+        home,
+        "fake",
+        "self = printf chair\nspawn = printf pane\nlist = printf pane\nclose = true\n\
+         capture = if test -f \"$HOME/status\"; then code=$(cat \"$HOME/status\"); \
+         rm \"$HOME/status\"; exit \"$code\"; fi; cat \"$HOME/history\"\n\
+         screen = cat \"$HOME/screen\"\n\
+         ring = printf '%s\\n' \"$SWARM_TEXT\" Enter >> \"$HOME/keys\"\n\
+         key = printf '%s\\n' \"$SWARM_KEY\" >> \"$HOME/keys\"\n",
+    );
+    std::fs::write(home.join("keys"), "").unwrap();
+    env
+}
+
+fn assert_hook_refusal(home: &Path, case: &str, refused: Output) {
+    let keys = std::fs::read_to_string(home.join("keys")).unwrap();
+    assert_eq!(keys, "", "{case}");
+    let error = stderr(&refused);
+    assert!(!refused.status.success(), "{case}");
+    assert!(error.to_lowercase().contains("hook"), "{case}: {error}");
+}
+
+fn check_clipped_hook_choices(home: &Path, rows: &str, send: &impl Fn() -> Output) {
+    // A short pane can lose choice 1. Neither remaining cursor is a composer.
+    let tail = rows.lines().skip(5).collect::<Vec<_>>().join("\n");
+    let second = tail.replacen("  2.", "› 2.", 1);
+    std::fs::write(home.join("history"), format!("{rows}\n› Ask")).unwrap();
+    std::fs::write(home.join("screen"), &second).unwrap();
+    std::fs::write(home.join("status"), "1").unwrap();
+    assert_hook_refusal(home, &second, send());
+
+    let last = tail.split_once('\n').unwrap().1.replacen("  3.", "› 3.", 1);
+    std::fs::write(home.join("history"), &last).unwrap();
+    std::fs::write(home.join("screen"), &last).unwrap();
+    assert_hook_refusal(home, &last, send());
+}
+
+fn check_hook_frames(home: &Path, rows: &str, send: &impl Fn() -> Output) {
+    let clipped = rows.split_once('\n').unwrap().1;
+    for frame in [clipped, &format!("$ codex\n{rows}"), rows] {
+        std::fs::write(home.join("screen"), frame).unwrap();
+        std::fs::write(home.join("history"), frame).unwrap();
+        assert_hook_refusal(home, frame, send());
+    }
+
+    // A failed or empty first capture hides the hooks. The next capture sees a composer.
+    std::fs::write(home.join("history"), format!("{rows}\n› Ask")).unwrap();
+    for (status, case) in [("1", "failed capture"), ("0", "empty capture")] {
+        std::fs::write(home.join("status"), status).unwrap();
+        assert_hook_refusal(home, case, send());
+    }
+}
+
+fn check_clipped_codex_trust(tail: &str) {
+    let home = scratch("type-codex-trust");
+    let env = codex_chair_recording_keys(&home);
+    let app = env.each_ref().map(|(key, value)| (*key, value.as_str()));
+    let send = || swarm_input(&home, &app, &["type", "orchestrator"], Some("1"));
+    let keys = || std::fs::read_to_string(home.join("keys")).unwrap();
+    std::fs::write(home.join("history"), "").unwrap();
+    std::fs::write(home.join("screen"), tail).unwrap();
+    let sent = send().status.success();
+    assert_eq!((sent, keys()), (false, String::new()), "{tail}");
+
+    let composer = format!("{tail}\n› Ask");
+    std::fs::write(home.join("history"), &composer).unwrap();
+    std::fs::write(home.join("screen"), &composer).unwrap();
+    assert!(send().status.success());
+    assert_eq!(keys(), "1\nEnter\n");
+}
+
+#[test]
+fn a_first_message_cannot_answer_clipped_codex_folder_trust() {
+    check_clipped_codex_trust("› 2. Back to Agent Command Center\n\nenter continue · esc back");
+    check_clipped_codex_trust("› 2. Quit\n\nenter continue · esc quit");
+}
+
+#[test]
+fn a_first_message_cannot_answer_codex_hook_review() {
+    let home = scratch("type-codex-hooks");
+    let rows = include_str!("../fixtures/screens/codex-hooks-review.txt");
+    let env = codex_chair_recording_keys(&home);
+    let app = env.each_ref().map(|(key, value)| (*key, value.as_str()));
+    let send = || swarm_input(&home, &app, &["type", "orchestrator"], Some("2"));
+    check_clipped_hook_choices(&home, rows, &send);
+    check_hook_frames(&home, rows, &send);
+
+    std::fs::write(home.join("screen"), format!("{rows}\n› Ask")).unwrap();
+    assert!(send().status.success());
+    let keys = std::fs::read_to_string(home.join("keys")).unwrap();
+    assert_eq!(keys, "2\nEnter\n");
+}
+
 /// The owner's send starts a turn, so the agent lists as working at once, not when its own first
 /// report comes a second or two later.
 #[test]

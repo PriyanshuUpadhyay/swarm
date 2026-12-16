@@ -1,9 +1,12 @@
 //! Workspace and project rules shared by the guarded HTTP actions.
+mod pr;
 mod removal;
 mod workspace;
+pub use pr::verify_pr_checkout;
 pub use removal::{can_delete, removal_blocker};
 pub use workspace::{
-    Mode, NewWorkspace, create_workspace, defaults, options, setup_script, worktree_parent,
+    Mode, NewWorkspace, create_workspace, create_workspace_for_repo, defaults, options,
+    setup_script, worktree_parent,
 };
 
 use super::{
@@ -17,6 +20,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug)]
@@ -155,36 +159,42 @@ pub fn branch_name(name: &str, prefix: &str) -> Option<String> {
         return None;
     }
     let branch = format!("{}{}", prefix.trim(), slug(name));
-    if branch.starts_with('-')
-        || branch.ends_with('.')
-        || branch.contains("..")
-        || branch.contains("@{")
-        || branch
-            .chars()
-            .any(|c| c < ' ' || c == '\u{7f}' || " ~^:?*[\\".contains(c))
-        || branch
-            .split('/')
-            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
-    {
-        None
-    } else {
-        Some(branch)
-    }
+    super::pr_meta::valid_git_ref_name(&branch).then_some(branch)
 }
+const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
 pub fn git(path: &str, args: &[&str]) -> Result<Output> {
-    let mut command = crate::process::git(path, args);
+    git_until(path, args, Instant::now() + FETCH_TIMEOUT)
+}
+
+pub(super) fn git_until(path: &str, args: &[&str], deadline: Instant) -> Result<Output> {
+    git_with_hooks(path, args, deadline, true)
+}
+
+fn git_with_hooks(path: &str, args: &[&str], deadline: Instant, hooks: bool) -> Result<Output> {
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(Error::Failed("Git command deadline expired".into()));
+    }
+    let mut command = crate::process::git(path, &[]);
+    if !hooks {
+        command.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+
     command
+        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C");
-    let seconds = if args.first() == Some(&"fetch") {
-        60
+    let timeout = if args.first() == Some(&"fetch") {
+        FETCH_TIMEOUT
     } else {
-        10
+        GIT_TIMEOUT
     };
-    discovery::run_command(&mut command, seconds).map_err(Error::Failed)
+    Ok(discovery::command_output(&mut command, deadline.min(now + timeout), None)?.0)
 }
-fn output(output: Output) -> Result<String> {
+pub(super) fn output(output: Output) -> Result<String> {
     if !output.status.success() {
         let message = if output.stderr.is_empty() {
             &output.stdout
@@ -199,6 +209,21 @@ fn output(output: Output) -> Result<String> {
 }
 pub fn check_git(path: &str, args: &[&str]) -> Result<String> {
     output(git(path, args)?)
+}
+
+/// The GitHub repository that a fetch from origin actually reaches, as `owner/repo`.
+pub fn github_origin(path: &str) -> Result<String> {
+    github_origin_until(path, Instant::now() + GIT_TIMEOUT)
+}
+
+pub(super) fn github_origin_until(path: &str, deadline: Instant) -> Result<String> {
+    let url = output(git_until(
+        path,
+        &["remote", "get-url", "--", "origin"],
+        deadline,
+    )?)?;
+    super::github::repository(&url)
+        .ok_or_else(|| Error::Invalid("This project has no GitHub origin".into()))
 }
 
 #[derive(Debug, Serialize)]
@@ -221,22 +246,21 @@ fn has_ref(path: &str, reference: &str) -> Result<bool> {
         _ => output(out).map(|_| false),
     }
 }
-fn default_reference(path: &str) -> Result<Option<String>> {
-    let remote = git(
-        path,
-        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-    )?;
-    if remote.status.success() {
-        let remote = output(remote)?;
-        if let Some(name) = remote.strip_prefix("refs/remotes/origin/") {
-            let local = format!("refs/heads/{name}");
-            return Ok(Some(if has_ref(path, &local)? {
-                local
-            } else {
-                remote
-            }));
+fn default_reference(path: &str, bare: bool) -> Result<Option<String>> {
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    if let Some(name) = discovery::local_default_branch(path, bare, deadline)? {
+        let local = format!("refs/heads/{name}");
+        if has_ref(path, &local)? {
+            return Ok(Some(local));
         }
+        let remote = format!("refs/remotes/origin/{name}");
+        // A bare HEAD can name an unborn branch. Do not substitute an unrelated main.
+        if bare && !has_ref(path, &remote)? {
+            return Ok(None);
+        }
+        return Ok(Some(remote));
     }
+
     for branch in ["main", "master"] {
         let reference = format!("refs/heads/{branch}");
         if has_ref(path, &reference)? {
@@ -268,12 +292,21 @@ pub fn references(common: &str) -> Result<References> {
             "refs/remotes/origin",
         ],
     )?;
-    let default_branch: Option<String> = default_reference(common)?.map(|s| {
+
+    let listing = git(common, &["worktree", "list", "--porcelain", "-z"])?;
+    if !listing.status.success() {
+        output(listing)?;
+        unreachable!();
+    }
+    let worktrees = discovery::parse_worktrees(&listing.stdout);
+    let bare = worktrees.iter().any(|w| w.bare);
+    let default_branch: Option<String> = default_reference(common, bare)?.map(|s| {
         s.strip_prefix("refs/heads/")
             .or_else(|| s.strip_prefix("refs/remotes/"))
             .unwrap_or(&s)
             .into()
     });
+
     let mut local = Vec::new();
     let mut remote = Vec::new();
     for line in raw.lines() {
@@ -288,12 +321,7 @@ pub fn references(common: &str) -> Result<References> {
     for list in [&mut local, &mut remote] {
         list.sort_by_key(|b| Some(b) != default_branch.as_ref());
     }
-    let listing = git(common, &["worktree", "list", "--porcelain", "-z"])?;
-    if !listing.status.success() {
-        output(listing)?;
-        unreachable!();
-    }
-    let worktrees = discovery::parse_worktrees(&listing.stdout);
+
     let held: BTreeSet<_> = worktrees.iter().filter_map(|w| w.branch.clone()).collect();
     let checkouts = worktrees
         .into_iter()

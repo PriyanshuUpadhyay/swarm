@@ -26,7 +26,11 @@ pub(super) fn apply_lifecycle(
         }
         LifecycleAction::New(request) => {
             let project = lifecycle::project(tree, &request.project).map_err(lifecycle_error)?;
-            return new_workspace(app, project, &saved.owner, request);
+            return new_workspace(app, project, &saved.owner, request, None);
+        }
+        LifecycleAction::FlowPr(request, repo) => {
+            let project = lifecycle::project(tree, &request.project).map_err(lifecycle_error)?;
+            return new_workspace(app, project, &saved.owner, request, Some(&repo));
         }
         LifecycleAction::Archive(p) | LifecycleAction::Restore(p) => {
             lifecycle::workspace(tree, &p.workspace).map_err(lifecycle_error)?;
@@ -56,6 +60,8 @@ pub(super) fn apply_lifecycle(
             lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
             lifecycle::check_git(common, &["worktree", "remove", "--", &p.workspace])
                 .map_err(lifecycle_error)?;
+            app.prune_setups(&project.path);
+
             // A refused removal keeps the workspace, so its shells end only after the removal ran.
             shells::close_all(app, &p.workspace);
             choices_store::update(&app.root, None, |owner, state| {
@@ -81,6 +87,7 @@ pub(super) fn apply_lifecycle(
                 .ok_or_else(|| error(StatusCode::BAD_REQUEST, "not a Git project"))?;
             lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
             lifecycle::check_git(common, &["worktree", "prune"]).map_err(lifecycle_error)?;
+            app.prune_setups(&project.path);
         }
         LifecycleAction::Create(request) => {
             if request.name.trim().is_empty() {
@@ -213,6 +220,7 @@ fn new_workspace(
     project: &tree::Project,
     owner: &choices::OwnerChoices,
     mut request: lifecycle::NewWorkspace,
+    expected_repo: Option<&str>,
 ) -> Result<Value, ApiError> {
     let mut result = json!({"ok": true});
     if matches!(request.mode, lifecycle::Mode::Issue) {
@@ -227,14 +235,18 @@ fn new_workspace(
         request.name = format!("{number}-{}", issue["title"].as_str().unwrap());
         result["issue"] = issue;
     }
-    let (path, settings, created) =
-        match lifecycle::create_workspace(&app.root, project, owner, &request) {
-            // A taken name changes nothing, so the dialog offers Open or Reopen instead.
-            Err(lifecycle::Error::Exists { branch, path }) => {
-                return Ok(json!({"ok":true,"existing":{"branch":branch,"path":path}}));
-            }
-            made => made.map_err(lifecycle_error)?,
-        };
+
+    // Worktrees can also disappear outside Swarm, including after a failed chat start.
+    app.prune_setups(&project.path);
+    let made =
+        lifecycle::create_workspace_for_repo(&app.root, project, owner, &request, expected_repo);
+    let (path, settings, created) = match made {
+        // A taken name changes nothing, so the dialog offers Open or Reopen instead.
+        Err(lifecycle::Error::Exists { branch, path }) => {
+            return Ok(json!({"ok":true,"existing":{"branch":branch,"path":path}}));
+        }
+        made => made.map_err(lifecycle_error)?,
+    };
     result["workspace"] = path.clone().into();
     result["created"] = created.into();
     let recorded = choices_store::update(
@@ -254,7 +266,7 @@ fn new_workspace(
             for (key, value) in settings.as_object().into_iter().flatten() {
                 saved[key] = value.clone();
             }
-            if created {
+            if created && !request.name.trim().is_empty() {
                 owner.names.insert(path.clone(), request.name.trim().into());
             }
             state.selected_workspace = Some(path.clone());

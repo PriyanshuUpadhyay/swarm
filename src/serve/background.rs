@@ -460,6 +460,13 @@ fn reader(provider: Provider) -> Reader {
     }
 }
 
+/// A tool reply may confirm only that a job started, not that the work finished.
+pub(super) fn unfinished_work(provider: Provider, log: &str) -> bool {
+    reader(provider)("handoff", log)
+        .iter()
+        .any(|task| task.status != "completed")
+}
+
 /// The live agents of a session with a known provider and a log, as (agent id, reader, log path).
 fn agent_logs(app: &Server, session: &str) -> Vec<(String, Reader, PathBuf)> {
     let hub = app.hub.lock().unwrap();

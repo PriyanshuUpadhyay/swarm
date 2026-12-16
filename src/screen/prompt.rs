@@ -62,6 +62,15 @@ const HISTORY: &[char] = &['❯', '›', '>', '•', '⏺', '●', '↳', '✻',
 /// Rows that open a whole-screen question, so nothing of it is above them: AGY's folder trust
 /// screen (agy-trust.txt), which a pane shows first with no rule or history row above.
 const HEADERS: &[&str] = &["Accessing workspace:"];
+const HOOK_TITLE: &str = "Hooks need review";
+const HOOK_CHOICES: [&str; 3] = [
+    "Review hooks",
+    "Trust all and continue",
+    "Continue without trusting (hooks won't run)",
+];
+const HOOK_FOOTER: &str = "enter confirm · esc skip";
+const TRUST_FOOTER: &str = "enter continue · esc back";
+const TRUST_LAST_CHOICE: &str = "Back to Agent Command Center";
 
 /// A numbered choice's number, label, and label column, as in `❯ 1. Yes` or `  2. No`.
 pub(super) fn numbered_choice(line: &str) -> Option<(usize, &str, usize)> {
@@ -80,6 +89,59 @@ fn indent(line: &str) -> usize {
 /// How many status rows a live prompt's footer can have below it, such as AGY's mode line.
 pub(super) const ROWS_BELOW_FOOTER: usize = 2;
 
+// A composer below the list makes it history. Blank rows do not count as status rows.
+fn live_footer_rows(lines: &[&str]) -> impl Iterator<Item = usize> {
+    (0..lines.len())
+        .rev()
+        .filter(move |&index| !lines[index].trim().is_empty())
+        .take(ROWS_BELOW_FOOTER + 1)
+        .take_while(move |&index| !lines[index].trim_start().starts_with(CURSORS))
+}
+
+fn last_numbered_choice(lines: &[&str]) -> Option<usize> {
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    // The last choice can wrap onto rows below it.
+    (last.saturating_sub(3)..=last)
+        .rev()
+        .find(|&row| numbered_choice(lines[row]).is_some())
+}
+
+fn ends_in_choice(lines: &[&str], number: usize, expected: &str) -> bool {
+    let Some(row) = last_numbered_choice(lines) else {
+        return false;
+    };
+    let Some((found, label, _)) = numbered_choice(lines[row]) else {
+        return false;
+    };
+    let mut rest = expected.strip_prefix(label);
+    for part in lines[row + 1..].iter().map(|line| line.trim()) {
+        if !part.starts_with('─') {
+            rest = rest.and_then(|text| text.trim_start().strip_prefix(part));
+        }
+    }
+    found == number && rest == Some("")
+}
+
+fn codex_choice_open(rows: &str, footer: &str, number: usize, label: &str) -> bool {
+    let lines: Vec<&str> = rows.trim_end().lines().collect();
+    live_footer_rows(&lines).any(|index| {
+        lines[index].trim() == footer && ends_in_choice(&lines[..index], number, label)
+    })
+}
+
+pub fn codex_hook_review_open(rows: &str) -> bool {
+    codex_choice_open(rows, HOOK_FOOTER, 3, HOOK_CHOICES[2])
+}
+
+/// Block sends even when a short pane shows only the last choice and footer.
+/// This is not enough evidence to show an answer card or issue choice keys.
+pub fn codex_question_open(rows: &str) -> bool {
+    prompt(rows).is_some()
+        || codex_hook_review_open(rows)
+        || codex_choice_open(rows, TRUST_FOOTER, 2, TRUST_LAST_CHOICE)
+        || codex_choice_open(rows, "enter continue · esc quit", 2, "Quit")
+}
+
 /// The prompt a pane's screen shows: at least two choices with only blank rows between the last
 /// one and a known footer row near the bottom, or, on the submit tab of a Claude question with
 /// several tabs, at the bottom with no footer row. Numbered choices run 1, 2, … and may have a
@@ -91,21 +153,12 @@ pub fn prompt(rows: &str) -> Option<Prompt> {
         let line = line.to_lowercase();
         PROMPT_FOOTERS.iter().any(|footer| line.contains(footer))
     };
-    let mut below = 0;
     // AGY's status row also says "esc to cancel", so each footer candidate near the bottom is tried.
-    for index in (0..lines.len()).rev() {
-        // An input line below a list makes the list history: the agent waits on text, not a
-        // choice, and a digit sent to it would be typed into the input line.
-        if below > ROWS_BELOW_FOOTER || lines[index].trim_start().starts_with(CURSORS) {
-            break;
-        }
+    for index in live_footer_rows(&lines) {
         if is_footer(lines[index])
             && let Some(found) = prompt_above(&lines, index)
         {
             return Some(found);
-        }
-        if !lines[index].trim().is_empty() {
-            below += 1;
         }
     }
     // The submit tab of a Claude question with several tabs has no footer row, and its cursor row
@@ -135,13 +188,8 @@ pub fn whole_prompt(screen: &str, history: impl FnOnce() -> Option<String>) -> O
 }
 
 fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
-    let last = (0..footer)
-        .rev()
-        .find(|&index| !lines[index].trim().is_empty())?;
-    // The last choice can wrap onto rows below it.
-    let last_choice = (last.saturating_sub(3)..=last)
-        .rev()
-        .find(|&row| numbered_choice(lines[row]).is_some());
+    let last_choice = last_numbered_choice(&lines[..footer]);
+
     let (first, choices, numbered, cursor) = if let Some(mut index) = last_choice {
         let mut number = numbered_choice(lines[index])?.0;
         let mut rows = vec![index];
@@ -154,6 +202,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             number -= 1;
         }
         rows.reverse();
+
         // A label takes every row up to the next choice, so a wrapped path or a description
         // is shown and hashed with it. A row left of the label column is not the label's, so
         // the list is not a prompt — except in AGY's `↑/↓ Navigate` prompts, whose Bubbletea
@@ -166,6 +215,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             .iter()
             .any(|&row| lines[row].trim_start().starts_with(CURSORS));
         let allow_unindented_wrap = nav_footer && has_cursor;
+
         let labels: Vec<String> = rows
             .iter()
             .zip(ends)
@@ -177,6 +227,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
                     if text.is_empty() || text.starts_with('─') {
                         continue;
                     }
+
                     if indent(line) < column {
                         if !allow_unindented_wrap || text.starts_with(CURSORS) {
                             return None;
@@ -190,9 +241,11 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
                         joined.push_str(text);
                     }
                 }
+
                 Some(joined)
             })
             .collect::<Option<_>>()?;
+
         let cursor = rows
             .iter()
             .position(|&row| lines[row].trim_start().starts_with(CURSORS))
@@ -203,6 +256,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         let label_column = |line: &str| {
             let text = line.trim_start();
             let indent = line.chars().count() - text.chars().count();
+
             match text.strip_prefix(CURSORS) {
                 Some(rest) => {
                     indent + 1 + (text.chars().count() - 1 - rest.trim_start().chars().count())
@@ -210,6 +264,10 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
                 None => indent,
             }
         };
+
+        let last = lines[..footer]
+            .iter()
+            .rposition(|line| !line.trim().is_empty())?;
         let column = label_column(lines[last]);
         let mut first = last;
         while first > 0
@@ -218,6 +276,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         {
             first -= 1;
         }
+
         let rows = first..=last;
         let cursors: Vec<usize> = rows
             .clone()
@@ -227,6 +286,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         let [cursor] = cursors[..] else {
             return None;
         };
+
         let labels: Vec<String> = rows
             .map(|row| {
                 lines[row]
@@ -241,6 +301,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
     if choices.len() < 2 || choices.iter().any(String::is_empty) {
         return None;
     }
+
     // The whole question up to a rule or a history row, so no row of a long command is left
     // out of the card or the id. Both start at column 0 on every capture; the question's own
     // rows are indented, so a command row such as `> /tmp/out` stays in the question.
@@ -255,6 +316,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             bounded = true;
             break;
         }
+
         question.push(text);
         if HEADERS.contains(&text) {
             bounded = true;
@@ -262,7 +324,20 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         }
     }
     question.reverse();
+
+    let codex_hook_review = numbered
+        && choices == HOOK_CHOICES
+        && lines
+            .get(footer)
+            .is_some_and(|line| line.trim() == HOOK_FOOTER);
+
+    // Only a leading title with a body bounds the card. A title inside a heredoc
+    // must not truncate the question or change the boundary used for an answer.
+    if codex_hook_review && matches!(question.as_slice(), [HOOK_TITLE, _, ..]) {
+        bounded = true;
+    }
     let question = question.join("\n");
+
     let multi_select = lines.get(footer).is_some_and(|line| {
         let lower = line.to_lowercase();
         lower.contains("space toggle") && lower.contains("enter submit")
@@ -272,6 +347,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         choices.push("Submit".into());
     }
     let id = prompt_id(&question, &choices);
+
     Some(Prompt {
         question,
         choices,

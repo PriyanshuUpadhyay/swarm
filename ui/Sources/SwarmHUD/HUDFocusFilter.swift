@@ -7,11 +7,14 @@ struct HUDFocusFilter: SetFocusFilterIntent {
         "Hide the HUD and silence its alerts while this Focus is on."
     )
 
-    @Parameter(title: "Hide Swarm HUD", default: false)
-    var hideHUD: Bool
+    // macOS supplies false even for an active filter. A default would also turn absence into false.
+    @Parameter(title: "Hide Swarm HUD")
+    var hideHUD: Bool?
+
+    private var isConfigured: Bool { hideHUD != nil }
 
     var displayRepresentation: DisplayRepresentation {
-        hideHUD ? "Hide Swarm HUD" : "Use default behavior"
+        isConfigured ? "Hide Swarm HUD" : "Use default behavior"
     }
 
     @MainActor private static var onChange: (@MainActor (Bool) -> Void)?
@@ -37,15 +40,16 @@ struct HUDFocusFilter: SetFocusFilterIntent {
         // A stalled system call must not accumulate another task on every poll.
         guard readTask == nil else { return }
         readTask = Task {
+            defer { readTask = nil }
+            guard !Task.isCancelled else { return }
             do {
-                let value = try await Self.current.hideHUD
+                let value = try await Self.current.isConfigured
                 guard !Task.isCancelled else { return }
                 publish(value)
             } catch {
                 guard !Task.isCancelled else { return }
                 if lastValue == nil { NSLog("SwarmHUD: Focus filter unavailable at startup; will recheck") }
             }
-            readTask = nil
         }
     }
 
@@ -58,10 +62,9 @@ struct HUDFocusFilter: SetFocusFilterIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        // A read started before this change must not overwrite the new value.
+        // Cancellation is cooperative. Keep the slot occupied until the stale read exits.
         Self.readTask?.cancel()
-        Self.readTask = nil
-        Self.publish(hideHUD)
+        Self.publish(isConfigured)
         return .result()
     }
 }

@@ -33,6 +33,70 @@ mod cases {
         ));
     }
 
+    #[test]
+    fn flow_followup_refuses_a_codex_question_below_an_old_echo() {
+        let shipped = swarm::adapter::shipped("tmux-swarm").unwrap();
+        let mut adapter = swarm::adapter::parse("tmux-swarm", shipped).unwrap();
+        adapter.list = "echo '%2 codex session=swarm_test_orchestrator'".into();
+        let mut chair = |rows: &str| {
+            adapter.screen = Some(format!("echo '{rows}'"));
+            flow_chair(&adapter, "test", "%2", Provider::Codex).unwrap()
+        };
+
+        assert!(matches!(chair("› "), FlowChair::Ready { .. }));
+        let question = "› previous turn\n\n  Which branch should I use?\n\n  enter to submit answer · esc to cancel";
+        assert!(matches!(chair(question), FlowChair::Unverified));
+    }
+
+    #[test]
+    fn typed_text_does_not_answer_a_codex_question() {
+        let (dir, connection, session) = ring_session(
+            "type-question",
+            Some("codex"),
+            "ring = echo typed > '{screen}.typed'",
+            include_str!("../../../tests/fixtures/screens/codex-waiting.txt"),
+        );
+        let mut adapter = swarm::adapter::load(&dir, "fake").unwrap();
+        let result = type_text(&connection, &adapter, &dir, &session, CODER, "%2", "hi");
+        assert!(!dir.join("screen.typed").exists());
+        assert!(result.is_err());
+
+        // The approval can appear between the idle capture and the newer visible screen.
+        adapter.screen = Some(adapter.capture.clone());
+        std::fs::write(
+            dir.join("idle"),
+            include_str!("../../../tests/fixtures/screens/codex-idle.txt"),
+        )
+        .unwrap();
+        adapter.capture = format!("cat '{}'", dir.join("idle").display());
+        let result = type_text(&connection, &adapter, &dir, &session, CODER, "%2", "hi");
+        let typed = dir.join("screen.typed").exists();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!typed);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn typed_text_still_held_when_enter_is_refused_is_not_a_success() {
+        let (dir, connection, session) = ring_session(
+            "type-held",
+            Some("codex"),
+            "capture = cat '{screen}'; if [ ! -e '{screen}.sent' ]; then echo '› ' > '{screen}'; fi\n\
+             screen = if [ -e '{screen}.sent' ]; then cat '{screen}.question'; else cat '{screen}'; fi\n\
+             ring = echo ring >> '{screen}.sent'; echo \"› $SWARM_TEXT\" > '{screen}'\n\
+             key = echo \"$SWARM_KEY\" >> '{screen}.sent'",
+            "$ codex\n",
+        );
+        let question = include_str!("../../../tests/fixtures/screens/codex-waiting.txt");
+        std::fs::write(dir.join("screen.question"), format!("────\n{question}")).unwrap();
+        let adapter = swarm::adapter::load(&dir, "fake").unwrap();
+        let result = type_text(&connection, &adapter, &dir, &session, CODER, "%2", "hi");
+        let sent = std::fs::read_to_string(dir.join("screen.sent")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(sent, "ring\n");
+        assert!(result.is_err(), "the held text was not submitted");
+    }
+
     /// A fake pi pane that draws its input box on the third read, keeps the text unsent in the
     /// box as a starting pi does, and starts a turn on Enter.
     #[test]
@@ -110,6 +174,69 @@ mod cases {
                 .contains("ring")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Codex draws its box after the first screen read. After dispatch, the visible
+    // screen may disagree with the capture or be the only available reading.
+    fn delayed_codex_send(
+        visible: &str,
+        configure: impl FnOnce(&mut swarm::adapter::Adapter),
+    ) -> (CliResult, String) {
+        let verbs = "screen = if [ -f '{screen}.log' ]; then cat '{screen}.visible'; \
+                     else cat '{screen}'; echo '›' > '{screen}'; fi\n\
+                     ring = echo ring >> '{screen}.log'; echo \"› $SWARM_TEXT\" > '{screen}'\n\
+                     key = echo \"$SWARM_KEY\" >> '{screen}.log'; echo '›' > '{screen}'";
+        let (dir, conn, session) = ring_session("type-codex", Some("codex"), verbs, "$ codex\n");
+        std::fs::write(dir.join("screen.visible"), visible).unwrap();
+        let mut adapter = swarm::adapter::load(&dir, "fake").unwrap();
+        adapter.deadline = Some(std::time::Instant::now() + PANE_READ_TIMEOUT);
+        configure(&mut adapter);
+
+        let result = type_text(&conn, &adapter, &dir, &session, CODER, "%2", "hi");
+        let log = std::fs::read_to_string(dir.join("screen.log")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        (result, log)
+    }
+
+    #[test]
+    fn delayed_codex_send_reports_uncertainty_instead_of_answering_a_hook_review() {
+        let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
+        let (sent, log) = delayed_codex_send("› hi\n", |_| {});
+        sent.unwrap();
+        assert_eq!(log, "ring\nEnter\n");
+        let (result, log) = delayed_codex_send(hooks, |_| {});
+        assert_eq!(log, "ring\n");
+        assert!(result.unwrap_err().to_string().contains("send unconfirmed"));
+    }
+
+    #[test]
+    fn clipped_codex_capture_does_not_confirm_a_send() {
+        let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
+        let (result, log) = delayed_codex_send(hooks, |adapter| {
+            adapter.ring = adapter
+                .ring
+                .replace("› $SWARM_TEXT", "  › $SWARM_TEXT\n\n  ? for shortcuts");
+        });
+        assert_eq!(log, "ring\n");
+        assert!(result.unwrap_err().is::<crate::SendUnconfirmed>());
+    }
+
+    #[test]
+    fn delayed_codex_send_is_unconfirmed_when_capture_fails_or_is_blank() {
+        for capture in ["exit 1", "echo ' '"] {
+            let (result, log) = delayed_codex_send("› hi\n", |a| a.capture = capture.into());
+            assert_eq!(log, "ring\n");
+            assert!(result.unwrap_err().is::<crate::SendUnconfirmed>());
+        }
+    }
+
+    #[test]
+    fn delayed_codex_send_is_unconfirmed_when_enter_reports_an_error() {
+        let (result, log) = delayed_codex_send("› hi\n", |adapter| {
+            adapter.key.as_mut().unwrap().push_str("; exit 1");
+        });
+        assert_eq!(log, "ring\nEnter\n");
+        assert!(result.unwrap_err().is::<crate::SendUnconfirmed>());
     }
 
     /// A starting AGY pane draws its `─` / `>` / `─` box after startup, holds the first prompt

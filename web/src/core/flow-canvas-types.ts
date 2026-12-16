@@ -14,7 +14,8 @@ export type ItemTargetRef = {
   rowId: string;
   itemKey: string;
   eventKey?: string;
-  handoffUnixSecs?: number;
+  sessionId?: string | null;
+  startId?: string;
 };
 
 export function itemTargetRef(src: ItemTargetRef): ItemTargetRef {
@@ -22,7 +23,8 @@ export function itemTargetRef(src: ItemTargetRef): ItemTargetRef {
     rowId: src.rowId,
     itemKey: src.itemKey,
     eventKey: src.eventKey,
-    handoffUnixSecs: src.handoffUnixSecs,
+    sessionId: src.sessionId,
+    startId: src.startId,
   };
 }
 
@@ -33,13 +35,14 @@ export function pendingTarget(row: PendingMachineRow): Extract<CanvasTarget, { k
       rowId: row.id,
       itemKey: row.itemKey,
       eventKey: row.eventKey,
-      handoffUnixSecs: row.timestampUnixSecs,
     }),
   };
 }
 
-export function decisionTarget(row: Pick<DecisionMachineRow, "id" | "itemKey">): Extract<CanvasTarget, { kind: "item" }> {
-  return { kind: "item", rowId: row.id, itemKey: row.itemKey };
+export function decisionTarget(
+  row: Pick<DecisionMachineRow, "id" | "itemKey" | "sessionId" | "startId">,
+): Extract<CanvasTarget, { kind: "item" }> {
+  return { kind: "item", rowId: row.id, itemKey: row.itemKey, sessionId: row.sessionId, startId: row.startId };
 }
 
 export type CanvasTarget =
@@ -49,13 +52,11 @@ export type CanvasTarget =
 type CanvasNodeKind =
   | "event"
   | "queued_next"
-  | "lead"
-  | "decision"
+  | "rules"
   | "chat"
   | "worker"
   | "workers_group"
   | "deliver"
-  | "candidate"
   | "hub"
   | "map_event"
   | "map_cluster";
@@ -80,8 +81,8 @@ export type CanvasNode = {
   rowId?: string;
   itemKey?: string;
   eventKey?: string;
-  handoffUnixSecs?: number;
   sessionId?: string | null;
+  startId?: string;
   agentId?: string;
   sourceUrl?: string | null;
   draftPrUrl?: string | null;
@@ -91,7 +92,7 @@ export type CanvasNode = {
   workers?: FlowWorkerSummary[];
   holdingWorkers?: FlowWorkerSummary[];
   pendingRow?: PendingMachineRow;
-  hubCounts?: { pending: number; sent: number; active: number; waiting: number; eventsLoaded: number };
+  hubCounts?: { pending: number; debouncing: number | null; active: number; waiting: number; eventsLoaded: number };
 };
 
 type CanvasWireKind = "h" | "v" | "gate";
@@ -133,7 +134,7 @@ const MINIMAP_MIN_W = 8;
 const MINIMAP_MIN_H = 6;
 const MINIMAP_FLOOR_W = 1160;
 const MINIMAP_FLOOR_H = 760;
-const LAYOUT_PREFIX = "swarm.flow.canvas.layout.v1:";
+const LAYOUT_PREFIX = "swarm.flow.canvas.layout.v2:";
 
 export function resolveInitialCanvasTarget(model: FlowMachineModel): CanvasTarget {
   // decisionRows is already sorted waiting -> active -> failed -> rest by buildFlowMachine.

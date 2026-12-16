@@ -2,7 +2,7 @@ import { sleep } from "./api";
 import { type Command } from "./commands";
 import { whenPainted } from "./perf";
 import { isChair, paneStatus } from "./panes";
-import { chatRows, nextBlocked, paletteSources, recency, workspaceOf, workspaceRow, type PaletteItem } from "./nav";
+import { chatRows, nextBlocked, paletteSources, workspaceOf, workspaceRow, type PaletteItem } from "./nav";
 import { PROMPT_JUMP, firstLine } from "./app-types";
 import { scopedRowId } from "./transcript";
 import type { App } from "./app";
@@ -30,14 +30,46 @@ export class AppActions {
 
   /** The server's tree lists a new chat after its agent poll sees the chair's pane, about a second
    *  later, and opening the chat writes a tab that the server checks against that tree. With
-   *  a guard, the chat opens only if the owner still wants it after the tree read. */
-  async openNew(session: string, shouldOpen = () => true) {
-    for (let i = 0; i < LIST_POLLS; i++) {
-      await this.app.navigation.refreshSnapshot();
-      if (this.app.listsChat(session)) break;
-      await sleep(LIST_POLL_MS);
+   *  a guard, the chat opens only if the owner still wants it after the listing check. */
+  async openNew(session: string, shouldOpen = () => true, opts: { startWorkspace?: string; hasQueue?: () => boolean } = {}) {
+    // The listing and any pending push share one budget. Other consumers own the reads too.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), LIST_POLLS * LIST_POLL_MS);
+    });
+    try {
+      const listed = await this.waitForListing(session, () => shouldOpen() || !!opts.hasQueue?.(), expired);
+      const valid = listed && this.ready(session);
+      const pending = this.app.snapshotBusy;
+      if (shouldOpen()) {
+        // Render now, but let a previously announced push cover the first write.
+        const start = !valid ? "local" : pending ? "defer" : undefined;
+        this.app.navigation.openChat(session, undefined, { start, startWorkspace: opts.startWorkspace });
+      }
+      if (!valid || !pending) return valid;
+      if (!opts.hasQueue?.() || await Promise.race([pending, expired]) === false) return false;
+      // The deferred tab write may have advanced the choice revision. It does not gate input.
+      return !this.app.draft.error && this.app.listsChat(session);
+    } finally {
+      clearTimeout(timer);
     }
-    if (shouldOpen()) this.app.navigation.openChat(session);
+  }
+
+  private ready(session: string) {
+    return !this.app.draft.error && !this.app.writing && this.app.listsChat(session)
+      && this.app.revision === this.app.draft.tree?.revision && !this.app.composing.chair(session).unreachable;
+  }
+
+  private async waitForListing(session: string, keepWaiting: () => boolean, expired: Promise<false>) {
+    if (!this.app.snapshotBusy && this.ready(session)) return true;
+    for (let i = 0; i < LIST_POLLS; i++) {
+      if (i && this.ready(session)) return true;
+      if (await Promise.race([this.app.navigation.readListing(), expired]) === false) return false;
+      if (this.ready(session)) return true;
+      if (this.app.draft.error || !keepWaiting()) return false;
+      if (await Promise.race([sleep(LIST_POLL_MS), expired]) === false) return false;
+    }
+    return false;
   }
 
   /** Branch from a user row of the open chat or its source session. */
@@ -144,11 +176,10 @@ export class AppActions {
     for (const w of sources) {
       const title = w.project && w.project !== w.facts.title ? `${w.project} / ${w.facts.title}` : w.facts.title;
       items.push({ id: `workspace:${w.path}`, title, subtitle: w.facts.branch ?? undefined, group: "workspace", status: w.status, recency: w.at, run: () => void this.app.navigation.selectWorkspace(w.path) });
-      for (const c of w.chats) {
+      for (const { row: c, info, at } of w.chats) {
         const session = c.selection?.chat!;
-        chats.push({ id: `chat:${session}`, title: c.title, subtitle: title, group: "chat", status: c.status, recency: recency(this.app.draft.snapshot, session), run: () => this.app.navigation.openChat(session) });
+        chats.push({ id: `chat:${session}`, title: c.title, subtitle: title, group: "chat", status: c.status, recency: at, run: () => this.app.navigation.openChat(session) });
 
-        const info = this.app.draft.snapshot?.sessions.find((s) => s.id === session);
         for (const a of this.app.draft.snapshot?.agents[session] ?? [])
           if (info && a.alive && !isChair(a, info))
             agents.push({

@@ -2,6 +2,45 @@ use super::*;
 use crate::serve::test_support::*;
 use swarm::bus::CLI_DEFAULT_MODEL_FLAG;
 
+#[tokio::test]
+async fn only_current_limits_pass_the_switch_working_check() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        &fixture.log,
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Check this\"}}\n",
+            "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":1000}\n",
+        ),
+    )
+    .unwrap();
+
+    for source in ["screen", "hook"] {
+        let chair = json!({"alive":true,"state":"working","state_source":source,"usage_limit":{}});
+        require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap();
+    }
+
+    for chair in [
+        json!({"alive":true,"state":"working","state_source":"screen"}),
+        json!({"alive":true,"state":"working","usage_limit":{},"prompt":{"question":"Continue?"}}),
+    ] {
+        let err = require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT);
+    }
+
+    // A non-working chair goes to the log check, even when it has a prompt.
+    std::fs::remove_file(&fixture.log).unwrap();
+    let blocked = json!({"alive":true,"state":"blocked","prompt":{"question":"Continue?"}});
+    let err = require_idle(&fixture.app, &fixture.session, &blocked)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    assert_eq!(err.body.0["error"], "transcript log unavailable");
+}
+
 fn launch_fixture() -> Fixture {
     let fixture = Fixture::new();
     std::fs::write(
@@ -170,18 +209,20 @@ fn ended_file_carry() -> (Fixture, ContinueChat) {
 
     let body = ContinueChat {
         old_session: fixture.session.clone(),
+        attempt: None,
         provider: Provider::Codex.into(),
         model: Some("gpt-5".into()),
         account: None,
         effort: None,
         carry: Carry::File,
+        recovery: None,
     };
     (fixture, body)
 }
 
 async fn prepare_ended_file(
     fixture: &Fixture,
-    body: &ContinueChat,
+    body: &mut ContinueChat,
 ) -> Result<Option<String>, ApiError> {
     register_continue(&fixture.app, body).unwrap();
     let call = current_source(&fixture.app, &body.old_session).unwrap();
@@ -207,11 +248,123 @@ async fn file_carry_keeps_the_error_from_an_unreadable_older_log() {
         .unwrap();
 
         body.old_session = leaf;
-        let err = prepare_ended_file(&fixture, &body).await.unwrap_err();
+        let err = prepare_ended_file(&fixture, &mut body).await.unwrap_err();
         assert_eq!(err.status, StatusCode::CONFLICT);
         assert_eq!(err.body.0["error"], expected);
         assert!(!fixture.app.root.join("handoffs").exists());
     }
+}
+
+fn unanswered(fixture: &Fixture, text: &str) {
+    let row = json!({"type":"user","message":{"role":"user","content":text}});
+    std::fs::write(&fixture.log, format!("{row}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn summary_uses_a_file_when_the_live_chair_has_stopped() {
+    for chair in [
+        json!({"id":"orchestrator","alive":true,"state":"error"}),
+        json!({"id":"orchestrator","alive":true,"state":"working","usage_limit":{}}),
+    ] {
+        let fixture = action_fixture();
+        unanswered(&fixture, "Check this");
+
+        std::fs::write(
+            &fixture.app.cli,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SWARM_HOME/actions\"\n\
+                 [ \"$1\" = agents ] || exit 1\n\
+                 printf '%s\\n' '{{\"agents\":[{chair}]}}'\n"
+            ),
+        )
+        .unwrap();
+
+        let attempt = uuid::Uuid::new_v4().to_string();
+        let body: ContinueChat = serde_json::from_value(json!({
+            "old_session": fixture.session, "provider": "codex", "carry": "summary",
+            "attempt": attempt,
+        }))
+        .unwrap();
+        let app = &fixture.app;
+        register_continue(app, &body).unwrap();
+        app.hub
+            .lock()
+            .unwrap()
+            .streams
+            .insert("test".into(), client(&[]));
+
+        let failure =
+            execute_continue_timed(app, body, Duration::ZERO, Duration::ZERO, Duration::ZERO)
+                .await
+                .unwrap_err();
+        assert_eq!(failure.body.0["carry"], "file");
+
+        let hub = app.hub.lock().unwrap();
+        let frame = hub.streams["test"].queue.back().unwrap();
+        let progress: Value = serde_json::from_str(&frame.data).unwrap();
+        assert_eq!(progress["carry"], "file");
+        assert_eq!(progress["attempt"], attempt);
+
+        let path = app.root.join(format!("handoffs/{}.md", fixture.session));
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("Check this")
+        );
+        assert!(!action_calls(&fixture).contains("type orchestrator"));
+    }
+}
+
+#[tokio::test]
+async fn unanswered_message_allows_switch_only_after_a_failure_or_live_limit_without_a_prompt() {
+    let fixture = Fixture::new();
+    unanswered(&fixture, "Check this");
+
+    for chair in [
+        json!({"alive":true,"state":"working"}),
+        json!({"alive":true,"state":"done"}),
+        json!({"alive":true,"state":"error","prompt":{"question":"Continue?"}}),
+        json!({"alive":true,"state":"blocked","usage_limit":{},"prompt":{"question":"Continue?"}}),
+        json!({"alive":true,"state":"blocked","usage_limit":{}}),
+    ] {
+        let err = require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT, "{chair}");
+    }
+
+    for chair in [
+        json!({"alive":true,"state":"error"}),
+        json!({"alive":true,"state":"working","usage_limit":{}}),
+    ] {
+        require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancel_only_stops_the_requested_switch_attempt() {
+    let fixture = action_fixture();
+    let attempt = uuid::Uuid::new_v4().to_string();
+    let body = serde_json::from_value(json!({
+        "old_session": fixture.session, "provider": "codex", "attempt": attempt,
+    }))
+    .unwrap();
+    register_continue(&fixture.app, &body).unwrap();
+
+    let cancel = |id: &str| {
+        let request = serde_json::from_value(json!({
+            "old_session": fixture.session, "attempt": id,
+        }))
+        .unwrap();
+        cancel_continue(State(fixture.app.clone()), Body(request))
+    };
+    let stale = cancel(&uuid::Uuid::new_v4().to_string()).await.unwrap_err();
+    assert_eq!(stale.status, StatusCode::NOT_FOUND);
+    continue_phase(&fixture.app, &body, "summarizing").unwrap();
+    let _ = cancel(&attempt).await.unwrap();
+    assert!(continue_phase(&fixture.app, &body, "starting").is_err());
 }
 
 #[tokio::test]
@@ -239,6 +392,7 @@ async fn a_switch_of_a_chat_with_no_adapter_reads_its_chair_on_the_apps_adapter(
             [&fixture.session],
         )
         .unwrap();
+
     let cli = &fixture.app.cli;
     std::fs::write(
         cli,
@@ -247,6 +401,7 @@ async fn a_switch_of_a_chat_with_no_adapter_reads_its_chair_on_the_apps_adapter(
     )
     .unwrap();
     std::fs::set_permissions(cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let body = || -> ContinueChat {
         serde_json::from_value(json!({
             "old_session": fixture.session,
@@ -256,11 +411,12 @@ async fn a_switch_of_a_chat_with_no_adapter_reads_its_chair_on_the_apps_adapter(
         }))
         .unwrap()
     };
+
     register_continue(&fixture.app, &body()).unwrap();
     // The switch goes on to launch after that read and its result is dropped; only the first read matters here.
     let _ = execute_continue(&fixture.app, body()).await;
     assert_eq!(
         action_calls(&fixture).lines().next(),
-        Some("tmux-swarm|agents --json")
+        Some("tmux-swarm|agents --json --for-switch")
     );
 }

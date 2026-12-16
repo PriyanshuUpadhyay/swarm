@@ -3,16 +3,51 @@
 use super::*;
 
 impl Bus<'_> {
-    /// A child ended without `swarm finish`: forget its pane, and send a fallback summary in its
-    /// name if it did not answer its last message (R19).
-    pub(crate) fn report_dead(&mut self, child: &str, note: &str) -> CliResult {
-        let (connection, session_id) = (&*self.conn, self.session);
-        swarm::store::clear_pane(connection, session_id, child)?;
-        if !swarm::store::answered(connection, session_id, child)? {
-            let orchestrator = swarm::store::orchestrator_of(connection, session_id)?;
-            self.deliver(child, &orchestrator, &Kind::Summary, note, Proof::Wait)?;
+    /// Clear only the observed pane. Save its screen outside the bus write lock.
+    pub(crate) fn report_dead_at(
+        &mut self,
+        child: &str,
+        pane: &str,
+        before_registration: bool,
+        note: impl FnOnce() -> CliResult<String>,
+    ) -> CliResult<bool> {
+        let session_id = self.session;
+        let connection = &*self.conn;
+        if !swarm::store::clear_pane_at(connection, session_id, child, pane, before_registration)? {
+            return Ok(false);
         }
-        Ok(())
+
+        let note = note().unwrap_or_else(|err| {
+            eprintln!("swarm: cannot save exit log for {child}: {err}");
+            format!("agent {child} exited without a summary; screen log unavailable")
+        });
+
+        // This is a report of the verified exit, not mail from a running worker.
+        // Do not report on behalf of a new launch that took the seat while we saved the log.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if swarm::store::pane_of(&tx, session_id, child)?
+            .is_some_and(|current| !before_registration || current != pane)
+            || swarm::store::answered(&tx, session_id, child)?
+        {
+            return Ok(true);
+        }
+
+        let chair = swarm::store::orchestrator_of(&tx, session_id)?;
+        let pane = swarm::store::require_pane(&tx, session_id, &chair)?;
+        let seq = swarm::store::insert_message(
+            &tx,
+            self.root,
+            session_id,
+            child,
+            &chair,
+            &Kind::Summary,
+            &note,
+        )?;
+        tx.commit()?;
+        self.ring_stored(&chair, &pane, seq, Proof::Wait);
+        Ok(true)
     }
 
     /// Ring `agent` again when its unseen messages are due for another ring. When their last ring
@@ -28,6 +63,10 @@ impl Bus<'_> {
         if !swarm::store::rering_due(connection, session_id, agent, RERING_UNSEEN_AFTER_SECS)? {
             return Ok(None);
         }
+        if handoff_held(self.root, session_id, agent, pane) {
+            return Ok(None);
+        }
+
         // Read before the ring: once the ring stores `unconfirmed`, no pass finds it again, so an
         // error after it would drop the chair's line. Only a waiting ring has a result to report.
         let chair = match proof {
@@ -111,15 +150,20 @@ impl Bus<'_> {
         if let Some(pane) = swarm::store::pane_of(self.conn, session_id, agent_id)? {
             lines.extend(self.rering_if_due(agent_id, &pane, Proof::Wait)?);
         }
+
         for (child, pane) in swarm::store::live_children(self.conn, session_id, agent_id)? {
             if self.adapter()?.has_pane(&pane)? {
                 lines.extend(self.rering_if_due(&child, &pane, Proof::Wait)?);
-            } else {
-                Bus::named(self.conn, self.root, &adapter_name, session_id)
-                    .report_dead(&child, &format!("agent {child} died without a summary"))?;
+            } else if Bus::named(self.conn, self.root, &adapter_name, session_id).report_dead_at(
+                &child,
+                &pane,
+                false,
+                || Ok(format!("agent {child} died without a summary")),
+            )? {
                 lines.push(format!("dead {child}"));
             }
         }
+
         self.settle_rings(Proof::Wait, lines)?;
         // A report rings the chair, so like the listing's it waits for a pass that reads the chair idle.
         if chair_idle(self.conn, self.adapter()?, session_id)? {
@@ -357,7 +401,7 @@ mod tests {
 
         assert!(
             Bus::named(&mut connection, &root, "fake", &session)
-                .report_dead(CODER, "dead")
+                .report_dead_at(CODER, "%2", false, || Ok("dead".into()))
                 .is_err()
         );
         assert_eq!(

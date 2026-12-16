@@ -36,14 +36,14 @@ mod usage_limit;
 pub use classify::{failure_detail, read_pane, screen_state};
 pub use codex_question::codex_reply;
 pub use composer::{
-    QueuedMessage, agy_composer, claude_composer, codex_composer, codex_input_ready, composer,
-    holds, pi_composer, pi_queue, queue, reads_composer,
+    QueuedMessage, agy_composer, claude_composer, codex_composer, codex_holds_draft,
+    codex_input_ready, composer, holds, pi_composer, pi_queue, queue, reads_composer,
 };
 pub use live::turn_text;
 pub(crate) use log_prompt::log_tail;
 pub use log_prompt::{agent_prompt, question_open};
 pub use pi_prompt::pi_input_text;
-pub use prompt::{Prompt, prompt, whole_prompt};
+pub use prompt::{Prompt, codex_hook_review_open, codex_question_open, prompt, whole_prompt};
 pub use screen_prompt::{screen_prompt, waits_on_owner};
 pub use usage_limit::{UsageLimit, usage_limit};
 
@@ -60,6 +60,10 @@ pub fn screen_gap(provider: Option<Provider>, screen: &AgentState) -> bool {
     )
 }
 
+fn within_send_hold(sent_at: Option<i64>, now: i64) -> bool {
+    sent_at.is_some_and(|sent| now - sent < SEND_HOLD_S)
+}
+
 /// Whether a send at `sent_at` shows the agent as working now: no report came after it, it is
 /// younger than `SEND_HOLD_S`, and the screen shows the idle prompt or nothing. A question or a
 /// failure on the screen still shows at once.
@@ -69,11 +73,42 @@ pub fn held_by_send(
     screen: Option<&AgentState>,
     now: i64,
 ) -> bool {
-    sent_at.is_some_and(|sent| {
-        now - sent < SEND_HOLD_S
-            && state_at.is_none_or(|at| at < sent)
-            && screen.is_none_or(|screen| screen == &AgentState::Idle)
-    })
+    sent_at > state_at
+        && within_send_hold(sent_at, now)
+        && screen.is_none_or(|screen| screen == &AgentState::Idle)
+}
+
+/// Override the normal listing only for a switch, which can close the pane.
+/// A retry needs time to replace the old prompt, failure or quota warning, even when
+/// the send and the report share a Unix second. Claude can show a limit as working.
+pub fn switch_state_override(
+    state: Option<&AgentState>,
+    state_at: Option<i64>,
+    source: Option<Source>,
+    sent_at: Option<i64>,
+    screen: Option<&AgentState>,
+    has_limit: bool,
+    now: i64,
+) -> Option<AgentState> {
+    // A poll can timestamp an old warning after the send. Only a newer hook or host
+    // report can end the hold early.
+    if within_send_hold(sent_at, now)
+        && (!is_own_report(source) || sent_at >= state_at)
+        && (has_limit || matches!(screen, Some(AgentState::Idle | AgentState::Failed(_))))
+    {
+        return Some(AgentState::Working);
+    }
+
+    // A missed working hook can leave a previous failure in the store. After a newer
+    // send, an idle prompt alone must not let that failure bypass the transcript check.
+    if has_limit || !matches!(state, Some(AgentState::Failed(_))) {
+        return None;
+    }
+    match screen {
+        Some(AgentState::Failed(_)) => None,
+        Some(AgentState::Idle) => (sent_at > state_at).then_some(AgentState::Idle),
+        _ => Some(AgentState::Working),
+    }
 }
 
 // A host report has the same authority as a hook (ADR 0070).
@@ -144,6 +179,8 @@ mod classify_tests;
 mod composer_tests;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod prompt_boundary_tests;
 #[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import type { FlowStepResult, SetupPrefill, SetupStep } from "../core/flow";
@@ -6,6 +6,10 @@ import { copyText } from "./copy";
 import { dataText } from "./flow-rows";
 import { ErrorLine, Frame, Label } from "./lifecycle-shared";
 import { Toggle } from "./settings-shared";
+
+export function splitCsv(raw: string): string[] {
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
 
 export type SubmitFn = (body: SetupStep) => Promise<{ error: string | null; result?: FlowStepResult }>;
 export type StepProps = {
@@ -34,24 +38,31 @@ export function StepBox({ n, title, children }: { n: number; title: string; chil
   </div>;
 }
 
-export function Field({ label, value, placeholder, disabled, type, onChange }: {
+export function Field({ label, value, placeholder, disabled, type, name, ref, error, onChange }: {
   label: string; value: string; placeholder?: string; disabled: boolean; type?: string;
+  name?: string; ref?: Ref<HTMLInputElement>; error?: string;
   onChange: (next: string) => void;
 }) {
-  return <Label text={label}>
-    <Input type={type} value={value} placeholder={placeholder} disabled={disabled}
-      className="[@media(pointer:coarse)]:text-[16px]"
-      autoComplete="off" spellCheck={false} onChange={(e) => onChange(e.target.value)} />
-  </Label>;
+  const errorId = useId();
+
+  return <div className="grid content-start gap-1">
+    <Label text={label}>
+      <Input ref={ref} name={name} type={type} value={value} placeholder={placeholder} disabled={disabled}
+        aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined}
+        autoFocus={!!error} className="[@media(pointer:coarse)]:text-[16px]"
+        autoComplete="off" spellCheck={false} onChange={(e) => onChange(e.target.value)} />
+    </Label>
+    {error && <p id={errorId} role="alert" className="text-xs text-failed">{error}</p>}
+  </div>;
 }
 
 export function SwitchRow({ label, checked, disabled, testid, onChange }: {
   label: string; checked: boolean; disabled: boolean; testid: string; onChange: (next: boolean) => void;
 }) {
-  return <div className="flex items-center justify-between gap-3 py-0.5 text-sm text-foreground">
+  return <label className="flex items-center justify-between gap-3 py-0.5 text-sm text-foreground">
     <span>{label}</span>
     <Toggle label={label} checked={checked} disabled={disabled} testid={testid} onChange={onChange} />
-  </div>;
+  </label>;
 }
 
 export function SaveFooter({ busy, onClose, onSave }: {

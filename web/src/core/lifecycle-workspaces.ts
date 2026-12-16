@@ -50,7 +50,9 @@ export async function deleteWorkspace(app: App, workspace: string) {
   const found = await impact(app, workspace);
   if (!found) return;
   if (!found.canDelete) return app.notice(found.deleteBlocker ?? "This worktree cannot be removed.", true);
-  const lines = [`Remove the worktree folder at ${workspace}? The branch stays, so a new chat on Existing branch can reopen it. Git refuses uncommitted changes or unpushed commits.`];
+  const lines = [
+    `Remove the worktree folder at ${workspace}? You can reopen a local branch with Existing branch. A detached worktree has no local branch to reopen. Swarm checks for uncommitted changes and unpushed commits.`,
+  ];
   if (found.confirmationRequired) lines.push(`${plural(found.liveAgents, "agent", false)} still running. Removing stops them before the folder goes.`);
   if (found.ignoredCount) lines.push(`${plural(found.ignoredCount, "ignored file", false)} will be deleted too, such as ${found.firstIgnoredPath}.`);
   if (found.deleteBlocker) lines.push(found.deleteBlocker);

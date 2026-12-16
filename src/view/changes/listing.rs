@@ -1,6 +1,9 @@
 // List local and branch changes with line counts.
 use super::*;
-use crate::view::fields::{LineTotals, MAX_SAFE_JSON_INTEGER};
+use crate::view::{
+    fields::{LineTotals, MAX_SAFE_JSON_INTEGER},
+    tree::Checkout,
+};
 pub fn list(root: &str, mode: &Mode, base: Option<&str>) -> Result<Value> {
     list_with(&ReadCommands::new(root), mode, base)
 }
@@ -113,22 +116,24 @@ pub(super) fn comparison_refs(read: &ReadCommands<'_>) -> Result<String> {
 
 pub(in crate::view) fn branch_totals(
     root: &str,
-    branch: &str,
+    checkout: &Checkout,
     deadline: Instant,
 ) -> Option<LineTotals> {
     let mut read = ReadCommands::new(root);
     read.deadline = read.deadline.min(deadline);
     let before = identity(&read, None).ok()?;
-    if before["branch"] != branch {
+    let branch = before["branch"].as_str();
+    if discovery::checkout(root, branch.unwrap_or_default()).as_ref() != Some(checkout) {
         return None;
     }
 
     let refs = comparison_refs(&read).ok()?;
-    let own = format!("refs/heads/{branch}");
+    let own = branch.map(|name| format!("refs/heads/{name}"));
     let names = || {
         refs.lines()
             .filter_map(|line| line.split_once('\t').map(|(name, _)| name))
     };
+
     // Match the Changes pane's defaultBase order, not its current user selection.
     let base = [
         "refs/remotes/origin/HEAD",
@@ -138,8 +143,8 @@ pub(in crate::view) fn branch_totals(
         "refs/heads/master",
     ]
     .into_iter()
-    .find(|name| *name != own && names().any(|r| r == *name))
-    .or_else(|| names().find(|r| *r != own))?;
+    .find(|name| Some(*name) != own.as_deref() && names().any(|r| r == *name))
+    .or_else(|| names().find(|r| Some(*r) != own.as_deref()))?;
 
     let pair = compare_to(&read, &refs, base, &before).ok()?.pair;
     let counts = stats(&diff(&read, "branch", &pair, &["--numstat", "-z"], None).ok()?).ok()?;

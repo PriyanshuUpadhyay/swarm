@@ -14,7 +14,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from flow_slack import slack_message_page
+
+if TYPE_CHECKING:
+    from bridge import Bridge
 
 SIGNATURE_TOLERANCE_SECS = 300
 HTTP_TIMEOUT_SECS = 20
@@ -28,6 +33,7 @@ REPLY_PREFIX = "[Flow]"
 SKIP_MARKER = "ACTION: SKIP"
 SOURCE_GITHUB_PR = "github_pr"
 SOURCE_SLACK_MENTION = "slack_mention"
+SOURCE_SLACK_MONITOR = "slack_monitor"
 SOURCE_LINEAR = "linear"
 
 # Wire state words emitted by Swarm's AgentState::as_sql (src/agent_state.rs).
@@ -136,14 +142,35 @@ def extract_references(text: str, repo: str = "") -> tuple[list[str], list[int]]
             linear_keys.append(key)
 
     pr_nums: list[int] = []
-    url_matches = (
-        re.findall(rf"github\.com/{re.escape(repo)}/pull/(\d+)", text) if repo else []
-    )
+    url_matches = []
+    if repo:
+        # Slack wraps links in <url|label>. Do not match another URL's host or path suffix.
+        pattern = (
+            rf"(?:^|[\s<])\(?(?:https?://)?github\.com/{re.escape(repo)}/pull/([1-9][0-9]*)"
+            r"(?=$|[\s?#|>]|[).,;:!](?:\s|$))"
+        )
+        url_matches = re.findall(pattern, text, re.IGNORECASE | re.ASCII)
+
     for raw in url_matches + GH_PR_HASH_RE.findall(text):
         num = int(raw)
         if num not in pr_nums:
             pr_nums.append(num)
     return linear_keys[:3], pr_nums[:3]
+
+
+def fresh_config(bridge: Bridge) -> dict[str, Any]:
+    """Read current permissions without falling back to stale settings on a read error."""
+    if bridge.config_path is None:
+        return bridge.config
+    cfg = json.loads(bridge.config_path.read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict) or any(not isinstance(cfg.get(k, {}), dict) for k in ("monitor", "slack")):
+        raise ValueError("Invalid Slack or monitor settings")
+    return cfg
+
+
+def draft_dm_channel(slack_cfg: dict[str, Any]) -> str | None:
+    draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "").strip()
+    return draft_dm if draft_dm.startswith("D") else None
 
 
 def slack_permalink(workspace_url: str, channel: str, ts: str) -> str:
@@ -237,12 +264,6 @@ def _composio_data(res: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _slack_messages(res: Any) -> list[dict[str, Any]]:
-    data = res.get("data") if isinstance(res, dict) else None
-    msgs = data.get("messages") if isinstance(data, dict) else None
-    return msgs if isinstance(msgs, list) else []
-
-
 class SwarmClient:
     def __init__(self, base_url: str, token_path: str) -> None:
         self.base_url = base_url.rstrip("/")
@@ -260,7 +281,7 @@ class SwarmClient:
     ) -> Any:
         token = self._read_token()
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {"Authorization": f"Bearer {token}", "X-Swarm-Send-Unconfirmed": "1"}
         if data is not None:
             headers["Content-Type"] = "application/json"
 
@@ -276,8 +297,8 @@ class SwarmClient:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-            raise RuntimeError(f"swarm {method} {path} returned HTTP {exc.code}: {detail}") from exc
+            exc.close()
+            raise
 
     def begin_chat(
         self,
@@ -309,34 +330,13 @@ class SwarmClient:
         res = self._req("GET", "/api/snapshot")
         return res if isinstance(res, dict) else {}
 
-    def get_flow(self) -> dict[str, Any]:
-        res = self._req("GET", "/api/flow")
-        return res if isinstance(res, dict) else {}
-
-    def get_tree(self) -> dict[str, Any]:
-        res = self._req("GET", "/api/tree")
-        return res if isinstance(res, dict) else {}
-
-    def list_archived_sessions(self) -> list[dict[str, Any]]:
-        try:
-            res = self._req("GET", "/api/sessions/archived")
-        except ValueError as exc:
-            raise RuntimeError("invalid archived sessions response") from exc
-        sessions = res.get("sessions") if isinstance(res, dict) else None
-        if not isinstance(sessions, list) or not all(isinstance(s, dict) for s in sessions):
-            raise RuntimeError("invalid archived sessions response")
-        return sessions
-
-    def send_message(self, session_id: str, text: str, *, flow_followup: bool = False) -> None:
-        payload = {"session": session_id, "agent": "orchestrator", "text": text}
-        if flow_followup:
-            payload["flow_followup"] = True
+    def send_message(self, session_id: str, text: str) -> None:
+        payload = {"session": session_id, "agent": "orchestrator", "text": text, "flow_followup": True}
         self._req("POST", "/api/chat/send", payload, timeout=SEND_TIMEOUT_SECS)
 
-    def resume_chat(self, session_id: str, *, flow_archived: bool | None = None) -> dict[str, Any]:
-        body: dict[str, Any] = {"session": session_id}
-        if flow_archived is not None:
-            body["flow_archived"] = flow_archived
+    def resume_chat(self, session_id: str, *, flow_archived: bool = False) -> dict[str, Any]:
+        # Omitting flow_archived would select a manual restart.
+        body = {"session": session_id, "flow_archived": flow_archived}
         res = self._req("POST", "/api/chat/resume", body, timeout=RESUME_TIMEOUT_SECS)
         return res if isinstance(res, dict) else {}
 
@@ -348,14 +348,8 @@ class SwarmClient:
         older = bool(page.get("older_cursor") or page.get("start_offset"))
         return (rows if isinstance(rows, list) else []), older
 
-    def last_assistant_text(self, session_id: str, *, prior: bool = False) -> str:
-        try:
-            rows, _ = self.get_rows(session_id, tail=60)
-        except RuntimeError as exc:
-            cause = exc.__cause__
-            if prior and isinstance(cause, urllib.error.HTTPError) and cause.code == 404:
-                return ""
-            raise
+    def last_assistant_text(self, session_id: str) -> str:
+        rows, _ = self.get_rows(session_id, tail=60)
         for row in reversed(rows):
             body = row.get("body")
             if isinstance(body, dict) and body.get("kind") == "assistant":
@@ -395,10 +389,11 @@ class ComposioClient:
             payload["thread_ts"] = thread_ts
 
         res = self.execute("SLACK_SEND_MESSAGE", payload)
-        data = res.get("data") if isinstance(res, dict) else None
-        if isinstance(data, dict):
-            return data.get("ts") or (data.get("message") or {}).get("ts")
-        return None
+        data = _composio_data(res)
+        ts = data.get("ts") or (data.get("message") or {}).get("ts")
+        if thread_ts and not ts:
+            raise RuntimeError("SLACK_SEND_MESSAGE returned no message ts")
+        return str(ts) if ts else None
 
     def fetch_slack_channel_name(self, channel: str) -> str:
         try:
@@ -410,19 +405,40 @@ class ComposioClient:
             LOG.exception("slack channel name lookup failed for %s", channel)
             return channel
 
-    def fetch_slack_thread(self, channel: str, root_ts: str, limit: int = 25) -> list[dict[str, Any]]:
-        res = self.execute(
-            "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION",
-            {"channel": channel, "ts": root_ts, "limit": limit},
-        )
-        return _slack_messages(res)
+    def fetch_slack_thread_page(
+        self, channel: str, root_ts: str, limit: int = 25, *, cursor: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        payload: dict[str, Any] = {"channel": channel, "ts": root_ts, "limit": limit}
+        if cursor:
+            payload["cursor"] = cursor
+
+        res = self.execute("SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION", payload)
+        return slack_message_page(_composio_data(res), "thread")
+
+    def fetch_slack_history_page(
+        self,
+        channel: str,
+        limit: int = 20,
+        *,
+        oldest: str | None = None,
+        latest: str | None = None,
+        cursor: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        payload: dict[str, Any] = {"channel": channel, "limit": limit}
+        if oldest:
+            payload["oldest"] = oldest
+        if latest:
+            payload["latest"] = latest
+
+        if cursor:
+            payload["cursor"] = cursor
+
+        res = self.execute("SLACK_FETCH_CONVERSATION_HISTORY", payload)
+        return slack_message_page(_composio_data(res), "history")
 
     def fetch_slack_history(self, channel: str, limit: int = 8) -> list[dict[str, Any]]:
-        res = self.execute(
-            "SLACK_FETCH_CONVERSATION_HISTORY",
-            {"channel": channel, "limit": limit},
-        )
-        return _slack_messages(res)
+        msgs, _ = self.fetch_slack_history_page(channel, limit=limit)
+        return msgs
 
     def fetch_linear_issue_by_key(self, identifier: str) -> dict[str, Any] | None:
         m = re.match(r"^([A-Z0-9]+)-(\d+)$", identifier)
@@ -486,64 +502,3 @@ class ComposioClient:
                 break
 
         return collected, has_more
-
-
-class GitHubClient:
-    def __init__(self, gh_bin: str, repo: str, base_branch: str) -> None:
-        self.gh_bin = gh_bin
-        self.repo = repo
-        self.base_branch = base_branch
-
-    def _run_gh(self, args: list[str]) -> str:
-        proc = subprocess.run(
-            [self.gh_bin, *args],
-            capture_output=True,
-            text=True,
-            timeout=SUBPROCESS_TIMEOUT_SECS,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"gh {' '.join(args[:3])} failed ({proc.returncode}): {proc.stderr.strip()[:240]}"
-            )
-        return proc.stdout
-
-    def list_my_prs(self, review_requested: bool, assigned: bool) -> list[dict[str, Any]]:
-        if not self.repo:
-            return []
-
-        fields = "number,title,url,author,baseRefName,headRefName,headRefOid,updatedAt,body,isDraft"
-        by_num: dict[int, dict[str, Any]] = {}
-        queries: list[tuple[str, str]] = []
-        if review_requested:
-            queries.append(("review_requested", "review-requested:@me is:open"))
-        if assigned:
-            queries.append(("assigned", "assignee:@me is:open"))
-
-        for reason, search in queries:
-            out = self._run_gh([
-                "pr", "list", "--repo", self.repo, "--search", search,
-                "--limit", "20", "--json", fields,
-            ])
-            for pr in json.loads(out or "[]"):
-                num = int(pr["number"])
-                if num in by_num:
-                    by_num[num].setdefault("_reasons", []).append(reason)
-                else:
-                    pr["_reasons"] = [reason]
-                    by_num[num] = pr
-
-        return list(by_num.values())
-
-    def view_pr(self, number: int) -> tuple[dict[str, Any] | None, str | None]:
-        if not self.repo:
-            return None, "github.repo not configured"
-
-        try:
-            out = self._run_gh([
-                "pr", "view", str(number), "--repo", self.repo,
-                "--json", "number,title,state,url,author,baseRefName,headRefName,body",
-            ])
-            return json.loads(out), None
-        except (RuntimeError, subprocess.TimeoutExpired, ValueError, OSError) as exc:
-            LOG.warning("gh pr view #%d failed: %s", number, exc)
-            return None, str(exc)

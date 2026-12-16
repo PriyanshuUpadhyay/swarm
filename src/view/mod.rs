@@ -9,6 +9,7 @@ pub mod github;
 pub mod handoff;
 pub mod lifecycle;
 pub mod navigation;
+pub mod pr_meta;
 mod preview;
 pub mod queue;
 mod sidebar;

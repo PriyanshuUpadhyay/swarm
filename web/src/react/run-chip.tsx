@@ -3,7 +3,7 @@
 import { ChevronDownIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { App } from "../core/app";
-import { accountCli, accountColor, canStopRun, cliName, outcomeText, runLabel, runTip, savedCarry, switchOutcome, type AgentInput, type Run } from "../core/composer";
+import { accountCli, accountColor, cliName, handoffCarry, outcomeText, runActive, runLabel, runTip, savedCarry, switchOutcome, type AgentInput, type Run } from "../core/composer";
 import { isSettled } from "../core/lifecycle-state";
 import { Button } from "../components/ui/button";
 import { CliMark } from "./cli-mark";
@@ -170,10 +170,11 @@ function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string
   const help = (proposed: Run) => {
     const { label } = runModel(catalog, proposed);
     const outcome = switchOutcome(current, proposed);
+    const carry = switching && handoff.carry === "file" ? "file" : handoffCarry(chair, saved, limit);
     return busy && limit ? "This limit no longer allows a switch."
       : busy ? (pending ? `The agent is working. ${pending.model} does not apply until you confirm after the turn.` : "The agent is working. A pick does not apply now.")
       : ended ? (outcome === "handoff" ? `Resume: ${outcomeText(outcome, current, proposed, app.life.endedRunCarry(sessionId, proposed.provider), label)}` : "A pick sets the run. Resume opens the same chat.")
-      : outcome !== "none" ? outcomeText(outcome, current, proposed, limit ? "file" : saved, label)
+      : outcome !== "none" ? outcomeText(outcome, current, proposed, carry, label)
       : "A pick applies now. The next reply may read the whole chat once, so it costs more.";
   };
 
@@ -185,7 +186,7 @@ function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string
         <div className="flex items-center justify-between gap-2">
           <span role="status" className="sr-only">{help(draft)}</span>
           <span aria-hidden data-testid="run-outcome" className="min-h-[3lh] min-w-0 break-words">{help(preview ?? draft)}</span>
-          {!ended && canStopRun(chair, limit) && <StopRun app={app} sessionId={sessionId} />}
+          {!ended && runActive(chair) && <StopRun app={app} sessionId={sessionId} />}
         </div>
         {/* cancelSwitch posts a refusal as an app notice. */}
         {switching && <Button className="justify-self-end" type="button" size="sm" variant="outline" data-testid="run-cancel" disabled={!handoff?.canCancel} onClick={() => void app.life.cancelSwitch(sessionId)}>Cancel switch</Button>}

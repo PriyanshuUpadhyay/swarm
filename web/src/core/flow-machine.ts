@@ -1,4 +1,4 @@
-// Entry point for the Flow 5-stage state-machine model shared by list (1B/2A/3A/4A) and canvas (5A/6A).
+// Entry point for the Flow 4-stage state-machine model shared by list and canvas.
 
 import type { Snapshot } from "./api";
 import {
@@ -7,30 +7,21 @@ import {
   itemsTotal,
   pendingCount,
   pendingStatusMeta,
-  sentCount,
   sourceLabel,
   type FlowEvent,
   type FlowPendingEvent,
-  type FlowSentEvent,
   type FlowSnapshot,
 } from "./flow";
-import { buildChatDecisionRow, buildLeadDecisionRow } from "./flow-machine-rows";
+import { buildChatDecisionRow, buildRuleDecisionRow } from "./flow-machine-rows";
 import {
-  isIntakeDisposition,
-  isLeadDecisionDisposition,
   itemKeyOfEvent,
-  LEAD_BRANCHES,
-  leadChairLiveStatus,
-  matchedKeysOfEvent,
   stageNode,
   trackFromStages,
-  triggerKeyOf,
   type DecisionCounts,
   type DecisionMachineRow,
   type FlowMachineModel,
-  type LeadChairLiveStatus,
   type PendingMachineRow,
-  type PreLeadExitRow,
+  type PreRuleExitRow,
   type StageNodeInfo,
   type StageState,
   type StageTrack,
@@ -38,166 +29,90 @@ import {
 
 export * from "./flow-machine-types";
 
-const BRANCH_COUNT_LABEL = `${LEAD_BRANCHES.length} possible outcomes`;
-const PRE_LEAD_EXIT_TRACK: StageTrack = ["ended", "bypass", "bypass", "bypass", "bypass"];
+const PRE_RULE_EXIT_TRACK: StageTrack = ["ended", "bypass", "bypass", "bypass"];
 
-type QueueRowSpec = Pick<
-  PendingMachineRow,
-  "kind" | "stalled" | "canDismiss" | "eventKey" | "itemKey" | "source" | "title" | "badge" | "glyphStatus" | "detail" | "timestampUnixSecs"
-> & {
-  eventConnector: string;
-  leadState: StageState;
-  leadHeadline: string;
-  leadDetail: string;
-  leadConnector: string;
-  decisionHeadline: string;
-  chatDetail: string;
-};
+function buildPendingRow(
+  ev: FlowPendingEvent,
+  linked: FlowEvent[],
+  nowUnixSecs: number,
+  paused: boolean,
+): PendingMachineRow {
+  const meta = pendingStatusMeta(ev.status);
+  const isDebouncing = ev.status === "debouncing";
+  const isDispatching = ev.status === "dispatching";
+  const uncertain = ev.status === "uncertain";
+  const waitSecs = Math.max(0, ev.ready_after_unix_secs - nowUnixSecs);
 
-function buildQueueRow(spec: QueueRowSpec, linked: FlowEvent[]): PendingMachineRow {
+  let rulesState: StageState;
+  let detail: string;
+  let rulesDetail: string;
+  let eventConnector: string;
+  let rulesConnector: string;
+
+  if (uncertain) {
+    rulesState = "waiting";
+    detail = "Check Swarm before dismissing. No automatic retry.";
+    rulesDetail = "No automatic retry";
+    eventConnector = "check";
+    rulesConnector = "hold";
+
+  } else if (isDispatching) {
+    rulesState = "working";
+    detail = "Dispatching via deterministic rules";
+    rulesDetail = "Evaluating rules and starting chat";
+    eventConnector = "dispatch";
+    rulesConnector = "run";
+
+  } else if (isDebouncing) {
+    rulesState = paused ? "waiting" : "working";
+    const windowText = waitSecs > 0 ? `${waitSecs}s remaining` : "ready on next tick";
+    detail = paused ? "Held while Flow is paused" : `Debouncing rapid updates (${windowText})`;
+    rulesDetail = paused ? "Paused" : `Debounce window · ${windowText}`;
+    eventConnector = "debounce";
+    rulesConnector = "wait";
+
+  } else {
+    rulesState = "waiting";
+    detail = paused ? "Held while Flow is paused" : "Waiting for dispatch";
+    rulesDetail = detail;
+    eventConnector = "queue";
+    rulesConnector = "wait";
+  }
+
   const stages: StageNodeInfo[] = [
-    stageNode(1, "done", sourceLabel(spec.source), spec.itemKey, { connectorLabel: spec.eventConnector }),
-    stageNode(2, spec.leadState, spec.leadHeadline, spec.leadDetail, { connectorLabel: spec.leadConnector }),
-    stageNode(3, "todo", spec.decisionHeadline, BRANCH_COUNT_LABEL, { branches: LEAD_BRANCHES }),
-    stageNode(4, "todo", "Not started", spec.chatDetail),
-    stageNode(5, "todo", "Not started", "Self-DM / Draft PR"),
+    stageNode(1, "done", sourceLabel(ev.source), ev.item_key, { connectorLabel: eventConnector }),
+    stageNode(2, rulesState, meta.label, rulesDetail, { connectorLabel: rulesConnector }),
+    uncertain ? stageNode(3, "waiting", "Unconfirmed", "Check Swarm") : stageNode(3, "todo", "Not started", "Spawns or follows up chat"),
+    uncertain ? stageNode(4, "waiting", "Unconfirmed", "Check Swarm") : stageNode(4, "todo", "Not started", "Slack reply / Draft PR"),
   ];
 
   return {
-    id: `${spec.kind}:${spec.eventKey}`,
-    eventKey: spec.eventKey,
-    kind: spec.kind,
-    stalled: spec.stalled,
-    canDismiss: spec.canDismiss,
-    itemKey: spec.itemKey,
-    source: spec.source,
-    title: spec.title || spec.itemKey,
-    badge: spec.badge,
-    glyphStatus: spec.glyphStatus,
-    detail: spec.detail,
-    timestampUnixSecs: spec.timestampUnixSecs,
+    id: `pending:${ev.event_key}`,
+    eventKey: ev.event_key,
+    status: ev.status,
+    canDismiss: !isDispatching,
+    itemKey: ev.item_key,
+    source: ev.source,
+    title: ev.title || ev.item_key,
+    badge: meta.label,
+    glyphStatus: paused && isDebouncing ? "blocked" : meta.status,
+    detail,
+    timestampUnixSecs: ev.created_unix_secs,
     track: trackFromStages(stages),
     stages,
     linkedEvents: linked,
   };
 }
 
-function buildPendingRow(ev: FlowPendingEvent, linked: FlowEvent[]): PendingMachineRow {
-  const meta = pendingStatusMeta(ev.status);
-  const isStarting = ev.status === "starting";
-
-  return buildQueueRow({
-    kind: "pending",
-    stalled: false,
-    canDismiss: !isStarting,
-    eventKey: ev.event_key,
-    itemKey: ev.item_key,
-    source: ev.source,
-    title: ev.title,
-    badge: meta.label,
-    glyphStatus: meta.status,
-    detail: isStarting ? "Starting Flow Lead session" : "pending in lead_queue · waiting for Lead turn",
-    timestampUnixSecs: ev.created_unix_secs,
-    eventConnector: "queue",
-    leadState: isStarting ? "working" : "waiting",
-    leadHeadline: meta.label,
-    leadDetail: isStarting ? "Starting Flow Lead chat" : "Pending in lead_queue",
-    leadConnector: "",
-    decisionHeadline: "Waiting for Lead",
-    chatDetail: "Starts after decision",
-  }, linked);
-}
-
-function buildSentRow(
-  ev: FlowSentEvent,
-  linked: FlowEvent[],
-  paused: boolean,
-  leadStatus: LeadChairLiveStatus,
-): PendingMachineRow {
-  const timestampUnixSecs = ev.delivered_unix_secs ?? ev.created_unix_secs;
-
-  if (leadStatus === "blocked") {
-    return buildQueueRow({
-      kind: "sent",
-      stalled: false,
-      canDismiss: true,
-      eventKey: ev.event_key,
-      itemKey: ev.item_key,
-      source: ev.source,
-      title: ev.title,
-      badge: "Lead needs input",
-      glyphStatus: "blocked",
-      detail: "sent_to_lead · Lead waiting for input",
-      timestampUnixSecs,
-      eventConnector: "sent",
-      leadState: "waiting",
-      leadHeadline: "Lead needs input",
-      leadDetail: "Waiting for your answer in Lead chat",
-      leadConnector: "decide",
-      decisionHeadline: "Waiting for Lead",
-      chatDetail: "Spawns or follows up",
-    }, linked);
-  }
-
-  if (leadStatus === "idle" && ev.stale === true) {
-    return buildQueueRow({
-      kind: "sent",
-      stalled: true,
-      canDismiss: true,
-      eventKey: ev.event_key,
-      itemKey: ev.item_key,
-      source: ev.source,
-      title: ev.title,
-      badge: "No decision",
-      glyphStatus: "blocked",
-      detail: paused
-        ? "Flow paused · Lead idle without a decision"
-        : "Lead idle without a decision · resend or dismiss",
-      timestampUnixSecs,
-      eventConnector: "sent",
-      leadState: "waiting",
-      leadHeadline: "No decision recorded",
-      leadDetail: paused ? "Lead idle while paused" : "Lead idle · resend or dismiss",
-      leadConnector: "retry?",
-      decisionHeadline: "Not recorded",
-      chatDetail: "Resend to Lead or dismiss",
-    }, linked);
-  }
-
-  return buildQueueRow({
-    kind: "sent",
-    stalled: false,
-    canDismiss: true,
-    eventKey: ev.event_key,
-    itemKey: ev.item_key,
-    source: ev.source,
-    title: ev.title,
-    badge: "Sent to Lead",
-    glyphStatus: "working",
-    detail: "sent_to_lead · awaiting Lead decision",
-    timestampUnixSecs,
-    eventConnector: "sent",
-    leadState: "working",
-    leadHeadline: "Sent to Lead",
-    leadDetail: "Awaiting Lead decision",
-    leadConnector: "decide",
-    decisionHeadline: "Awaiting Lead…",
-    chatDetail: "Spawns or follows up",
-  }, linked);
-}
-
 function makeExit(
   ev: FlowEvent,
   badge: string,
-  glyphStatus: PreLeadExitRow["glyphStatus"],
+  glyphStatus: PreRuleExitRow["glyphStatus"],
   detail: string,
   track: StageTrack,
-  canResend = false,
-): PreLeadExitRow {
+): PreRuleExitRow {
   return {
     id: `exit:${ev.event_key}`,
-    eventKey: ev.event_key,
-    canResend,
     source: ev.source,
     title: ev.title ?? ev.item_key ?? ev.event_key,
     badge,
@@ -208,119 +123,35 @@ function makeExit(
   };
 }
 
-function buildPreLeadExit(ev: FlowEvent): PreLeadExitRow | null {
+function buildPreRuleExit(ev: FlowEvent): PreRuleExitRow | null {
   switch (ev.disposition) {
     case "intake_failed":
-      return makeExit(ev, "Intake failed", "error", "Failed at Event intake", ["failed", "todo", "todo", "todo", "todo"]);
+      return makeExit(ev, "Intake failed", "error", "Failed at Event intake", ["failed", "todo", "todo", "todo"]);
+
+    case "dispatch_failed":
+      return makeExit(ev, "Dispatch failed", "error", "Check the bridge log in ~/Library/Logs/swarm-flow/", ["done", "failed", "todo", "todo"]);
 
     case "lead_failed":
-      return makeExit(ev, "Lead failed", "error", "Failed at Lead · start or send attempts exhausted", ["done", "failed", "todo", "todo", "todo"], true);
+      return makeExit(ev, "Delivery failed", "error", "Could not send for routing (legacy)", ["done", "failed", "todo", "todo"]);
+
+    case "rule_superseded":
+      return makeExit(ev, "Superseded", "ended", "This update is no longer pending", ["done", "ended", "bypass", "bypass"]);
 
     case "dismissed":
-      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Dismissed from Lead queue", PRE_LEAD_EXIT_TRACK, true);
+      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Dismissed from dispatch queue", PRE_RULE_EXIT_TRACK);
 
     case "ignored_paused":
-      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Pre-Lead exit · arrived while Flow was paused", PRE_LEAD_EXIT_TRACK);
+      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Arrived while Flow was paused", PRE_RULE_EXIT_TRACK);
 
     case "seeded":
-      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Pre-Lead exit · existing head seeded without Lead", PRE_LEAD_EXIT_TRACK);
+      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Existing head seeded without chat", PRE_RULE_EXIT_TRACK);
 
     default:
       return null;
   }
 }
 
-function appendEvent(map: Map<string, FlowEvent[]>, key: string, ev: FlowEvent): void {
-  const list = map.get(key) ?? [];
-  list.push(ev);
-  map.set(key, list);
-}
-
-function pairTriggerIntakes(
-  intakes: readonly FlowEvent[],
-  decisions: readonly FlowEvent[],
-  matched: Map<string, FlowEvent[]>,
-): void {
-  let cursor = 0;
-
-  for (const dec of decisions) {
-    if (cursor < intakes.length && intakes[cursor].received_unix_secs <= dec.received_unix_secs) {
-      matched.set(dec.event_key, [intakes[cursor]]);
-      cursor += 1;
-    }
-  }
-}
-
-function applyServerMatches(
-  chronological: readonly FlowEvent[],
-  intakeByEventKey: ReadonlyMap<string, FlowEvent>,
-  matched: Map<string, FlowEvent[]>,
-): { claimed: Set<string>; matchedDecisions: Set<string> } {
-  const claimed = new Set<string>();
-  const matchedDecisions = new Set<string>();
-
-  for (const ev of chronological) {
-    if (!isLeadDecisionDisposition(ev.disposition)) continue;
-    const keys = matchedKeysOfEvent(ev);
-    if (keys.length === 0) continue;
-
-    matchedDecisions.add(ev.event_key);
-    const loaded: FlowEvent[] = [];
-
-    for (const k of keys) {
-      claimed.add(k);
-      const intake = intakeByEventKey.get(k);
-      if (intake) loaded.push(intake);
-    }
-
-    if (loaded.length > 0) matched.set(ev.event_key, loaded);
-  }
-
-  return { claimed, matchedDecisions };
-}
-
-function matchIntakeToDecisions(
-  chronological: readonly FlowEvent[],
-  unresolvedEventKeys: ReadonlySet<string>,
-): Map<string, FlowEvent[]> {
-  const intakeByEventKey = new Map<string, FlowEvent>();
-  const matched = new Map<string, FlowEvent[]>();
-
-  for (const ev of chronological) {
-    if (isIntakeDisposition(ev.disposition) && !unresolvedEventKeys.has(ev.event_key)) {
-      intakeByEventKey.set(ev.event_key, ev);
-    }
-  }
-
-  // Honor server-paired handoff keys first so decisions never steal newer intakes across the 100-event page boundary.
-  const { claimed, matchedDecisions } = applyServerMatches(chronological, intakeByEventKey, matched);
-  const intakeByKey = new Map<string, FlowEvent[]>();
-  const decisionsByTrigger = new Map<string, FlowEvent[]>();
-
-  for (const ev of chronological) {
-    const key = itemKeyOfEvent(ev);
-    if (key && intakeByEventKey.has(ev.event_key) && !claimed.has(ev.event_key)) {
-      appendEvent(intakeByKey, key, ev);
-    }
-
-    const triggerKey = triggerKeyOf(ev);
-    if (triggerKey && isLeadDecisionDisposition(ev.disposition) && !matchedDecisions.has(ev.event_key) && ev.matched_intake_key === undefined) {
-      appendEvent(decisionsByTrigger, triggerKey, ev);
-    }
-  }
-
-  // Fallback 1-to-1 chronological pairing only when server-side matched_intake_key is absent (e.g. legacy DB without lead_queue).
-  for (const [triggerKey, decisions] of decisionsByTrigger) {
-    pairTriggerIntakes(intakeByKey.get(triggerKey) ?? [], decisions, matched);
-  }
-
-  return matched;
-}
-
-function groupLinkedEvents(
-  events: readonly FlowEvent[],
-  unresolvedEventKeys: ReadonlySet<string>,
-): { byKey: Map<string, FlowEvent[]>; matchedIntake: Map<string, FlowEvent[]> } {
+function groupLinkedEvents(events: readonly FlowEvent[]): Map<string, FlowEvent[]> {
   const byKey = new Map<string, FlowEvent[]>();
   const chronological = [...events]
     .reverse()
@@ -328,72 +159,53 @@ function groupLinkedEvents(
 
   for (const ev of chronological) {
     const key = itemKeyOfEvent(ev);
-    if (key) appendEvent(byKey, key, ev);
+    if (!key) continue;
+    const list = byKey.get(key) ?? [];
+    list.push(ev.title ? ev : { ...ev, title: key });
+    byKey.set(key, list);
   }
 
-  const matchedIntake = matchIntakeToDecisions(chronological, unresolvedEventKeys);
-
-  // Pull every loaded matched intake record from triggerKey into the tracked thread when a cross-item follow-up links B -> A.
-  for (const ev of chronological) {
-    if (ev.disposition !== "lead_followup") continue;
-    const trackedKey = itemKeyOfEvent(ev);
-    const triggerKey = ev.trigger_key;
-    if (!trackedKey || !triggerKey || trackedKey === triggerKey) continue;
-
-    const intakes = matchedIntake.get(ev.event_key);
-    if (!intakes?.length) continue;
-
-    const target = byKey.get(trackedKey) ?? [];
-    const seen = new Set(target.map((e) => e.event_key));
-    const additions = intakes.filter((intake) => !seen.has(intake.event_key));
-    if (additions.length === 0) continue;
-
-    const merged = [...target, ...additions];
-    merged.sort((a, b) => a.received_unix_secs - b.received_unix_secs);
-    byKey.set(trackedKey, merged);
-  }
-
-  return { byKey, matchedIntake };
+  return byKey;
 }
 
 export function buildFlowMachine(
   snapshot: FlowSnapshot,
   swarmSnapshot: Snapshot | null,
 ): FlowMachineModel {
-  const unresolvedEventKeys = new Set([
-    ...snapshot.pending_events.map((ev) => ev.event_key),
-    ...snapshot.sent_events.map((ev) => ev.event_key),
-    ...snapshot.events.filter((ev) => ev.unresolved === true).map((ev) => ev.event_key),
-  ]);
-  const { byKey: eventsByItem, matchedIntake } = groupLinkedEvents(snapshot.events, unresolvedEventKeys);
-  const leadStatus = leadChairLiveStatus(snapshot.lead_session_id, swarmSnapshot);
+  const eventsByItem = groupLinkedEvents(snapshot.events);
 
-  const sentRows = snapshot.sent_events.map((ev) =>
-    buildSentRow(ev, eventsByItem.get(ev.item_key) ?? [], snapshot.paused, leadStatus),
+  const pendingRows: PendingMachineRow[] = snapshot.pending_events.map((ev) =>
+    buildPendingRow(ev, eventsByItem.get(ev.item_key) ?? [], snapshot.now_unix_secs, snapshot.paused),
   );
-  const pendingRows: PendingMachineRow[] = [
-    ...snapshot.pending_events.map((ev) => buildPendingRow(ev, eventsByItem.get(ev.item_key) ?? [])),
-    ...sentRows,
-  ];
-  const totalSent = sentCount(snapshot);
-  const stalledCount = leadStatus === "idle" ? snapshot.sent_stale_total : 0;
+  const pendingTotal = pendingCount(snapshot);
+  const debouncingCount = pendingTotal === pendingRows.length
+    ? pendingRows.filter((row) => row.status === "debouncing").length
+    : null;
 
-  const preLeadExits: PreLeadExitRow[] = [];
+  const preRuleExits: PreRuleExitRow[] = [];
+  const legacyRequests: FlowEvent[] = [];
   const decisionRows: DecisionMachineRow[] = [];
 
   for (const item of snapshot.items) {
-    decisionRows.push(buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot, matchedIntake));
+    decisionRows.push(buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot));
   }
 
   for (const ev of snapshot.events) {
-    const exit = buildPreLeadExit(ev);
-    if (exit) {
-      preLeadExits.push(exit);
+    if (ev.disposition === "queued_for_lead" || ev.disposition === "sent_to_lead" || ev.disposition === "lead_unconfirmed") {
+      legacyRequests.push(ev);
       continue;
     }
 
-    const key = itemKeyOfEvent(ev) ?? ev.event_key;
-    const row = buildLeadDecisionRow(ev, key, eventsByItem.get(key) ?? [ev], matchedIntake);
+    const exit = buildPreRuleExit(ev);
+    if (exit) {
+      preRuleExits.push(exit);
+      continue;
+    }
+
+    const key = itemKeyOfEvent(ev);
+    const event = key || ev.title ? ev : { ...ev, title: sourceLabel(ev.source) };
+    const linked = key ? eventsByItem.get(key) : undefined;
+    const row = buildRuleDecisionRow(event, key ?? ev.event_key, linked ?? [event]);
     if (row) decisionRows.push(row);
   }
 
@@ -411,14 +223,12 @@ export function buildFlowMachine(
 
   return {
     pendingRows,
-    preLeadExits,
+    preRuleExits,
+    legacyRequests,
     decisionRows,
     counts,
-    leadStatus,
-    pendingCount: pendingCount(snapshot),
-    sentCount: totalSent,
-    stalledCount,
-    sentCapped: snapshot.sent_capped,
+    pendingCount: pendingTotal,
+    debouncingCount,
     itemsTotal: itemsTotal(snapshot),
     eventsLoaded: snapshot.events.length,
     eventsTotal: eventsTotal(snapshot),

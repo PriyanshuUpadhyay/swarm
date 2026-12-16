@@ -53,8 +53,21 @@ macro_rules! isolated {
                 fs::write(root.join("bin/gh"), r#"#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/gh-calls"
 case "$1 $2" in
- 'repo view') printf '{"nameWithOwner":"example/project","parent":null}\n' ;;
- 'pr list') cat "$HOME/pr-list" ;;
+ 'repo view')
+   if [ "$3" = github.com/example/project ]; then
+     printf '{"nameWithOwner":"example/project","parent":{"owner":{"login":"parent"},"name":"project"}}\n'
+   else
+     printf '{"nameWithOwner":"%s","parent":null}\n' "${3#github.com/}"
+   fi ;;
+ 'pr list')
+   case "$4" in
+     github.com/example/project) cat "$HOME/pr-list" ;;
+     github.com/fork/project|github.com/parent/project)
+       owner=${4#github.com/}
+       file="$HOME/pr-${owner%/project}"
+       if [ -f "$file" ]; then cat "$file"; else printf '[]\n'; fi ;;
+     *) printf '[]\n' ;;
+   esac ;;
  'pr view') cat "$HOME/pr-view" ;;
  'issue list') printf '[{"number":7,"title":"Fix Sidebar","body":"Use less space","state":"OPEN"}]\n' ;;
  'issue view') printf '{"number":7,"title":"Fix Sidebar","body":"Use less space","state":"OPEN"}\n' ;;
@@ -238,5 +251,122 @@ isolated!(
         )
         .unwrap();
         assert!(choices::apply(&mut owner, &mut state, &tree, unknown, 100).is_err());
+    }
+);
+
+isolated!(named_review_tracks_origin_prs, |fixture| {
+    fixture.write("file.txt", "base\n");
+    fixture.commit();
+    fixture.git(&["switch", "-qc", "feature"]);
+    fixture.git(&["remote", "add", "fork", "https://github.com/fork/project"]);
+    fixture.git(&["config", "remote.pushDefault", "fork"]);
+    let head = fixture.git(&["rev-parse", "HEAD"]);
+
+    let request = |number: u64, repo: &str, target: &str, base: &str| {
+        json!({
+            "number": number, "title": "Feature", "state": "OPEN",
+            "updatedAt": format!("2026-12-14T00:00:{number}Z"),
+            "baseRefName": base, "baseRefOid": head, "headRefName": "feature", "headRefOid": head,
+            "headRepository": {"nameWithOwner": repo}, "statusCheckRollup": [],
+            "url": format!("https://github.com/{target}/pull/{number}")
+        })
+    };
+
+    let origin = "example/project";
+    let list = json!([
+        request(42, origin, origin, "main"),
+        request(43, origin, origin, "release"),
+        request(44, "fork/project", origin, "main")
+    ]);
+    let remote = request(45, origin, "fork/project", "main");
+    let newest = request(46, origin, "parent/project", "main");
+    fs::write(fixture.root.join("pr-list"), list.to_string()).unwrap();
+    fs::write(fixture.root.join("pr-fork"), json!([remote]).to_string()).unwrap();
+    fs::write(fixture.root.join("pr-parent"), json!([newest]).to_string()).unwrap();
+    fs::write(fixture.root.join("pr-view"), newest.to_string()).unwrap();
+
+    let mut owner = OwnerChoices::default();
+    owner.project_paths.push(fixture.repo.clone());
+    owner.fields.workspace.push("pr".into());
+    let mut reader = swarm::view::fields::FieldReader::default();
+    let mut refresh = |at| {
+        let mut snapshot = json!({"sessions":[],"agents":{}});
+        Discovery::default().augment(&mut snapshot, &owner, at);
+        reader.refresh_fields(&tree::build(&snapshot, &owner), &owner, at);
+        reader.fields[&fixture.repo].clone()
+    };
+    assert_eq!(refresh(100).pr_fact.unwrap().number, 44);
+
+    swarm::view::pr_meta::write_pr_meta(
+        std::path::Path::new(&fixture.repo),
+        &swarm::view::pr_meta::PrWorktreeMeta {
+            repo: "example/project".into(),
+            pr: 42,
+            head_ref_name: "feature".into(),
+            is_cross_repository: false,
+            is_default_branch: false,
+            detached_oid: None,
+        },
+    )
+    .unwrap();
+
+    let review = refresh(101);
+    assert_eq!(review.pr_fact.unwrap().number, 46);
+    let choices = review.pr_choices.unwrap();
+    let numbers: Vec<_> = choices.iter().map(|choice| choice.fact.number).collect();
+    assert_eq!(numbers, [46, 45, 43, 42]);
+    let panel = swarm::view::workspace_panel::pr(&fixture.repo).unwrap();
+    assert_eq!(panel["pullRequest"]["number"], 46);
+});
+
+isolated!(
+    detached_pr_worktree_correlates_with_github_pr_lookup_and_panel,
+    |fixture| {
+        fixture.write("file.txt", "base\n");
+        fixture.commit();
+        let base = fixture.git(&["rev-parse", "HEAD"]);
+        let wt = fixture.root.join("pr-42").to_string_lossy().into_owned();
+        fixture.git(&["worktree", "add", "--detach", "--", &wt, "HEAD"]);
+
+        swarm::view::pr_meta::write_pr_meta(
+            std::path::Path::new(&wt),
+            &swarm::view::pr_meta::PrWorktreeMeta {
+                repo: "example/project".into(),
+                pr: 42,
+                head_ref_name: "feat/rate-limit".into(),
+                is_cross_repository: true,
+                is_default_branch: false,
+                detached_oid: Some(base.clone()),
+            },
+        )
+        .unwrap();
+
+        let pr_json = json!({
+            "number": 42,
+            "title": "Add rate limit",
+            "body": "Body",
+            "updatedAt": "2026-12-14T00:00:00Z",
+            "state": "OPEN",
+            "isDraft": false,
+            "baseRefName": "main",
+            "baseRefOid": base,
+            "headRefName": "feat/rate-limit",
+            "headRefOid": base,
+            "headRepository": {"nameWithOwner": "fork/project"},
+
+            "reviewDecision": null,
+            "statusCheckRollup": [],
+            "url": "https://github.com/example/project/pull/42"
+        });
+        fs::write(fixture.root.join("pr-view"), pr_json.to_string()).unwrap();
+
+        let looked = swarm::view::github::lookup(&wt).unwrap();
+        assert_eq!(looked["number"], 42);
+        assert_eq!(looked["headRefName"], "feat/rate-limit");
+
+        let panel = swarm::view::workspace_panel::pr(&wt).unwrap();
+        assert_eq!(panel["pullRequest"]["number"], 42);
+        assert_eq!(panel["pullRequest"]["headRefName"], "feat/rate-limit");
+        assert_eq!(panel["differsFromLocalHead"], false);
     }
 );

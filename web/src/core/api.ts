@@ -209,18 +209,24 @@ export function forgetToken(saved?: Saved) {
 /** The server's `error` text, else the body, else the status. */
 function apiError(text: string, res: Response): ApiError {
   try {
-    const { error } = JSON.parse(text);
-    return new ApiError(res.status, String(error ?? text));
+    const { error, carry, sendUnconfirmed } = JSON.parse(text);
+    const actualCarry = carry === "file" ? "file" : undefined;
+    if (res.status === 409 && sendUnconfirmed === true && typeof error === "string") {
+      return new SendUnconfirmed(res.status, error || "Send unconfirmed. Check the chat before sending again.", actualCarry);
+    }
+    return new ApiError(res.status, String(error ?? text), actualCarry);
   } catch {
     return new ApiError(res.status, text || `${res.status} ${res.statusText}`);
   }
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly carry?: "file") {
     super(message);
   }
 }
+
+export class SendUnconfirmed extends ApiError {}
 
 const snapshotReceipts = new WeakMap<Snapshot, number>();
 export const snapshotReceivedAt = (snapshot: Snapshot) => snapshotReceipts.get(snapshot);
@@ -256,8 +262,8 @@ export class Api {
     });
   }
 
-  async snapshot(): Promise<Snapshot> {
-    const snapshot = await this.json<Snapshot>("/api/snapshot");
+  async snapshot(signal?: AbortSignal): Promise<Snapshot> {
+    const snapshot = await this.json<Snapshot>("/api/snapshot", { signal });
     snapshotReceipts.set(snapshot, performance.now());
     return snapshot;
   }
@@ -276,12 +282,12 @@ export class Api {
     return this.json(`/api/tool-output?${q}`);
   }
 
-  tree(view: TreeName): Promise<TreeView> {
-    return this.json(`/api/tree?view=${view}`);
+  tree(view: TreeName, signal?: AbortSignal): Promise<TreeView> {
+    return this.json(`/api/tree?view=${view}`, { signal });
   }
 
-  tabs(workspace: string): Promise<TabsView> {
-    return this.json(`/api/tabs?${new URLSearchParams({ workspace })}`);
+  tabs(workspace: string, signal?: AbortSignal): Promise<TabsView> {
+    return this.json(`/api/tabs?${new URLSearchParams({ workspace })}`, { signal });
   }
 
   /** One owner choice. A stale revision is a 409 `ApiError`. */
@@ -301,12 +307,10 @@ export class Api {
     return this.post<FlowSnapshot>("/api/flow/resume", {}, signal);
   }
 
-  flowResendEvent(eventKey: string, signal: AbortSignal): Promise<FlowSnapshot> {
-    return this.post<FlowSnapshot>("/api/flow/events/resend", { event_key: eventKey }, signal);
-  }
-
-  flowDismissEvent(eventKey: string, signal: AbortSignal): Promise<FlowSnapshot> {
-    return this.post<FlowSnapshot>("/api/flow/events/dismiss", { event_key: eventKey }, signal);
+  flowDismissEvent(eventKey: string, signal: AbortSignal, confirmUncertain: boolean): Promise<FlowSnapshot> {
+    return this.post<FlowSnapshot>("/api/flow/events/dismiss", {
+      event_key: eventKey, confirm_uncertain: confirmUncertain,
+    }, signal);
   }
 
   flowSetup(signal: AbortSignal): Promise<SetupReadResponse> {
@@ -334,10 +338,13 @@ export class Api {
   /** A POST with a JSON body and reply. A failure throws the server's `error` text as the message.
    *  A `signal` can end the wait, for example `AbortSignal.timeout`. */
   async post<T>(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    const headers = this.headers({ "Content-Type": "application/json" });
+    // A new chat can send an issue's text even without a prompt in the request.
+    if (path === "/api/chat/send" || path === "/api/chat/new") headers["X-Swarm-Send-Unconfirmed"] = "1";
     const res = await this.fetch(path, {
       method: "POST",
       signal,
-      headers: this.headers({ "Content-Type": "application/json" }),
+      headers,
       body: JSON.stringify(body),
     });
     const text = await res.text();

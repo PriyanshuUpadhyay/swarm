@@ -1,11 +1,13 @@
 //! `swarm pty <verb>`, the client half that the tmux-swarm adapter runs for a `pty:` pane.
 
+mod bounded;
+
 use super::acp::{AcpSpawnConfig, AcpWireStatus};
 use super::{REQUEST_TIMEOUT, Request, SPAWN_ACP_TIMEOUT, TerminalSize, socket_dir, socket_of};
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use swarm::agent_state::AgentState;
 use swarm::screen::Prompt;
 
@@ -26,10 +28,18 @@ fn request_within(
         .map_err(|error| format!("swarm pty: no host at {}: {error}", socket.display()))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
+    exchange(stream, request)
+}
+
+fn exchange(
+    mut stream: impl Read + Write,
+    request: Request,
+) -> Result<String, Box<dyn std::error::Error>> {
     let listing = matches!(request, Request::List);
-    write_request(&stream, request)?;
+    write_request(&mut stream, request)?;
     let mut line = String::new();
-    std::io::BufReader::new(&stream).read_line(&mut line)?;
+    std::io::BufReader::new(stream).read_line(&mut line)?;
+
     let reply: serde_json::Value = serde_json::from_str(&line)?;
     match reply["ok"].as_bool() {
         Some(true) if listing && !reply["out"].is_string() => {
@@ -43,7 +53,7 @@ fn request_within(
     }
 }
 
-fn write_request(mut stream: &UnixStream, request: Request) -> crate::CliResult {
+fn write_request(mut stream: impl Write, request: Request) -> crate::CliResult {
     writeln!(stream, "{}", serde_json::to_string(&request)?)?;
     Ok(())
 }
@@ -59,18 +69,53 @@ fn pane_of(pane: &str) -> Result<(&str, u64), Box<dyn std::error::Error>> {
     Ok((session, n.parse().map_err(|_| bad())?))
 }
 
+/// Direct reads have no subprocess watchdog. Share one deadline from lookup through the reply.
+fn read_pane(
+    pane: &str,
+    timeout: Duration,
+    request: impl FnOnce(u64) -> Request,
+) -> Option<String> {
+    if timeout.is_zero() {
+        return None;
+    }
+
+    let deadline = Instant::now().checked_add(timeout)?;
+    let (session, n) = pane_of(pane).ok()?;
+    let socket = socket_of(session).ok()?;
+    let stream = bounded::Stream::connect(&socket, deadline).ok()?;
+    let out = exchange(stream, request(n)).ok()?;
+    (Instant::now() < deadline).then_some(out)
+}
+
 /// The structured state and open prompt of an ACP-backed `pty:` pane, or None for a PTY pane or
 /// non-`pty:` pane.
 pub(crate) fn acp_status(pane: &str) -> Option<(AgentState, Option<Prompt>)> {
-    let (session, n) = pane_of(pane).ok()?;
-    let socket = socket_of(session).ok()?;
-    let raw = request_within(&socket, Request::Status { n }, Duration::from_millis(500)).ok()?;
+    acp_status_within(pane, Duration::from_millis(500))
+}
+
+/// Like `acp_status`, bounded by the caller's remaining timeout.
+pub(crate) fn acp_status_within(
+    pane: &str,
+    timeout: Duration,
+) -> Option<(AgentState, Option<Prompt>)> {
+    let raw = read_pane(pane, timeout, |n| Request::Status { n })?;
     if raw.trim().is_empty() {
         return None;
     }
     serde_json::from_str::<AcpWireStatus>(&raw)
         .ok()?
         .into_parts()
+}
+
+/// Reads the visible screen of a hosted `pty:` pane directly over its host socket, avoiding a
+/// `sh` + `swarm pty screen` subprocess on every poll.
+pub(crate) fn pty_screen(pane: &str, timeout: Duration) -> Option<String> {
+    read_pane(pane, timeout, |n| Request::Screen { n })
+}
+
+/// Reads the scrollback and visible screen of a hosted `pty:` pane directly over its host socket.
+pub(crate) fn pty_capture(pane: &str, timeout: Duration) -> Option<String> {
+    read_pane(pane, timeout, |n| Request::Capture { n })
 }
 
 /// True when an already-running `swarm pty host` daemon from before ADR 0184 rejected a newer
@@ -239,7 +284,6 @@ fn terminal_size() -> TerminalSize {
 /// `swarm pty attach`: shows a hosted pane on this terminal and sends it the keys typed here,
 /// until the pane ends or this terminal goes (ADR 0131).
 fn attach(socket: &std::path::Path, n: u64) -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::Read;
     let stream = UnixStream::connect(socket)
         .map_err(|error| format!("swarm pty: no host at {}: {error}", socket.display()))?;
     // Before the size is read, so a resize during the reply still reaches the pane.
@@ -325,6 +369,89 @@ mod tests {
         assert_eq!(pane_of(&pane).unwrap(), (session.as_str(), 12));
         assert!(pane_of("pty:../x:1").is_err());
         assert!(pane_of("%3").is_err());
+    }
+
+    #[test]
+    fn typed_text_to_working_acp_respects_unified_questions_and_stored_blocks() {
+        use crate::cli::test_support::{CODER, ring_session};
+        use swarm::question::{add_request, answer_single_text, parse_questions_args};
+
+        let (root, connection, session) = ring_session(
+            "type-acp",
+            Some("agy"),
+            "ring = echo \"$SWARM_TEXT\" >> '{screen}.log'\n\
+             capture = echo capture >> '{screen}.log'; cat '{screen}'",
+            "────\n> \n────\n? for shortcuts\n",
+        );
+        let adapter = swarm::adapter::load(&root, "fake").unwrap();
+        let pane = format!("pty:{session}:2");
+        // The question reader opens its own connection to check the current pane.
+        let db = root.join("swarm.db");
+        connection
+            .execute("VACUUM INTO ?1", [db.to_str().unwrap()])
+            .unwrap();
+        let connection = swarm::store::open(&db).unwrap();
+        swarm::store::set_pane(&connection, &session, CODER, &pane).unwrap();
+        let send = |text| {
+            crate::cli::type_text(&connection, &adapter, &root, &session, CODER, &pane, text)
+        };
+        let questions = parse_questions_args(&serde_json::json!({
+            "questions": [{"question": "Which file?"}]
+        }))
+        .unwrap();
+        let request = add_request(
+            &connection,
+            &root,
+            &session,
+            CODER,
+            Some(pane.clone()),
+            questions,
+        )
+        .unwrap();
+
+        // The host reports only native ACP dialogs. The MCP request is already live on disk.
+        let sock = socket_of(&session).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&stream)
+                    .read_line(&mut line)
+                    .unwrap();
+                if line.is_empty() {
+                    continue;
+                }
+                if line == "stop\n" {
+                    break;
+                }
+                let reply = r#"{"ok":true,"out":"{\"state\":\"working\"}"}"#;
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        let pending = send("pending");
+        answer_single_text(&connection, &root, &session, CODER, &request.id, "main.rs").unwrap();
+        let ready = send("ready");
+        swarm::store::set_state(
+            &connection,
+            &session,
+            CODER,
+            &AgentState::waiting(None),
+            swarm::agent_state::Source::Host,
+            1,
+        )
+        .unwrap();
+        let blocked = send("blocked");
+        writeln!(UnixStream::connect(&sock).unwrap(), "stop").unwrap();
+        server.join().unwrap();
+        std::fs::remove_file(sock).unwrap();
+        let log = std::fs::read_to_string(root.join("screen.log")).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let refusal = pending.unwrap_err().to_string();
+        assert!(refusal.contains("shows a question"), "{refusal}");
+        ready.unwrap();
+        assert!(blocked.is_err());
+        assert_eq!(log, "ready\n");
     }
 
     #[test]

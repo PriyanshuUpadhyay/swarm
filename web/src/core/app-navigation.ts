@@ -1,16 +1,18 @@
-import { ApiError } from "./api";
 import { measure, type PerfKind } from "./perf";
 import { chatFromPath, chatPath, FLOW_PATH, resolveChat, shortId } from "./route";
-import { chatRows, currentRow, navRows, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type Tabs } from "./nav";
-import { message, markable } from "./app-types";
+import { chatRows, currentRow, workspaceOf, workspaceRow, type ChoiceOp, type Tab, type TabsView } from "./nav";
+import { markable } from "./app-types";
 import type { App } from "./app";
 
-import { loadNav, readCloseStrip, type NavRead } from "./app-nav-read";
+import { saveOpen, writeChoice } from "./app-nav-write";
+import { syncedSelection, closeTarget, currentStrip, liveChatKey, openTab, pruneTab, readSnapshot, readCloseStrip, type NavRead } from "./app-nav-read";
 
 const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, id]);
 
 export class AppNavigation {
   private closes: Promise<void> = Promise.resolve();
+  private localStart: number | null = null;
+  private pendingOpen: (() => void) | null = null;
   private readonly queuedExplicit = new Set<string>();
   private closing: string | null = null;
 
@@ -73,25 +75,29 @@ export class AppNavigation {
     this.app.notify();
   }
 
+  refreshAfterWrites = false;
+  private listing: Promise<void> | null = null;
+
+  /** One published pass, even if pushes keep the refresh queue busy. */
+  readListing() {
+    const drain = this.app.snapshotBusy ?? this.refreshSnapshot();
+    return this.listing ?? drain;
+  }
+
   refreshSnapshot(): Promise<void> {
     if (this.app.snapshotBusy) {
       this.app.snapshotAgain = true;
       return this.app.snapshotBusy;
     }
     this.app.snapshotBusy = (async () => {
+      let reconcileStrip = true;
       do {
         this.app.snapshotAgain = false;
-        try {
-          const [snap, read] = await Promise.all([this.app.api.snapshot(), loadNav(this.app)]);
-          this.app.streaming.applySnapshot(snap);
-          this.afterNav(read);
-          this.app.draft.error = null;
-        } catch (err) {
-          this.app.draft.error = String(err);
-          if (err instanceof ApiError && err.status === 401) this.app.unauthorized();
-        }
-        this.app.notify();
+        this.listing = readSnapshot(this.app, reconcileStrip);
+        reconcileStrip = false;
+        await this.listing;
       } while (this.app.snapshotAgain);
+      this.listing = null;
       this.app.snapshotBusy = null;
     })();
     return this.app.snapshotBusy;
@@ -103,6 +109,13 @@ export class AppNavigation {
     const { draft } = this.app;
     const tree = draft.tree;
     if (!tree) return;
+    if (this.localStart === this.app.navSeq && draft.openId) {
+      const path = workspaceOf(tree, draft.snapshot, draft.openId);
+      if (path && path !== draft.workspace) {
+        draft.workspace = path;
+        void this.refreshSnapshot();
+      }
+    }
     const follow = this.keyboardFollow;
     if (follow) {
       if (draft.openId !== follow.session || draft.selected !== follow.row) this.keyboardFollow = null;
@@ -114,10 +127,12 @@ export class AppNavigation {
         }
       }
     }
+
     if (!draft.selected || !draft.rows.some((r) => r.id === draft.selected)) draft.selected = currentRow(draft.rows, draft.openId, draft.workspace, draft.treeName === "workspaces" ? tree : null) ?? draft.rows[0]?.id ?? null;
     // A picked chat that left the tree (archived, ended elsewhere) must not come back picked.
     const kept = new Set(draft.rows.filter((r) => draft.marked.has(r.id) && markable(r)).map((r) => r.id));
     if (kept.size !== draft.marked.size) draft.marked = kept;
+
     if (!this.app.restored) {
       this.app.restored = true;
       const asked = this.app.urlChat && resolveChat(this.app.urlChat, this.app.chatIds());
@@ -133,45 +148,25 @@ export class AppNavigation {
         if (draft.workspace) void this.refreshSnapshot();
       }
     }
-    const tabs = draft.tabs;
-    // The snapshot can finish after the strip, so freshness is checked after both reads.
-    if (draft.surface !== "flow" && read && this.app.writing === 0 && read.writeSeq === this.app.writeSeq && read.navSeq === this.app.navSeq
-      && tree.view === "workspaces" && draft.workspace && read.workspace === draft.workspace
-      && tabs?.workspace === draft.workspace && tabs.selectedChat && tabs.selectedChat !== draft.openId
-      && tabs.selectedChat !== this.leftChat
-      && tabs.tabs.some((tab) => tab.session === tabs.selectedChat)
-      && !tabs.tabs.some((tab) => tab.session === draft.openId)) {
-      this.openChat(tabs.selectedChat, undefined, { write: false });
+
+    if (this.pendingOpen) {
+      if (this.app.revision === null || this.app.snapshotAgain || this.app.writing) return;
+      const save = this.pendingOpen;
+      this.pendingOpen = null;
+      save();
     }
+
+
+    if (this.localStart === this.app.navSeq) {
+      if (!read || !openTab(draft)) return;
+      this.localStart = null;
+    }
+    const selected = syncedSelection(this.app, read, this.leftChat);
+    if (selected) this.openChat(selected, undefined, { write: false });
   }
 
-  /** Writes one owner choice after the writes before it, on the newest revision. A refused write
-   *  (a stale revision from another writer, or a bad target) shows its error and reloads the tree;
-   *  nothing retries, so a choice never lands on a state the owner did not see. */
   choose(op: ChoiceOp): Promise<boolean> {
-    this.app.writing++;
-    const run = this.app.writes.then(async () => {
-      try {
-        if (this.app.revision === null) throw new Error("The sidebar has not loaded yet.");
-        const done = await this.app.api.choice(this.app.revision, op);
-        this.app.revision = done.revision;
-        this.app.writeSeq++;
-        return true;
-      } catch (err) {
-        this.app.folds.clear();
-        this.app.draft.rows = navRows(this.app.draft.treeName === "archived" ? this.app.archivedTree : this.app.draft.tree, this.app.folds);
-        this.app.notice(
-          err instanceof ApiError && err.status === 409 ? "Your choices changed elsewhere. The list was reloaded; try again." : message(err),
-          true,
-        );
-        void this.refreshSnapshot();
-        return false;
-      } finally {
-        this.app.writing--;
-      }
-    });
-    this.app.writes = run;
-    return run;
+    return writeChoice(this.app, op);
   }
 
   /** Home: no workspace and no chat. It is not saved; a reload opens the last chat. */
@@ -184,18 +179,14 @@ export class AppNavigation {
     this.app.notify();
   }
 
-  /** A workspace row, ⌃⌘↓ or ⌃⌘↑: the workspace's remembered chat, else its landing
-   *  (SessionsWindowModel.selectWorkspace). */
+  /** Open the remembered chat or the workspace landing. */
   async selectWorkspace(path: string, e?: KeyboardEvent) {
     const seq = ++this.app.navSeq;
+    const current = this.app.choiceGuard();
     if (this.app.draft.tree && !(await this.choose({ op: "selected_chat", workspace: path, chat: null }))) return;
-    let tabs: Tabs | null = null;
-    try {
-      tabs = (await this.app.api.tabs(path)).view;
-    } catch {
-      // No strip: the landing shows.
-    }
-    if (seq !== this.app.navSeq) return;
+    const reply = await this.app.api.tabs(path).catch(() => null);
+    if (seq !== this.app.navSeq || !current()) return;
+    const tabs = currentStrip(this.app, reply);
     if (tabs) this.app.draft.tabs = tabs;
     if (tabs?.selectedChat) return this.openChat(tabs.selectedChat, e);
     this.app.draft.surface = "chats";
@@ -204,6 +195,7 @@ export class AppNavigation {
     this.app.draft.workspace = path;
     if (this.app.draft.rows.some((r) => r.id === path)) this.app.draft.selected = path;
     this.app.notify();
+    if (reply && !tabs) await this.refreshSnapshot();
   }
 
   /** An archived chat leaves the page; its workspace's landing shows. */
@@ -229,7 +221,7 @@ export class AppNavigation {
 
   /** Opens a chat: its tab, the owner's selected chat, and its transcript. `write: false` only
    *  shows it (a restore at start); `history: false` keeps the tab history order (⌃Tab). */
-  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean } = {}) {
+  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean; start?: "local" | "defer"; startWorkspace?: string } = {}) {
     const { draft } = this.app;
     if (!opts.keepSurface) draft.surface = "chats";
     const hidden = draft.surface === "flow";
@@ -240,9 +232,9 @@ export class AppNavigation {
     if (draft.openId !== sessionId) this.app.panes.leavePanes(sessionId);
     draft.openId = sessionId;
 
-    const workspace = workspaceOf(draft.tree, draft.snapshot, sessionId);
+    const workspace = workspaceOf(draft.tree, draft.snapshot, sessionId) ?? opts.startWorkspace ?? null;
     const moved = workspace !== null && workspace !== draft.workspace;
-    if (workspace) draft.workspace = workspace;
+    if (workspace || opts.start) draft.workspace = workspace;
     // A restore leaves the keyboard row where it was.
     this.keyboardFollow = null;
     if (opts.write !== false) {
@@ -253,14 +245,21 @@ export class AppNavigation {
       }
     }
 
-    if (workspace && this.app.revision !== null && opts.write !== false) {
-      // Open the tab before selecting it. Only a workspace change opens its project.
-      const project = workspaceRow(draft.tree, workspace)?.projectPath;
-      const section = workspaceSection(draft.tree?.sections ?? [], workspace, project);
-      // The choice queue orders expansion before the tab writes and shows a refused write.
-      if (moved && section && !section.expanded) void this.choose({ op: "expand", id: section.collapseId });
-      void this.choose({ op: "open_tab", workspace, chat: sessionId });
-      void this.choose({ op: "selected_chat", workspace, chat: sessionId, recording_history: opts.history !== false });
+    this.pendingOpen = null;
+    this.localStart = opts.start ? seq : null;
+    if (workspace && opts.write !== false && opts.start !== "local") {
+      const save = () => saveOpen(this.app, workspace, sessionId, moved, opts.history !== false);
+      if (this.app.revision !== null && !opts.start) save();
+      else {
+        // Require the live catalog. A snapshot can still list a workspace archived elsewhere.
+        const current = this.app.choiceGuard();
+        this.pendingOpen = () => {
+          if (current() && seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
+            && liveChatKey(draft, workspace, sessionId)) save();
+        };
+        // Refresh coalesces reads and reports errors.
+        if (!opts.start) void this.refreshSnapshot();
+      }
     } else if (moved) void this.refreshSnapshot();
 
     this.app.reading.touch(sessionId);
@@ -307,9 +306,10 @@ export class AppNavigation {
   stepChat(delta: number, e?: KeyboardEvent) {
     const tabs = this.stripTabs();
     if (!tabs.length) return;
-    const i = tabs.findIndex((t) => t.session === this.app.draft.openId);
+    const active = openTab(this.app.draft);
+    const i = active ? tabs.indexOf(active) : -1;
     const next = i < 0 ? (delta < 0 ? tabs.length - 1 : 0) : (i + (delta % tabs.length) + tabs.length) % tabs.length;
-    if (tabs[next].session !== this.app.draft.openId) this.openChat(tabs[next].session, e);
+    if (tabs[next] !== active) this.openChat(tabs[next].session, e);
   }
 
   /** Records a successful archive beside closed tabs, with the same restore action for Undo. */
@@ -367,7 +367,11 @@ export class AppNavigation {
     if (target && (this.closing === target || this.queuedExplicit.has(target))) return Promise.resolve();
     if (target) this.queuedExplicit.add(target);
 
-    const run = this.closes.then(() => this.closeTabNow(explicit)).finally(() => {
+    const current = this.app.choiceGuard();
+    const run = this.closes.then(() => {
+      if (!current()) return;
+      return this.closeTabNow(current, explicit);
+    }).finally(() => {
       this.closing = null;
       if (target) this.queuedExplicit.delete(target);
     });
@@ -375,30 +379,32 @@ export class AppNavigation {
     return run;
   }
 
-  private async closeTabNow(explicit?: { workspace: string; tab: Tab }) {
-    // Repeated shortcuts follow the visible tab. An explicit × keeps its own target.
+  private async closeTabNow(current: () => boolean, explicit?: { workspace: string; tab: Tab }) {
     if (!explicit && this.app.draft.surface === "flow") return;
-    const workspace = explicit?.workspace ?? this.app.draft.workspace;
-    const strip = this.app.draft.tabs;
-    const tab = strip && strip.workspace === workspace
-      ? strip.tabs.find((t) => t.pending === null && (explicit ? t.id === explicit.tab.id : t.session === this.app.draft.openId))
-      : explicit?.tab;
-    if (!workspace || !tab?.canHide) return;
+    const target = closeTarget(this.app, explicit);
+    if (!target) return;
+    const { workspace, tab, session } = target;
     this.closing = closeKey(workspace, tab.id);
 
-    const wasOpen = tab.session === this.app.draft.openId;
-    const seq = wasOpen && this.app.draft.surface !== "flow" ? ++this.app.navSeq : this.app.navSeq;
+    const seq = session && this.app.draft.surface !== "flow" ? ++this.app.navSeq : this.app.navSeq;
     if (!(await this.choose({ op: "close_tab", workspace, chat: tab.id }))) return;
     this.closedTabs = [...this.closedTabs.filter((s) => s !== tab.session), tab.session];
-    if (!wasOpen) return;
+    pruneTab(this.app, workspace, tab.id);
+    if (!session) return;
 
-    this.finishTabClose(workspace, tab.session, seq, await readCloseStrip(this.app, workspace));
+    const next = await readCloseStrip(this.app, workspace);
+    this.finishTabClose(workspace, session, seq, next, current());
   }
 
-  private finishTabClose(workspace: string, session: string, seq: number, next: Tabs | null) {
+  private finishTabClose(workspace: string, session: string, seq: number, strip: TabsView | null, current: boolean) {
     if (this.app.draft.openId !== session || this.app.draft.workspace !== workspace) return;
     const keepSurface = this.app.draft.surface === "flow";
     if (seq !== this.app.navSeq && !keepSurface) return;
+
+    // The close succeeded. Discard only the stale selection, not the close itself.
+    const next = current ? currentStrip(this.app, strip) : null;
+    // Refresh reports its own errors.
+    if (current && strip && !next) void this.refreshSnapshot();
     if (next) this.app.draft.tabs = next;
     if (next?.selectedChat) return this.openChat(next.selectedChat, undefined, { keepSurface });
 

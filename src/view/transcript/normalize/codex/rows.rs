@@ -80,7 +80,9 @@ pub(in crate::view::transcript) fn thought_parts(
     parts
 }
 
-pub(in crate::view::transcript) fn rolled_back(records: &[Record]) -> Vec<Record> {
+pub(in crate::view::transcript) fn rolled_back(
+    records: &[Record],
+) -> std::collections::HashSet<usize> {
     let mut turns: Vec<Vec<usize>> = Vec::new();
     let mut current = Vec::new();
     let mut explicit = false;
@@ -131,12 +133,7 @@ pub(in crate::view::transcript) fn rolled_back(records: &[Record]) -> Vec<Record
         }
     }
 
-    records
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !removed.contains(index))
-        .map(|(_, record)| record.clone())
-        .collect()
+    removed
 }
 
 pub(in crate::view::transcript) fn mirror_parts(

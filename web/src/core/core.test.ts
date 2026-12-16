@@ -118,6 +118,8 @@ describe("chat LRU", () => {
     } as unknown as Api;
     const settle = () => new Promise((r) => setTimeout(r, 0));
     const app = new App(api);
+    app.draft.snapshot = { version: 1, agents: {}, sessions: ["first", "second", "third", "fourth", "fifth"]
+      .map((id) => ({ id, chair_log: id, cwd: "", adapter: null, chair_provider: null, project: null, workspace: null, created_at: 0 })) };
     app.navigation.openChat("first");
     await settle();
     await app.reading.loadOlder();

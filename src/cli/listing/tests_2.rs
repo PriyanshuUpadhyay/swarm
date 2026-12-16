@@ -7,6 +7,135 @@ mod cases {
     use crate::cli::test_support::*;
 
     #[test]
+    fn switch_checks_a_stored_error_against_the_live_turn() {
+        let working = include_str!("../../../tests/fixtures/screens/claude-working.txt");
+        let idle = include_str!("../../../tests/fixtures/screens/claude-idle.txt");
+        let limit = include_str!("../../../tests/fixtures/screens/claude-usage-limit.txt");
+        let (root, mut db, session) = ring_session(
+            "switch-error",
+            Some("claude"),
+            "ring = true\nscreen = cat '{screen}'",
+            working,
+        );
+        let adapter = swarm::adapter::load(&root, "fake").unwrap();
+
+        let now = unix_now().unwrap();
+        let older = now - swarm::screen::SEND_HOLD_S - 1;
+        let error = AgentState::Failed(None);
+
+        for (screen, at, sent, expected) in [
+            (working, Some(now), Some(now), AgentState::Working),
+            (idle, Some(now), Some(now), AgentState::Working),
+            ("", None, None, AgentState::Working),
+            (idle, Some(older - 1), Some(older), AgentState::Idle),
+            (idle, Some(older), Some(older), error.clone()),
+            (idle, Some(now), Some(older), error.clone()),
+            (limit, Some(older - 1), Some(older), error.clone()),
+            (limit, Some(now), Some(now - 1), error.clone()),
+            (limit, Some(now), None, error),
+        ] {
+            std::fs::write(root.join("screen"), screen).unwrap();
+
+            db.execute(
+                "UPDATE agent SET state = 'error', state_source = 'hook', state_at = ?1,
+                                  sent_at = ?2 WHERE id = ?3",
+                (at, sent, CODER),
+            )
+            .unwrap();
+
+            let listing =
+                session_listing(&mut db, &root, &session, &adapter, AgentListing::ForSwitch)
+                    .unwrap();
+            let coder = listing.agents.iter().find(|row| row.id == CODER).unwrap();
+            assert_eq!(coder.state.as_ref(), Some(&expected), "{at:?} {sent:?}");
+            assert_eq!(coder.usage_limit.is_some(), screen == limit);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_switch_waits_for_a_retry_before_trusting_a_visible_usage_limit() {
+        use AgentListing::{Current, ForSwitch};
+        use AgentState::{Failed, Working};
+
+        let claude = include_str!("../../../tests/fixtures/screens/claude-usage-limit.txt");
+        let codex = include_str!("../../../tests/fixtures/screens/codex-usage-limit.txt");
+        for (provider, screen, source) in [
+            (Provider::Claude, claude, Source::Hook),
+            (Provider::Codex, codex, Source::Screen),
+        ] {
+            let (root, mut db, session) = ring_session(
+                "switch-limit",
+                Some(provider.as_str()),
+                "ring = true\nscreen = cat '{screen}'",
+                screen,
+            );
+            let adapter = swarm::adapter::load(&root, "fake").unwrap();
+            let now = unix_now().unwrap();
+            let older = now - swarm::screen::SEND_HOLD_S;
+            let mut listed = |mode, at, sent| {
+                swarm::store::set_state(&db, &session, CODER, &Failed(None), source, at).unwrap();
+                swarm::store::mark_sent(&db, &session, CODER, Some(sent)).unwrap();
+                let listing = session_listing(&mut db, &root, &session, &adapter, mode).unwrap();
+                let coder = listing
+                    .agents
+                    .into_iter()
+                    .find(|row| row.id == CODER)
+                    .unwrap();
+                (coder.state, coder.usage_limit.is_some())
+            };
+            let held = (Some(Working), false);
+            let stopped = (Some(Failed(None)), true);
+            assert_eq!(
+                [listed(ForSwitch, now - 1, now), listed(ForSwitch, now, now)],
+                [held.clone(), held],
+                "{provider} screen: {:?}",
+                swarm::screen::read_pane(Some(provider), screen)
+            );
+            assert_eq!(listed(ForSwitch, older, older), stopped);
+            assert_eq!(listed(Current, now, now), stopped);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_poll_that_sees_the_old_codex_failure_does_not_end_the_switch_hold() {
+        use AgentListing::{Current, ForSwitch};
+
+        let limit = include_str!("../../../tests/fixtures/screens/codex-usage-limit.txt");
+        let failure = include_str!("../../../tests/fixtures/screens/codex-failed.txt");
+        for screen in [limit, failure] {
+            let (root, mut db, session) = ring_session(
+                "switch-after-poll",
+                Some("codex"),
+                "ring = true\nscreen = cat '{screen}'",
+                screen,
+            );
+            let adapter = swarm::adapter::load(&root, "fake").unwrap();
+
+            let now = unix_now().unwrap();
+            let working = AgentState::Working;
+            swarm::store::set_state(&db, &session, CODER, &working, Source::Hook, now - 20)
+                .unwrap();
+            swarm::store::mark_sent(&db, &session, CODER, Some(now - 1)).unwrap();
+
+            let mut listed = |mode| {
+                let listing = session_listing(&mut db, &root, &session, &adapter, mode).unwrap();
+                let coder = listing.agents.iter().find(|row| row.id == CODER).unwrap();
+                (
+                    coder.state.as_ref().map(AgentState::as_sql),
+                    coder.usage_limit.is_some(),
+                )
+            };
+            let poll = listed(Current);
+            let switch = listed(ForSwitch);
+            std::fs::remove_dir_all(root).unwrap();
+            assert_eq!(poll.0, Some("error"));
+            assert_eq!(switch, (Some("working"), false));
+        }
+    }
+
+    #[test]
     fn a_pane_that_printed_nothing_since_its_read_keeps_that_read() {
         let root = std::env::temp_dir().join(format!("swarm-kept-screen-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(root.join("adapters")).unwrap();
@@ -145,11 +274,10 @@ mod cases {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// The listing reads the screens first, then rings and settles, which takes seconds. A
-    /// question that comes up on the chair's screen in that time stops the report, because the
-    /// listing reads the chair's screen again right before it.
+    /// A switch check must leave the due ring and report alone. A normal listing rings,
+    /// then checks the chair's screen again in case a question now blocks the report.
     #[test]
-    fn a_listing_reads_the_chairs_screen_again_before_a_report() {
+    fn a_switch_check_skips_rings_and_reports_but_a_normal_listing_rechecks_the_chair() {
         // The coder's re-ring stands in for the gap: the fake ring puts a question on the screen
         // that the chair's pane shows too.
         let (root, mut connection, session) = ring_session(
@@ -212,6 +340,21 @@ mod cases {
         )
         .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
+
+        session_listing(
+            &mut connection,
+            &root,
+            &session,
+            &adapter,
+            AgentListing::ForSwitch,
+        )
+        .unwrap();
+        assert!(
+            swarm::store::rering_due(&connection, &session, CODER, RERING_UNSEEN_AFTER_SECS)
+                .unwrap()
+        );
+        assert_eq!(delivery_of(&connection, &session, follow_up), None);
+        assert!(chair_mail(&connection, &session).is_empty());
 
         list_agents(&mut connection, &root, &session, &adapter).unwrap();
         assert!(

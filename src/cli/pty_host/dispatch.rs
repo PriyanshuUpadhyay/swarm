@@ -15,6 +15,7 @@ pub(super) fn serve(stream: UnixStream, children: &Children, next: &AtomicU64, s
         .map_err(|error| error.to_string())
         .and_then(|line| serde_json::from_str::<Request>(&line).map_err(|error| error.to_string()));
     // A viewer keeps its connection, and the first line of its stream is the reply.
+    let spawning_acp = matches!(&request, Ok(Request::SpawnAcp { .. }));
     let reply = match request {
         Ok(Request::Attach { n, size }) => {
             let attached = stream
@@ -32,7 +33,16 @@ pub(super) fn serve(stream: UnixStream, children: &Children, next: &AtomicU64, s
         Ok(out) => serde_json::json!({"ok": true, "out": out}),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
     };
-    let _ = writeln!(&stream, "{reply}");
+    // A client that timed out before learning the pane ID cannot clean up this child.
+    if writeln!(&stream, "{reply}").is_err()
+        && spawning_acp
+        && let Some(n) = reply["out"]
+            .as_str()
+            .and_then(|pane| pane.rsplit_once(':'))
+            .and_then(|(_, n)| n.parse().ok())
+    {
+        let _ = handle(Request::Close { n }, children, next, session);
+    }
 }
 
 /// One request line, read under one deadline for the whole line, so a client that sends a byte at a

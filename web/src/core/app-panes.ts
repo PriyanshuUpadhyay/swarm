@@ -82,9 +82,13 @@ export class AppPanes {
     for (const chat of [...this.app.chats.values()])
       if (chat.agent !== "chair" && chat.sessionId !== next) {
         this.app.chats.delete(chat.id);
-        this.app.inputs.delete(chat.id);
         this.app.readers.delete(chat.id);
         this.app.pending.delete(chat.key);
+
+        // Only the answer lock outlives a child column, until a snapshot changes its prompt.
+        const answering = this.app.inputs.get(chat.id)?.answering;
+        this.app.inputs.delete(chat.id);
+        if (answering) this.app.composing.input(chat.id).answering = answering;
       }
     this.app.visible.clear();
     this.app.findId = null;
@@ -93,8 +97,8 @@ export class AppPanes {
 
   /** A new chat's CLI writes its log on the first turn; until then the rows route has nothing. */
   chairHasLog(sessionId: string): boolean {
-    const log = this.app.draft.snapshot?.sessions.find((s) => s.id === sessionId)?.chair_log;
-    return log !== null && log !== "";
+    const session = this.app.draft.snapshot?.sessions.find((s) => s.id === sessionId);
+    return !!session && session.chair_log !== null && session.chair_log !== "";
   }
 
   /** A linked chair can show earlier rows before its own log exists. */

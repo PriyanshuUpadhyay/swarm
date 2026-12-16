@@ -6,7 +6,8 @@ import { createStore } from "./store";
 import { ApiError, hasLinkedHistory, sleep, type Snapshot } from "./api";
 import type { App } from "./app";
 import { RunCatalog } from "./run-catalog";
-import { chooseModel, endedCarry, savedCarry, switchOutcome, type Carry, type Run, type SwitchCarry } from "./composer";
+import { followFallback } from "./lifecycle-fallback";
+import { chooseModel, handoffCarry, runActive, savedCarry, switchOutcome, type Carry, type Run, type SwitchCarry } from "./composer";
 import {
   type NewOptions,
   type Issue,
@@ -16,6 +17,7 @@ import {
   type LifeState,
   type LimitPicker,
   type Handoff,
+  handoffFrame,
   isSettled,
   endConfirm,
 } from "./lifecycle-state";
@@ -51,14 +53,19 @@ export class Lifecycle {
 
   /** A `handoff` stream frame. */
   onHandoff(data: Record<string, unknown>) {
-    const h = this.state.handoffs[String(data.old_session)];
-    if (h && !isSettled(h.phase)) {
-      const phase = String(data.phase);
-      // A resume closes the chair's pane from `starting` on; its popover goes with the composer
-      // now, so the ended-chat dialog does not open for it.
-      const gone = h.carry === "resume" && phase === "starting" && this.state.switchModel === h.old;
-      this.setHandoff({ ...h, phase, canCancel: data.canCancel === true, error: data.error ? String(data.error) : null }, gone ? { switchModel: null } : {});
+    const old = String(data.old_session);
+    if (typeof data.fallback === "string") {
+      followFallback(this.app, old, data.session, data.fallback);
+      return;
     }
+
+    const h = handoffFrame(this.state.handoffs[old], data);
+    if (!h) return;
+    // A resume closes the chair's pane from `starting` on; its popover goes with the composer
+    // now, so the ended-chat dialog does not open for it.
+    const gone = h.carry === "resume" && h.phase === "starting" && this.state.switchModel === h.old;
+    const error = data.error ? String(data.error) : null;
+    this.setHandoff({ ...h, error }, gone ? { switchModel: null } : {});
   }
 
   dialog<K extends Dialog["kind"]>(kind: K) {
@@ -225,7 +232,7 @@ export class Lifecycle {
 
   runBusy(session: string, limit = false) {
     const chair = this.app.composing.chair(session);
-    return (limit ? !chair.usageLimit : chair.running) || (!chair.unreachable && !!chair.disabled) || this.app.composing.input(session).stopping;
+    return (limit ? !chair.usageLimit : runActive(chair)) || (!chair.unreachable && !!chair.disabled) || this.app.composing.input(session).stopping;
   }
 
   pickRun(session: string, run: Run, limit = false) {
@@ -246,8 +253,9 @@ export class Lifecycle {
       return;
     }
     this.clearRunPick("pendingSwitch", session);
+    const carry = outcome === "resume" ? "resume" : handoffCarry(chair, savedCarry(this.app.draft.tree?.prefs), limit);
     // switchModel records the failure on the handoff or posts a notice.
-    void this.switchModel(session, run.provider, run.model, run.account, run.effort, outcome === "resume" ? "resume" : limit ? "file" : savedCarry(this.app.draft.tree?.prefs));
+    void this.switchModel(session, run.provider, run.model, run.account, run.effort, carry);
   }
 
   dismissSwitch(session: string) {
@@ -293,12 +301,15 @@ export class Lifecycle {
     const running = this.state.handoffs[old];
     if (running && !isSettled(running.phase)) return;
 
-    // The server's frames own canCancel.
-    this.setHandoff({ old, phase: "preparing", canCancel: true, error: null, carry });
+    // A terminal frame can let the owner retry before the previous POST returns.
+    const attempt = crypto.randomUUID();
+    const current = (): Handoff | undefined => this.state.handoffs[old];
+    this.setHandoff({ old, attempt, phase: "preparing", canCancel: true, error: null, carry });
 
     try {
       const done = await this.api.post<{ session: string }>("/api/chat/continue", {
         old_session: old,
+        attempt,
         provider,
         ...(model === null ? {} : { model }),
         carry,
@@ -306,19 +317,28 @@ export class Lifecycle {
         ...(effort ? { effort } : {}),
       });
 
+      if (current()?.attempt !== attempt) return false;
+      await this.app.navigation.refreshSnapshot();
+      if (current()?.attempt !== attempt) return false;
+
       const { [old]: _, ...rest } = this.state.handoffs;
       this.set({ handoffs: rest, ...(this.state.switchModel === old ? { switchModel: null } : {}) });
-      await this.app.navigation.refreshSnapshot();
       // The owner may have left the chat during the handoff or the refresh.
       if (this.state.switchModel === null && this.app.draft.openId === old) {
         this.app.navigation.openChat(done.session, undefined, { keepSurface: true });
       }
       return true;
     } catch (err) {
-      const cancelled = err instanceof ApiError && err.message === "model switch cancelled";
+      const handoff = current();
+      if (handoff?.attempt !== attempt) return false;
+      const failure = err instanceof ApiError ? err : null;
+      const cancelled = failure?.message === "model switch cancelled";
       // Only this chat's open popover shows the error; anywhere else it is a notice.
       if (this.state.switchModel !== old) this.app.notice(cancelled ? "Model switch cancelled." : message(err), !cancelled);
-      this.setHandoff({ old, phase: cancelled ? "cancelled" : "failed", canCancel: false, error: cancelled ? null : message(err), carry });
+
+      // The POST error can arrive before the first progress frame.
+      const effectiveCarry = failure?.carry ?? handoff.carry ?? carry;
+      this.setHandoff({ old, attempt, phase: cancelled ? "cancelled" : "failed", canCancel: false, error: cancelled ? null : message(err), carry: effectiveCarry });
       return false;
     }
   }
@@ -327,7 +347,7 @@ export class Lifecycle {
     const chair = this.app.composing.chair(session);
     if (provider === chair.provider) return "clean";
     if (!this.app.panes.chairHasLog(session) && !hasLinkedHistory(this.app.draft.snapshot, session)) return "clean";
-    return endedCarry(savedCarry(this.app.draft.tree?.prefs));
+    return handoffCarry(chair, savedCarry(this.app.draft.tree?.prefs));
   }
 
   /** An ended chat starts only on Resume, never while picking its next run. */
@@ -370,7 +390,7 @@ export class Lifecycle {
     const h = this.state.handoffs[old];
     if (!h?.canCancel) return;
     try {
-      await this.api.post("/api/chat/continue/cancel", { old_session: h.old });
+      await this.api.post("/api/chat/continue/cancel", { old_session: h.old, attempt: h.attempt });
     } catch (err) {
       this.app.notice(message(err), true);
     }

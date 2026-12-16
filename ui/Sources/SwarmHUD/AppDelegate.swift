@@ -47,12 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pendingChange: DispatchWorkItem?
     var workingTimer: Timer?
     /// macOS Focus / Do Not Disturb tracking (AppDelegateFocus.swift).
-    var focus = DoNotDisturbState()
-    var focusTimer: Timer?
+    var focusActive = false
     var presentationObserver: NSKeyValueObservation?
     var hudHidden = true
     var shouldHideHUD: Bool {
-        model.shouldHideHUD(duringFocus: focus.isActive)
+        model.shouldHideHUD(duringFocus: focusActive)
     }
     private var phaseTimer: Timer?
     private var clickThrough: Bool?
@@ -138,16 +137,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.closeHUD = { [weak self] in self?.closeFromClick() }
         model.swarmInFront = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "io.github.priyanshuupadhyay.swarm" }
         model.isFullScreen = { NSApp.currentSystemPresentationOptions.contains(.fullScreen) }
-        model.isDoNotDisturb = { [weak self] in self?.refreshFocus() ?? false }
+        model.isDoNotDisturb = { [weak self] in self?.focusActive ?? false }
 
         // The popup takes no focus, so VoiceOver hears its new line as an announcement.
         // A system sound, so nothing is bundled; no other swarm notice uses it.
-        model.chime = { [weak self] in
-            guard let self, !self.refreshFocus() else { return }
+        model.chime = {
             NSSound(named: "Glass")?.play()
         }
         model.announce = { [weak self] text in
-            guard let self, !self.refreshFocus() else { return }
+            guard self?.focusActive == false else { return }
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                                  userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
         }
@@ -211,7 +209,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func unlocked() {
         // A new unlock earns new tries, so a slow wake that used them all does not hide the HUD for good.
         wedgeRecoveries = 0
-        refreshFocus()
         guard !shouldHideHUD else { return }
         reassertCollectionBehavior()
         scheduleVisibilityCheck()
@@ -354,7 +351,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func toggleFromKeyboard() {
-        refreshFocus()
         guard !shouldHideHUD else { return }
         if keyOpen { closeFromKeyboard(); return }
         pendingClose?.cancel(); pendingClose = nil

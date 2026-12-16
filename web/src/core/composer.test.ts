@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type Agent, type Api, type RowFrame, type RowPage } from "./api";
+import { type Agent, Api, type RowFrame, type RowPage } from "./api";
 import { App } from "./app";
 import { chair, session } from "./chat-fixtures";
 import { harness, settle, user } from "./composer-harness";
@@ -222,6 +222,25 @@ describe("chat actions", () => {
       { path: "/api/chat/answer", body: { session: "chat", agent: "chair", prompt_id: "prompt-hash", choice: 1 } },
     ]);
     expect(app.state.chair.composer!.state.answering).toEqual({ prompt: "prompt-hash", choice: 1 });
+  });
+
+  it("warns once and blocks a second answer to an unconfirmed Codex prompt without offering Retry", async () => {
+    const error = "Answer unconfirmed. Check the chat.";
+    const attempts: (RequestInfo | URL)[] = [];
+    const notices: string[] = [];
+    const app = new App(new Api("test", (path) => {
+      attempts.push(path);
+      return Promise.resolve(Response.json({ error, sendUnconfirmed: true }, { status: 409 }));
+    }));
+    app.notice = (text) => notices.push(text);
+    app.composing.setDraft("chat", "Still typing");
+
+    await app.composing.answer("chat", waitingPrompt, 1);
+    await app.composing.answer("chat", waitingPrompt, 0);
+    expect.soft(attempts).toEqual(["/api/chat/answer"]);
+    expect.soft(notices).toEqual([error]);
+    expect.soft(app.composing.input("chat").banner).toBeNull();
+    expect(app.composing.draft("chat")).toBe("Still typing");
   });
 
   it("shows a Codex send only when the log has it, because Codex shows no queue that swarm reads", async () => {
