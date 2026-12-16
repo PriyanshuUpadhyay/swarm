@@ -325,6 +325,7 @@ fn host_context_names_the_seat_and_its_stored_role() {
             &["host-context", "--provider", provider],
             "{}",
         );
+
         assert!(output.status.success(), "{provider}: {output:?}");
         assert!(
             stdout(&output).contains(&format!(
@@ -343,6 +344,11 @@ fn host_context_names_the_seat_and_its_stored_role() {
     );
     assert!(pre.status.success(), "{pre:?}");
     assert_eq!(stdout(&pre), "{\"injectSteps\":[]}\n");
+    assert!(
+        String::from_utf8_lossy(&pre.stderr).contains("SessionStart"),
+        "stderr: {}",
+        String::from_utf8_lossy(&pre.stderr)
+    );
 }
 
 /// A seat's start hook in a home with no swarm database prints its context and makes no database.
