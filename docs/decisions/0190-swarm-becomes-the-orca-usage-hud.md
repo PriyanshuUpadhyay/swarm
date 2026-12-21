@@ -35,7 +35,8 @@ Chosen: swarm reads Orca through its CLI only (`src/orca.rs`), never its interna
 - **Agents.** `swarm working --json` keeps `swarm.working.v2`, from `orca worktree ps --json`.
   `blocked` and `waiting` both mean the agent needs a person (`orca agent-context --json`), so both
   count as blocked. The HUD polls it every 5 seconds and plays "Glass" for a new wait unless a macOS
-  Focus mode is on.
+  Focus mode is on or the owner checked "Mute sound" in the HUD's menu (stored in the HUD's own
+  defaults, since swarm's "Play a sound" setting leaves with `~/.swarm`).
 - **No inbox.** The HUD's inbox, popup and chat actions (ADR 0147) are gone, so swarm posts every
   notice banner again.
 - **Orca down.** The account read fails: the HUD keeps its last rows with the error, and a refresh

@@ -59,6 +59,10 @@ final class UsageModel {
     var pinnedPhase: DayPhase? {
         didSet { UserDefaults.standard.set(pinnedPhase?.rawValue, forKey: "pinnedPhase"); updatePhase() }
     }
+    /// The owner muted the "needs you" sound from the menu. VoiceOver still says it.
+    var muted: Bool {
+        didSet { UserDefaults.standard.set(muted, forKey: "muted") }
+    }
 
     let swarm: String?
     private let historyURL: URL
@@ -75,6 +79,7 @@ final class UsageModel {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.historyURL = historyURL ?? support.appending(path: "SwarmHUD/history.json")
         pinnedPhase = UserDefaults.standard.string(forKey: "pinnedPhase").flatMap(DayPhase.init(rawValue:))
+        muted = UserDefaults.standard.bool(forKey: "muted")
         // A missing or broken file only costs the pace until new samples come in.
         history = (try? JSONDecoder().decode([HistorySample].self, from: Data(contentsOf: self.historyURL))) ?? []
     }
@@ -152,9 +157,9 @@ final class UsageModel {
         if agents.isActive { lastActive = Date() }
         if let busy = busiest(agents.working), busy != lastWorking { lastWorking = busy }
         let blocked = Set(agents.agents.filter(\.blocked).map(\.id))
-        // One sound per read for the agents that started to wait, never under a Focus mode.
+        // One sound per read for the agents that started to wait, never when muted or under Focus.
         if let known = knownBlocked, let first = agents.agents.first(where: { $0.blocked && !known.contains($0.id) }) {
-            if isDoNotDisturb?() != true { chime?() }
+            if !muted && isDoNotDisturb?() != true { chime?() }
             announce?("\(providerTitle(first.provider)) \(needsYouWord)")
         }
         // Known only from a read with agents: a new HUD whose first read fails stays silent for

@@ -15,7 +15,7 @@ front. `SWARM_APP` points `swarm ui` at another build of the app. Its icon is th
 `SwarmHUD` is the notch usage HUD (ADR 0087). It ships at `libexec/SwarmHUD.app`, reads
 `swarm usage --json` each minute, and `swarm working --json` (Orca's agents, ADR 0190) every 5 seconds
 and when `swarm` posts its change signal (ADR 0156). A new agent that waits for the owner plays the
-"Glass" sound, unless a macOS Focus mode is on. It keeps 7 days of samples
+"Glass" sound, unless a macOS Focus mode is on or "Mute sound" in its right-click menu is checked. It keeps 7 days of samples
 for the pace in `~/Library/Application Support/SwarmHUD/history.json`. `swarm hud install` starts it
 at login. Closed, it shows a pixel mascot that works, waits or sleeps with the Orca agents, and a
 ring for the best account's fullest limit; while agents run, the wings add the working count and

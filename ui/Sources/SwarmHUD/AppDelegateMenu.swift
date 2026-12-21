@@ -23,6 +23,10 @@ extension AppDelegate {
         }
         theme.submenu = themes
         menu.addItem(theme)
+        let mute = NSMenuItem(title: "Mute sound", action: #selector(toggleMute), keyEquivalent: "")
+        mute.target = self
+        mute.state = model.muted ? .on : .off
+        menu.addItem(mute)
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit Usage HUD", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
@@ -35,6 +39,8 @@ extension AppDelegate {
     @objc func pickTheme(_ item: NSMenuItem) {
         model.pinnedPhase = (item.representedObject as? String).flatMap(DayPhase.init(rawValue:))
     }
+
+    @objc func toggleMute() { model.muted.toggle() }
 
     /// A clean exit, so the LaunchAgent (KeepAlive.SuccessfulExit = false) does not restart it.
     @objc func quit() { NSApp.terminate(nil) }
