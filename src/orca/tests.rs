@@ -162,7 +162,14 @@ fn agy_meters_come_per_account_and_bucket_with_fresh_stale_and_failed() {
     };
     let gil = |label: &str, window: &str, minutes, used, reset| {
         (
-            "gil.example.com".to_string(),
+            format!(
+                "gil.example.com-{}",
+                if label == "Gemini" {
+                    "gemini"
+                } else {
+                    "claude-gpt"
+                }
+            ),
             label.to_string(),
             Some(window.to_string()),
             Some(minutes),
@@ -188,7 +195,7 @@ fn agy_meters_come_per_account_and_bucket_with_fresh_stale_and_failed() {
             meters[4].state.as_str(),
             meters[4].active
         ),
-        (Some("hal.example.com"), "stale", false)
+        (Some("hal.example.com-gemini"), "stale", false)
     );
     // Orca's own read failed: one failed meter with Orca's error, no number.
     let ivy = &meters[5];

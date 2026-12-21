@@ -118,7 +118,7 @@ fn normalized_email(account: &Account) -> Option<String> {
 
 /// Two accounts of one provider that sign in with one email are one account, so the meters show it
 /// once: the account with a fresh reading wins, then one with any reading, then the one not named
-/// `default`, then the first. The row that stays is active when either twin is.
+/// `system` (an Orca account), then the first. The row that stays is active when either twin is.
 pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -> Vec<UsageMeter> {
     let reads = |name: &str, fresh: bool| {
         meters.iter().any(|meter| {
@@ -144,7 +144,7 @@ pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -
             .iter()
             .find(|twin| reads(twin, true))
             .or_else(|| twins.iter().find(|twin| reads(twin, false)))
-            .or_else(|| twins.iter().find(|twin| **twin != "default"))
+            .or_else(|| twins.iter().find(|twin| **twin != crate::orca::SYSTEM))
             .unwrap_or(&twins[0]);
         if name != keep {
             dropped.push(name.clone());

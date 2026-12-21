@@ -10,12 +10,12 @@ swarm=${1:-$root/target/debug/swarm}
 orca=${VERIFY_ORCA_CMD:-${SWARM_ORCA_CMD:-orca}}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/verify-orca.XXXXXX")
 trap 'rm -r "$tmp"' EXIT
-failed=0
-say() { printf '%-5s %-28s %s\n' "$1" "$2" "$3"; [ "$1" = FAIL ] && failed=1; return 0; }
+# A FAIL leaves a mark in a file, so one said inside $(...) still fails the run.
+say() { printf '%-5s %-28s %s\n' "$1" "$2" "$3"; [ "$1" = FAIL ] && : >"$tmp/failed"; return 0; }
 # Runs a command into a file; a failure is said on stderr, so it is never hidden in that file.
-run() { local out=$1; shift; "$@" >"$out" 2>"$tmp/err" || { say FAIL "$*" "$(head -c 300 "$tmp/err")" >&2; failed=1; return 1; }; }
+run() { local out=$1; shift; "$@" >"$out" 2>"$tmp/err" || { say FAIL "$*" "$(head -c 300 "$tmp/err")" >&2; return 1; }; }
 # A jq program whose own failure is a FAIL, never an empty "no difference".
-q() { local name=$1; shift; jq "$@" 2>"$tmp/jqerr" || { say FAIL "$name" "jq: $(head -c 200 "$tmp/jqerr")" >&2; failed=1; return 1; }; }
+q() { local name=$1; shift; jq "$@" 2>"$tmp/jqerr" || { say FAIL "$name" "jq: $(head -c 200 "$tmp/jqerr")" >&2; return 1; }; }
 
 [ -x "$swarm" ] || { echo "no swarm binary at $swarm (run scripts/dev.sh build)"; exit 2; }
 run "$tmp/orca.json" "$orca" account list --json || exit 1
@@ -41,7 +41,7 @@ for provider in claude codex; do
     { [ -z "$missing" ] && say ok "$provider accounts" "every Orca account is listed ($(jq '.accounts | length' "$tmp/$provider-accounts.json") rows)" \
       || say FAIL "$provider accounts" "not listed: $missing"; }
   want_active=$(jq -r 'map(select(.active)) | .[0].email // "none"' "$tmp/$provider-want.json")
-  have_active=$(jq -r '[.accounts[] | select(.active) | (.email // .name | ascii_downcase)] | join(",")' "$tmp/$provider-accounts.json")
+  have_active=$(jq -r '[.accounts[] | select(.active) | (.email // .name | ascii_downcase)] | join(",") | if . == "" then "none" else . end' "$tmp/$provider-accounts.json")
   [ "$want_active" = "$have_active" ] && say ok "$provider active" "matches Orca" \
     || say FAIL "$provider active" "Orca: $want_active, swarm: ${have_active:-none}"
   # The HUD's dot: the active meters of the cached view belong to the active account only.
@@ -88,4 +88,4 @@ run "$tmp/ps.json" "$orca" worktree ps --json && run "$tmp/working.json" "$swarm
   { [ "$want" = "$have" ] && say ok "working" "$have" || say FAIL "working" "Orca $want, swarm $have"; }
 }
 
-exit $failed
+[ ! -e "$tmp/failed" ]

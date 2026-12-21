@@ -239,6 +239,8 @@ fn load_inner(
     if !provider.has_accounts() {
         return Ok(list);
     }
+    // `accounts login` and `accounts reset` check this revision of swarm's own registry.
+    list.revision = crate::accounts::revision()?;
     list.source = Some("orca".into());
     // The accounts are the ones Orca manages (ADR 0190). With no answer from Orca the read fails:
     // a refresh then writes no cache, and the HUD keeps its last good rows with the error.

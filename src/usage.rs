@@ -163,26 +163,26 @@ mod tests {
                 .collect()
         };
         let same = emails(&[
-            ("default", "login-one"),
+            ("system", "login-one"),
             ("me", "login-one"),
             ("team", "login-team"),
         ]);
         let read = vec![
-            meter("default", Some(3)),
+            meter("system", Some(3)),
             meter("me", None),
             meter("team", Some(9)),
         ];
-        assert_eq!(names(fold_twins(&same, read)), ["default", "team"]);
-        let mut stale = meter("default", Some(40));
+        assert_eq!(names(fold_twins(&same, read)), ["system", "team"]);
+        let mut stale = meter("system", Some(40));
         stale.state = "stale".into();
         let mut fresh = meter("me", Some(5));
         fresh.state = "fresh".into();
         assert_eq!(names(fold_twins(&same, vec![stale, fresh])), ["me"]);
-        let unread = vec![meter("default", None), meter("me", None)];
+        let unread = vec![meter("system", None), meter("me", None)];
         assert_eq!(names(fold_twins(&same, unread)), ["me"]);
-        let distinct = emails(&[("default", "login-a"), ("me", "login-b")]);
-        let both = vec![meter("default", None), meter("me", None)];
-        assert_eq!(names(fold_twins(&distinct, both)), ["default", "me"]);
+        let distinct = emails(&[("system", "login-a"), ("me", "login-b")]);
+        let both = vec![meter("system", None), meter("me", None)];
+        assert_eq!(names(fold_twins(&distinct, both)), ["system", "me"]);
     }
 
     #[test]

@@ -277,6 +277,18 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
             let mut meter = agy_meter(&name, active);
             meter.label =
                 crate::usage::agy_group_label(&text(&bucket["group"]).unwrap_or_default());
+            // One row per account and quota group, so the HUD and the OpenUsage export keep the
+            // Gemini and the Claude & GPT limits apart.
+            let group: String = match meter.label.as_str() {
+                "Gemini" => "gemini".into(),
+                "Claude & GPT" => "claude-gpt".into(),
+                other => other
+                    .to_ascii_lowercase()
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect(),
+            };
+            meter.account = Some(format!("{name}-{group}"));
             meter.window = text(&bucket["id"]);
             meter.window_minutes = bucket["windowMinutes"]
                 .as_i64()

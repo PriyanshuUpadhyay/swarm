@@ -157,7 +157,9 @@ final class UsageModel {
             if isDoNotDisturb?() != true { chime?() }
             announce?("\(providerTitle(first.provider)) \(needsYouWord)")
         }
-        if !agents.agents.isEmpty || knownBlocked == nil { knownBlocked = blocked }
+        // Known only from a read with agents: a new HUD whose first read fails stays silent for
+        // the waits it then finds, since they may be old.
+        if !agents.agents.isEmpty { knownBlocked = blocked }
         if agents != self.agents { self.agents = agents }
     }
 

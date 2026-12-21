@@ -99,6 +99,11 @@ fn load_at(path: &Path) -> Result<Metadata, String> {
     })
 }
 
+/// The registry's revision, which `register` and `reset` check (`swarm accounts --json` prints it).
+pub(crate) fn revision() -> Result<String, String> {
+    Ok(load_at(&path()?)?.revision)
+}
+
 fn encode(accounts: &[Entry]) -> String {
     let mut document = DocumentMut::new();
     document["version"] = value(1);
@@ -149,6 +154,10 @@ pub fn register(provider: Provider, name: &str, expected: &str) -> Result<(Entry
     }
     if !crate::config::valid_account_name(name) {
         return Err("Invalid account name".into());
+    }
+    // `system` is the CLI's own login (ADR 0190); a login under that name would replace it.
+    if name == crate::orca::SYSTEM {
+        return Err("system is the CLI's own login; add accounts in Orca".into());
     }
     let root = crate::paths::root_dir().map_err(|error| error.to_string())?;
     let root = std::fs::canonicalize(root).map_err(|_| "Swarm home is unavailable")?;

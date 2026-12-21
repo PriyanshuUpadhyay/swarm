@@ -17,12 +17,11 @@ front. `SWARM_APP` points `swarm ui` at another build of the app. Its icon is th
 and when `swarm` posts its change signal (ADR 0156). A new agent that waits for the owner plays the
 "Glass" sound, unless a macOS Focus mode is on. It keeps 7 days of samples
 for the pace in `~/Library/Application Support/SwarmHUD/history.json`. `swarm hud install` starts it
-at login. Closed, it shows a pixel mascot that works, waits or sleeps with the swarm agents, and a
+at login. Closed, it shows a pixel mascot that works, waits or sleeps with the Orca agents, and a
 ring for the best account's fullest limit; while agents run, the wings add the working count and
 model tags or "needs you", and at 95% the ring's number (ADR 0114). The open card shows the same
-mascot top left with its credit on hover, and one table with a column per limit
-(a dot marks the account Orca uses next)
-kind.
+mascot top left with its credit on hover, and one table with a column per limit kind; a dot marks
+the account Orca uses next.
 A Codex account row shows its usage limit resets under its name, or in the name's tooltip when
 more than 5 rows make each row one line; past the 660 pt cap the rows scroll. Swarm's own mascot, its
 bee, 17 open-licence guests and any pets installed for Codex (`$CODEX_HOME/pets`, by default
