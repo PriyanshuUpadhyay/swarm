@@ -276,7 +276,7 @@ impl Provider {
     /// `CLAUDE_CONFIG_DIR`. Never give this to a chat launch.
     pub fn identity_env(self, name: &str, dir: &str) -> BTreeMap<String, String> {
         let mut env = self.launch_env(name, dir);
-        if self == Provider::Claude && name != "default" {
+        if self == Provider::Claude && !matches!(name, "default" | crate::orca::SYSTEM) {
             env.insert("CLAUDE_CONFIG_DIR".into(), dir.into());
         }
         env
@@ -394,10 +394,14 @@ impl Provider {
 
 /// The default uses the native Keychain item; existing named homes keep their legacy item.
 pub fn secure_storage_dir(home: &str, name: &str) -> Option<String> {
-    if name == "default" {
+    // The CLI's own home keeps its login under the plain Keychain service.
+    if matches!(name, "default" | crate::orca::SYSTEM) {
         return None;
     }
+    // An Orca Claude account is its own home: Keychain service `Claude Code-credentials-` and the
+    // first 8 hex digits of the home's SHA-256.
     if name == "current"
+        || std::path::Path::new(home).starts_with(crate::orca::user_data().join("claude-profiles"))
         || crate::paths::root_dir().is_ok_and(|root| {
             let root = std::fs::canonicalize(&root).unwrap_or(root);
             std::path::Path::new(home)

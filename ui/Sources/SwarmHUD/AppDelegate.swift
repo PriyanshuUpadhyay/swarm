@@ -135,12 +135,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.makeMenu = { [weak self] in self?.contextMenu() }
         model.toggleFromKeyboard = { [weak self] in self?.toggleFromKeyboard() }
         model.closeHUD = { [weak self] in self?.closeFromClick() }
-        model.swarmInFront = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "io.github.priyanshuupadhyay.swarm" }
         model.isFullScreen = { NSApp.currentSystemPresentationOptions.contains(.fullScreen) }
         model.isDoNotDisturb = { [weak self] in self?.focusActive ?? false }
 
-        // The popup takes no focus, so VoiceOver hears its new line as an announcement.
-        // A system sound, so nothing is bundled; no other swarm notice uses it.
+        // A new "needs you" is said aloud, because the HUD takes no focus.
+        // A system sound, so nothing is bundled.
         model.chime = {
             NSSound(named: "Glass")?.play()
         }
@@ -151,13 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Clicks follow the new width; opening still waits for a real mouse move, so wings that
-        // grow under a resting cursor do not open the card. A popup that lands under a resting
-        // cursor is held by it, as if the cursor had moved onto it.
+        // grow under a resting cursor do not open the card.
         model.wingsChanged = { [weak self] in
             guard let self, self.panel.isVisible else { return }
-            let inside = self.hoverRectInScreen().contains(NSEvent.mouseLocation)
-            self.setClickThrough(!inside)
-            if !self.model.isOpen, self.model.popup != nil { self.model.popupHovered = inside }
+            self.setClickThrough(!self.hoverRectInScreen().contains(NSEvent.mouseLocation))
         }
         panel.contentView = view
     }
@@ -197,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the top of the screen still counts as inside.
     private func hoverRectInScreen() -> NSRect {
         let rect = visibleRectInScreen()
-        return model.isOpen || model.popup != nil ? NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 1)
+        return model.isOpen ? NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 1)
                             : rect.insetBy(dx: -8, dy: -4)
     }
 
@@ -242,14 +238,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingOpen?.cancel(); pendingOpen = nil
     }
 
-    /// Hover may open the card here: inside the shape, not held by a click or the keyboard, and with
-    /// a popup only on the notch row, which is as wide as the closed wings, not the wider popup.
+    /// Hover may open the card here: inside the shape and not held by a click or the keyboard.
     private func hoverMayOpen() -> Bool {
-        let cursor = NSEvent.mouseLocation
-        guard panel.isVisible, !shouldHideHUD, !model.isOpen, !hoverHeld, hoverRectInScreen().contains(cursor) else { return false }
-        guard model.popup != nil else { return true }
-        let visible = visibleRectInScreen()
-        return cursor.y >= visible.maxY - model.notch.height && abs(cursor.x - visible.midX) <= model.closedSize.width / 2
+        panel.isVisible && !shouldHideHUD && !model.isOpen && !hoverHeld
+            && hoverRectInScreen().contains(NSEvent.mouseLocation)
     }
 
     /// The one place hover and click-through are decided, from the cursor position.
@@ -258,16 +250,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let inside = hoverRectInScreen().contains(NSEvent.mouseLocation)
         setClickThrough(!inside)
         if keyOpen { return }
-
-        // The popup's lines take clicks, so hovering them never opens the card over their buttons.
-        // The notch row above them opens the card as usual; the card lists the same items, so it
-        // takes the popup's place.
-        if !model.isOpen, model.popup != nil {
-            model.popupHovered = inside
-            if !inside { model.closeExpiredPopup(); hoverHeld = false }
-            if hoverMayOpen() { scheduleOpen() } else { cancelRest() }
-            return
-        }
 
         if hoverHeld {
             if inside { return }
@@ -290,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingOpen = nil
-            // A click, a popup, or a keyboard close may have come during the rest.
+            // A click or a keyboard close may have come during the rest.
             guard self.hoverMayOpen() else { return }
             self.setOpen(true)
         }
@@ -315,8 +297,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingOpen?.cancel(); pendingOpen = nil
         model.isOpen = open
         if open {
-            // The card's Inbox section lists the same items.
-            model.popup = nil
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             // The minute timer keeps it current; this only catches up after a long closed spell.
             if model.readAt.map({ Date().timeIntervalSince($0) > 5 }) ?? true { model.read() }
@@ -360,14 +340,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.makeKey()
     }
 
-    /// A click on a line, a row, or an empty spot: the card and the popup close at once, and hover
-    /// does not reopen the card until the cursor leaves.
+    /// A click on a line, a row, or an empty spot: the card closes at once, and hover does not
+    /// reopen it until the cursor leaves.
     private func closeFromClick() {
         cancelRest()
         pendingClose?.cancel(); pendingClose = nil
         keyOpen = false
         hoverHeld = hoverRectInScreen().contains(NSEvent.mouseLocation)
-        model.popup = nil
         if model.isOpen { setOpen(false) } else { mouseMoved() }
     }
 

@@ -230,10 +230,8 @@ Appearance, the send key, Notifications, Profiles, and Accounts.
 `swarm ui` runs with your terminal's PATH, so the agent CLIs it starts find the same tools.
 Notices come from the small SwarmNotify helper that ships beside `swarm`, so a notice needs no open
 page, and the helper does not start at login (ADR 0077, ADR 0079). A click on a notice focuses the agent's pane.
-While the notch HUD's login item runs, it is the notice inbox, and a chat's notices post no macOS
-banner (ADR 0147). A chat that
-ends or asks drops a popup with its title and the start of its reply; a click on the line goes to the chat. The
-open card lists the agents that wait, with a button per choice (up to 4), and the chats you have not seen.
+The notch HUD has no inbox (ADR 0190): its closed wing says "needs you" while an Orca agent waits
+for you, and it plays the "Glass" sound when a new one starts to wait.
 
 ## Owner scripts
 

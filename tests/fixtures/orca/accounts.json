@@ -1,0 +1,62 @@
+{
+  "ok": true,
+  "result": {
+    "claude": {
+      "accounts": [
+        {"id": "c1aaaaaa-0000-4000-8000-000000000001", "email": "Ana@Example.com", "home": "/orca/claude-profiles/c1aaaaaa-0000-4000-8000-000000000001/home"},
+        {"id": "c2bbbbbb-0000-4000-8000-000000000002", "email": "bo@example.com", "home": "/orca/claude-profiles/c2bbbbbb-0000-4000-8000-000000000002/home"},
+        {"id": "c3cccccc-0000-4000-8000-000000000003", "email": "ana@example.com", "home": "/orca/claude-profiles/c3cccccc-0000-4000-8000-000000000003/home"}
+      ],
+      "activeAccountId": "c2bbbbbb-0000-4000-8000-000000000002",
+      "systemDefaultEmail": "me@example.com",
+      "systemDefaultHome": "/home/me/.claude"
+    },
+    "codex": {
+      "accounts": [
+        {"id": "x1aaaaaa-0000-4000-8000-000000000001", "email": "cara@example.com"},
+        {"id": "x2bbbbbb-0000-4000-8000-000000000002", "email": "dev+work@example.com"}
+      ],
+      "activeAccountId": "x1aaaaaa-0000-4000-8000-000000000001",
+      "systemDefault": {"hasAuth": true, "email": "me@example.com"}
+    },
+    "rateLimits": {
+      "antigravityAccounts": [
+        {
+          "accountId": "g1aaaaaa-0000-4000-8000-000000000001",
+          "email": "gil@example.com",
+          "active": true,
+          "rateLimits": {
+            "status": "ok",
+            "error": null,
+            "updatedAt": 1797844677137,
+            "buckets": [
+              {"id": "gemini-weekly", "group": "Gemini Models", "windowMinutes": 10080, "usedPercent": 3, "resetsAt": 1798434397000},
+              {"id": "gemini-5h", "group": "Gemini Models", "windowMinutes": 300, "usedPercent": 11, "resetsAt": 1797847597000},
+              {"id": "3p-weekly", "group": "Claude and GPT models", "windowMinutes": 10080, "usedPercent": 0, "resetsAt": null},
+              {"id": "3p-5h", "group": "Claude and GPT models", "windowMinutes": 300, "usedPercent": 0, "resetsAt": null}
+            ]
+          }
+        },
+        {
+          "accountId": "g2bbbbbb-0000-4000-8000-000000000002",
+          "email": "hal@example.com",
+          "active": false,
+          "rateLimits": {
+            "status": "ok",
+            "error": null,
+            "updatedAt": 1797665514657,
+            "buckets": [
+              {"id": "gemini-weekly", "group": "Gemini Models", "windowMinutes": 10080, "usedPercent": 51, "resetsAt": 1797928489000}
+            ]
+          }
+        },
+        {
+          "accountId": "g3cccccc-0000-4000-8000-000000000003",
+          "email": "ivy@example.com",
+          "active": false,
+          "rateLimits": {"status": "error", "error": "token expired", "updatedAt": 1797844677137, "buckets": []}
+        }
+      ]
+    }
+  }
+}

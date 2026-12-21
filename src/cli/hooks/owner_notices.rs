@@ -275,16 +275,7 @@ pub(crate) fn notify_helper() -> Option<std::path::PathBuf> {
 pub(crate) fn notices_due() -> Result<(), Box<dyn std::error::Error>> {
     let root = swarm::paths::root_dir()?;
     let mut connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
-    // The login item in this HOME, so another home, such as a test's, keeps its banners. The HUD
-    // reads the store in HOME, so a dev build's own store (ADR 0027) keeps its banners too.
-    let hud_runs = match env::var("HOME") {
-        Ok(home) if swarm::paths::home().ok().as_ref() == Some(&home) => {
-            let status = swarm::hud::status(std::path::Path::new(&home));
-            status.installed && status.running
-        }
-        _ => false,
-    };
-    print_json(&due_notices(&mut connection, &root, hud_runs)?)
+    print_json(&due_notices(&mut connection, &root)?)
 }
 
 /// The owner's `notices` prefs. A bad choices file must not lose notices, so it reads as the
@@ -295,19 +286,13 @@ pub(crate) fn notice_prefs(root: &std::path::Path) -> serde_json::Value {
         .unwrap_or_default()
 }
 
-/// ADR 0147: while the HUD runs, it shows each chat's notices, so a row of a chat posts no banner.
-/// A row with no chat, such as the Settings test notice or a `swarm notify` from a shell, has no
-/// place in the HUD, so it keeps its banner.
+/// Every due row posts its banner: the HUD has no inbox since ADR 0190, so it no longer holds back
+/// a chat's notices as ADR 0147 had it.
 pub(crate) fn due_notices(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
-    hud_runs: bool,
 ) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
     let rows = swarm::store::take_notices(connection)?;
-    let rows: Vec<_> = rows
-        .into_iter()
-        .filter(|row| !hud_runs || row.session_id.is_none())
-        .collect();
     let connection = &*connection;
 
     let prefs = notice_prefs(root);

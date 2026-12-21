@@ -16,11 +16,13 @@ public struct UsageMeter: Decodable, Equatable, Sendable {
     public let resetCredits: ResetCredits?
     /// Claude only: the sign-in's plan, such as `max` or `pro`.
     public let plan: String?
+    /// Orca starts the provider's next agent on this account; an older swarm leaves it out.
+    public let active: Bool?
 
     public init(provider: String, account: String?, label: String, window: String?, windowMinutes: Int?,
                 usedPct: Int?, resetTimeSeconds: Double?, state: String, reason: String? = nil,
                 reasonCode: String? = nil, asOfSeconds: Double? = nil, resetCredits: ResetCredits? = nil,
-                plan: String? = nil) {
+                plan: String? = nil, active: Bool? = nil) {
         self.provider = provider
         self.account = account
         self.label = label
@@ -34,6 +36,7 @@ public struct UsageMeter: Decodable, Equatable, Sendable {
         self.asOfSeconds = asOfSeconds
         self.resetCredits = resetCredits
         self.plan = plan
+        self.active = active
     }
 }
 
@@ -156,6 +159,8 @@ public struct UsageAccount: Equatable, Identifiable, Sendable {
     public var resetCredits: ResetCredits? = nil
     /// Claude only: the sign-in's plan, such as `max`; nil when the reader gave none.
     public var plan: String? = nil
+    /// Orca starts the provider's next agent on this account.
+    public var active = false
 
     public var id: String { "\(provider)/\(name)" }
     public var worst: UsageWindow? { windows.max { ($0.usedPct, -$0.kind.order) < ($1.usedPct, -$1.kind.order) } }
@@ -242,7 +247,8 @@ public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
             renewalArguments: first.provider == "claude" && group.contains(where: { $0.reasonCode == "token_expired" })
                 ? ["run", "claude", "--account", first.account ?? first.label, "--", "-p", "/usage"] : nil,
             resetCredits: group.lazy.compactMap(\.resetCredits).first,
-            plan: group.lazy.compactMap(\.plan).first
+            plan: group.lazy.compactMap(\.plan).first,
+            active: group.contains { $0.active == true }
         )
     }
 }

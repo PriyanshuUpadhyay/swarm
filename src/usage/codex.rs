@@ -92,6 +92,7 @@ pub(super) fn normalize_limits(
                 as_of_seconds: Some(now),
                 reset_credits: credits.clone(),
                 plan: None,
+                active: account.active,
             });
         }
     }

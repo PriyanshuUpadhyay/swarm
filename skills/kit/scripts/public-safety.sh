@@ -23,13 +23,19 @@ fi
 # same word may not.
 allow="['''(?i)priyanshu[ _-]?upadhyay''', '''^\\s*-\\s*Priyanshu\\s*\$''']"  # gitleaks:allow
 
+# Words on the private list that this repo may name, lowercase, space-separated. Swarm is the HUD
+# for the Orca agent host and reads its CLI (ADR 0190, decided 2026-12-21); other repos keep the word.
+public_words="orca"
+
 {
     printf '[extend]\npath = "%s"\n' "$root/.gitleaks.toml"
-    printf '%s\n' "$words" | ALLOW=$allow awk '
+    printf '%s\n' "$words" | ALLOW=$allow PUBLIC=$public_words awk '
+        BEGIN { split(ENVIRON["PUBLIC"], list, " "); for (i in list) public[list[i]] = 1 }
         /^[[:space:]]*(#|$)/ { next }
         {
             word = $0
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", word)
+            if (tolower(word) in public) next
             gsub(/[][\\.*^$+?(){}|\/]/, "\\\\&", word)
             n++
             printf "\n[[rules]]\nid = \"private-word-%d\"\n", n

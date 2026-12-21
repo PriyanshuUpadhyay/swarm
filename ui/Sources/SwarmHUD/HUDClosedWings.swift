@@ -5,7 +5,9 @@ import SwiftUI
 /// "2 Claude agents working, Codex agent blocked", "No agent working".
 func agentsSpoken(_ agents: WorkingSnapshot) -> String {
     func phrase(_ counts: [String: Int], _ verb: String) -> [String] {
-        mascotFamilies.compactMap { provider in
+        // The mascot families first, then any other kind Orca reports, such as cursor.
+        let others = counts.keys.filter { !mascotFamilies.contains($0) }.sorted()
+        return (mascotFamilies + others).compactMap { provider in
             counts[provider].map { $0 == 1 ? "\(providerTitle(provider)) agent \(verb)" : "\($0) \(providerTitle(provider)) agents \(verb)" }
         }
     }
@@ -53,12 +55,9 @@ struct ClosedWings: View {
             model.mascot(now: now, height: Layout.closedMascot, live: live)
                 .frame(width: Layout.wing - Layout.closedEar)
                 .padding(.leading, Layout.closedEar)
-            if let dot = text.dot {
-                Circle().fill(dot == .failed ? Palette.critical : Palette.resets).frame(width: Layout.dot, height: Layout.dot)
-            }
             if let left = text.left {
                 Text(left).font(.system(size: Layout.wingFont, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(text.blocked ? Palette.warn : text.dot == .failed ? Palette.critical : Palette.secondary)
+                    .foregroundStyle(text.blocked ? Palette.warn : Palette.secondary)
                     .fixedSize()
             }
             Spacer(minLength: 0)
@@ -92,11 +91,6 @@ struct ClosedWings: View {
     // One long `+` chain with `?:` parts made the CI compiler give up on type-checking `body`.
     private func spokenLabel(best: BestAccount?, text: WingText) -> String {
         var label = agentsSpoken(model.agents)
-        if let need = model.inbox.needs.first {
-            label = "\(need.title) \(InboxKind.waiting.word), " + label
-        } else if !model.inbox.rows.isEmpty {
-            label = "\(model.inbox.rowsTotal) unseen \(model.inbox.rowsTotal == 1 ? "chat" : "chats"), " + label
-        }
         if !text.tags.isEmpty && !text.blocked {
             label += ", " + modelsSpoken(model.agents.agents)
         }

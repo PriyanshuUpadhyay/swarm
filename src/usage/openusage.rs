@@ -29,7 +29,8 @@ pub fn openusage(usage: &Usage, now: i64) -> Value {
             })
             .collect();
         // OpenUsage reads the provider family as the text before the first `@`.
-        let (key, display) = if account == "default" {
+        // The CLI's own login keeps the bare provider key, as `default` did before Orca.
+        let (key, display) = if matches!(account, "default" | crate::orca::SYSTEM) {
             (provider.to_string(), info.label.to_string())
         } else {
             (

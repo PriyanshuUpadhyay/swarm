@@ -157,15 +157,9 @@ pub(crate) fn roles_check() -> CliResult {
 }
 
 pub(crate) fn working() -> CliResult {
-    // The usage HUD reads this on each change signal (ADR 0156), so it reads the store and no pane.
-    let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
-    let agents = swarm::store::running_agents(&connection)?;
-    print_json(&serde_json::json!({
-        "schema": "swarm.working.v2",
-        "working": swarm::store::agents_by_provider(&agents, &AgentState::Working),
-        "blocked": swarm::store::agents_by_provider(&agents, &AgentState::waiting(None)),
-        "agents": agents,
-    }))
+    // The usage HUD reads this on each change signal (ADR 0156): Orca's agents (ADR 0190), or an
+    // empty snapshot when Orca does not answer.
+    print_json(&swarm::orca::agents(native_read_deadline()))
 }
 
 pub(crate) fn usage(format: Option<&str>, provider: Option<Provider>) -> CliResult {

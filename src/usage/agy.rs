@@ -132,8 +132,12 @@ fn agy_empty_meter() -> Vec<UsageMeter> {
     }
 }
 
+/// AGY usage is Orca's own reading (`orca account list`, ADR 0190); swarm keeps no AGY cache for it.
 pub fn refresh_agy(deadline: Instant) -> Result<Usage, String> {
-    refresh(deadline, false)
+    let snapshot = crate::orca::snapshot(deadline);
+    Ok(Usage {
+        meters: crate::orca::agy_usage(snapshot.as_ref(), now_seconds()),
+    })
 }
 
 fn refresh(deadline: Instant, probing: bool) -> Result<Usage, String> {
@@ -219,7 +223,8 @@ fn fresh_agy(deadline: Instant) -> Result<Vec<UsageMeter>, String> {
     agy_windows(&payload, now_seconds())
 }
 
-fn group_label(name: &str) -> String {
+/// The HUD's name for an AGY quota group.
+pub(crate) fn group_label(name: &str) -> String {
     if name.eq_ignore_ascii_case("Gemini Models") {
         GEMINI.into()
     } else if name.eq_ignore_ascii_case("Claude and GPT models") {

@@ -146,7 +146,7 @@ import Testing
     #expect(wingText(working, best: near) == WingText(left: "4", number: "96%"))
     let blocked = WorkingSnapshot(working: ["claude": 1], blocked: ["codex": 1],
                                   agents: [RunningAgent(id: "reviewer", provider: "codex", blocked: true)] + working.agents)
-    #expect(wingText(blocked, best: calm) == WingText(left: "needs you", blocked: true, tags: ["reviewer"]))
+    #expect(wingText(blocked, best: calm) == WingText(left: "needs you", blocked: true, tags: ["codex"]))
     // An older swarm sends counts only.
     #expect(wingText(WorkingSnapshot(blocked: ["codex": 1]), best: nil) == WingText(left: "needs you", blocked: true))
 }

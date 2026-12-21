@@ -53,6 +53,8 @@ pub struct Account {
     /// `pro` or `free`. None when the login names no plan.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// Orca starts the provider's next agent on this account (`orca account list`).
+    pub active: bool,
 }
 
 impl AccountList {
@@ -76,9 +78,9 @@ impl AccountList {
 
     /// Why `auto` refuses the CLI's own login, when that login is free.
     pub fn own_login_refusal(&self) -> Option<String> {
-        let home = self.free_claim_homes.get("default")?;
+        let home = self.free_claim_homes.get(crate::orca::SYSTEM)?;
         self.own_login_is_free()
-            .then(|| self.free_plan_refusal("default", home))
+            .then(|| self.free_plan_refusal(crate::orca::SYSTEM, home))
     }
 
     /// Why Swarm refuses the free-plan account `name`, naming the home whose token holds the

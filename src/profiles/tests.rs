@@ -16,6 +16,7 @@ fn account(name: &str, state: AuthState, usage: &str, remaining: Option<i64>) ->
         renewable: false,
         login: None,
         plan: None,
+        active: false,
     }
 }
 
@@ -100,6 +101,7 @@ fn meter(name: &str, state: &str, used: Option<i64>, code: Option<ReasonCode>) -
         as_of_seconds: None,
         reset_credits: None,
         plan: None,
+        active: false,
     }
 }
 
@@ -208,6 +210,7 @@ fn model_list(provider: Provider, fb: Option<i64>, state: &str, reset: Option<i6
         as_of_seconds: None,
         reset_credits: None,
         plan: None,
+        active: false,
     };
     let fable = UsageMeter {
         window: Some("fb".into()),

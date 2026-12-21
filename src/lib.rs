@@ -12,6 +12,7 @@ pub mod hud;
 pub mod keys;
 pub mod managed;
 pub mod message;
+pub mod orca;
 pub mod paths;
 pub mod permission;
 pub mod plugin;

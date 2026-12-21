@@ -12,8 +12,8 @@ pub(crate) fn menu_choice(
     let names: Vec<&str> = accounts.accounts.iter().map(|a| a.name.as_str()).collect();
     if names.is_empty() {
         return Err(format!(
-            "swarm: no {} accounts; add one with swarm accounts login --provider {} --name NAME",
-            accounts.provider, accounts.provider
+            "swarm: no {} accounts; add one in Orca",
+            accounts.provider
         ));
     }
     let width = names.iter().map(|n| n.len()).max().unwrap_or(0);
@@ -356,6 +356,7 @@ mod tests {
             renewable: false,
             login: None,
             plan: None,
+            active: false,
         }
     }
 
@@ -383,7 +384,7 @@ mod tests {
         assert_eq!(pick(&list, "\n").0.unwrap(), "auto");
         assert!(pick(&list, "3\n").0.is_err());
         list.accounts.clear();
-        assert!(pick(&list, "1\n").0.unwrap_err().contains("accounts login"));
+        assert!(pick(&list, "1\n").0.unwrap_err().contains("in Orca"));
     }
 
     #[test]
@@ -408,6 +409,7 @@ mod tests {
                 as_of_seconds: None,
                 reset_credits: None,
                 plan: None,
+                active: false,
             });
         }
 
@@ -454,12 +456,12 @@ mod tests {
         // The own login's plan holds even when a skip or a merge hides the default home's row.
         list.default_plan = Some("free".into());
         list.free_claim_homes
-            .insert("default".into(), "/home/.codex".into());
+            .insert("system".into(), "/home/.codex".into());
         list.current_home = Some("/accounts/merlin-in".into());
 
         let error = select_account(Provider::Codex, "auto", None, 10, Ok(&list)).unwrap_err();
         assert!(
-            error.contains("own login: account default is on the free Codex plan"),
+            error.contains("own login: account system is on the free Codex plan"),
             "{error}"
         );
         assert_eq!(

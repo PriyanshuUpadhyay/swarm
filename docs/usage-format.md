@@ -14,20 +14,27 @@ does not know. A removed or renamed field, or a changed unit, needs `v2`.
 
 `{"schema": "swarm.usage.v1", "meters": [meter, ...]}`. A meter is one usage window of one account.
 Two accounts of one provider that sign in with the same email are one account, so only one of them
-has meters: the one with a fresh reading, then one with any reading, then the one not named `default`,
+has meters: the account Orca uses next, then the one with a fresh reading, then one with any reading, then the one not named `system`,
 then the first. The automatic account pick still reads every account.
+
+The accounts are the ones Orca manages (`orca account list --json`, ADR 0190), plus the CLI's own
+home as `system` while it is signed in. An Orca account's name comes from its email: lowercase, `@`
+becomes `.`, and only `a-z`, `0-9`, `.`, `_` and `-` stay; a name that two accounts would share gets
+`-` and the first characters of the Orca account id. AGY meters come from Orca's own AGY reads, one
+account at a time.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `provider` | string | `claude`, `codex`, or `agy` |
-| `account` | string or null | The account name. Null for a provider row with no account, such as `agy` |
+| `account` | string or null | The account name. For AGY, the account name, `-`, and the quota group (`gemini` or `claude-gpt`), so each group is its own row. Null for a provider row with no account, such as an `agy` row when Orca did not answer |
 | `label` | string | The name to show: the account name, the AGY quota group (`Gemini`, `Claude & GPT`), else the provider |
+| `active` | boolean | Orca starts the provider's next agent on this account. When two accounts with one email fold into one, the active one is the row that stays. Added in `v1`; an older swarm leaves it out, which reads as false |
 | `window` | string or null | The window id: `5h`, `7d`, `fb` (Fable week) for Claude; `primary` or `secondary`, with `<limit id>:` before it for a named Codex limit; bucket id (such as `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) for AGY |
 | `window_minutes` | integer or null | The window length in minutes |
 | `used_pct` | integer or null | Percent used, 0 to 100. Null when there is no reading; never a zero in its place |
 | `reset_time_seconds` | integer or null | When the window resets, in seconds since 1970 (UTC). Null when unknown or untouched (AGY epoch 0) |
 | `state` | string | See the states below |
-| `source` | string or null | Where the reading comes from: `claude_api`, `codex_app_server`, or `agy_cli` |
+| `source` | string or null | Where the reading comes from: `claude_api`, `codex_app_server`, `orca_rate_limits` (AGY, read by Orca), or `agy_cli` (an older swarm) |
 | `reason` | string or null | Text for a person. Do not parse it |
 | `reason_code` | string or null | The machine code of `reason`. Set exactly when `reason` is set |
 | `as_of_seconds` | integer or null | When the reading was taken, in seconds since 1970 (UTC) |
@@ -45,7 +52,7 @@ A meter `state` is one of five values:
 
 | State | Meaning |
 |---|---|
-| `fresh` | A reading from the last 300 seconds |
+| `fresh` | A reading from the last 300 seconds (for AGY: Orca took it in the last 300 seconds) |
 | `stale` | An older reading, or a reading that a failed refresh kept |
 | `missing` | No reading yet, or the account is signed out |
 | `failed` | Swarm could not read usage, and it has no reading to keep |
@@ -70,12 +77,13 @@ the next change.
 | `remaining_pct` | integer or null | Percent left in the fullest window, 0 to 100, for `fresh` or `stale` |
 | `summary` | string or null | Text for a person, such as `40% left` |
 | `plan` | string, absent when unknown | Codex only: the ChatGPT plan of the login, such as `pro` or `free`. Swarm never picks or launches on a `free` account. The plan comes from the saved login token, so after an upgrade run `CODEX_HOME=HOME codex login` once, with the home that the refusal names, to refresh it |
+| `active` | boolean | Orca starts the provider's next agent on this account |
 
 ## Reason codes
 
 A reader matches `reason_code` and never the `reason` text, because the text can change (RFC 9457,
 section 3.1.4). The list can grow. For a code that a reader does not know, it shows `reason` as
-plain text. `no_source` and `read_failed` have more than one text, and each text names the cause.
+plain text. `no_source`, `read_failed` and `orca_rate_limit_error` have more than one text, and each text names the cause.
 A meter read back from the cache file has the base text of its code, such as "Usage read failed".
 
 | Code | Text | Meaning |
@@ -85,9 +93,10 @@ A meter read back from the cache file has the base text of its code, such as "Us
 | `no_credentials` | Account is signed out | The account has no sign-in |
 | `refresh_failed` | Usage refresh failed; old reading | A refresh failed, and the meter keeps the old reading (`stale`) |
 | `no_cached_usage` | No cached usage | No refresh has run yet; a refresh can fix it |
-| `no_source` | No usage source | Swarm has no usage source, such as an API-key account or AGY |
+| `no_source` | No usage source | Swarm has no usage source, such as an API-key account |
 | `read_failed` | Usage read failed | Swarm could not read usage and has no reading (`failed`) |
 | `no_quota_windows` | No Codex quota windows | Codex answered with no quota window; a refresh does not fix it |
+| `orca_rate_limit_error` | Orca could not read AGY usage | Orca's own AGY usage read failed; `reason` is Orca's error text |
 
 `refresh_failed` keeps an old reading, so `used_pct` stays. `read_failed` has no reading, so
 `used_pct` is null.
@@ -97,9 +106,10 @@ A meter read back from the cache file has the base text of its code, such as "Us
 `swarm usage --format openusage` does the same cached read as `swarm usage --json`, with no provider
 call, and prints an `openusage.limits.v1` object: `schema`, `generatedAt`, `providers`, `errors`.
 
-- The provider key is `<provider>` for the account named `default`, else `<provider>@<account>`.
+- The provider key is `<provider>` for the CLI's own login (`system`; `default` in an older swarm),
+  else `<provider>@<account>`.
   OpenUsage reads the provider family as the text before the first `@`.
-- `displayName` is the provider name, with the account name in parentheses when it is not `default`.
+- `displayName` is the provider name, with the account name in parentheses when it is not the CLI's own login.
 - `fetchedAt` is the newest `as_of_seconds` of the account, and `expiresAt` is 300 seconds later.
 - `stale` is true when a meter of the account is `stale`. OpenUsage itself means "`expiresAt` has
   passed"; a `stale` meter in swarm is older than 300 seconds, so the two agree for a cached read.

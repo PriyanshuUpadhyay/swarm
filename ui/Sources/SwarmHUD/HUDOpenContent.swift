@@ -1,4 +1,4 @@
-// The open usage card: the mascot and answer, the inbox, a ledger with one column per limit kind,
+// The open usage card: the mascot and answer, a ledger with one column per limit kind,
 // and one line for accounts with no reading.
 import SwarmHUDCore
 import SwiftUI
@@ -15,7 +15,6 @@ struct OpenContent: View {
         let dense = Layout.isDense(rows: table.rows.count)
         VStack(spacing: 0) {
             status.frame(height: Layout.header(notch: model.notch))
-            InboxSection(model: model)
             Spacer().frame(height: Layout.belowStatus)
             if !table.rows.isEmpty {
                 headings(table.kinds, showsReading: showsReading)

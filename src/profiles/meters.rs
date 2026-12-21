@@ -37,6 +37,9 @@ pub struct UsageMeter {
     /// Claude only: the plan the sign-in names (`subscriptionType`), such as `max` or `pro`.
     #[serde(default)]
     pub plan: Option<String>,
+    /// Orca starts the provider's next agent on this account. Set on each read, never cached.
+    #[serde(default, skip_deserializing)]
+    pub active: bool,
 }
 
 /// Usage limit resets that ChatGPT granted a Codex account (`docs/usage-format.md`).
@@ -49,8 +52,8 @@ pub struct ResetCredits {
 }
 
 impl UsageMeter {
-    /// `text` names the cause in more detail than the code's own text; only `no_source` and
-    /// `read_failed` take one.
+    /// `text` names the cause in more detail than the code's own text; only `no_source`,
+    /// `read_failed` and `orca_rate_limit_error` take one.
     pub(crate) fn set_reason(&mut self, code: ReasonCode, text: Option<&str>) {
         self.reason = Some(text.unwrap_or(code.text()).into());
         self.reason_code = Some(code);
@@ -76,10 +79,12 @@ pub enum ReasonCode {
     NoSource,
     ReadFailed,
     NoQuotaWindows,
+    /// Orca's own AGY usage read failed.
+    OrcaRateLimitError,
 }
 
 impl ReasonCode {
-    pub const ALL: [ReasonCode; 8] = [
+    pub const ALL: [ReasonCode; 9] = [
         ReasonCode::TokenExpired,
         ReasonCode::ReloginRequired,
         ReasonCode::NoCredentials,
@@ -88,6 +93,7 @@ impl ReasonCode {
         ReasonCode::NoSource,
         ReasonCode::ReadFailed,
         ReasonCode::NoQuotaWindows,
+        ReasonCode::OrcaRateLimitError,
     ];
 
     pub fn text(self) -> &'static str {
@@ -100,6 +106,7 @@ impl ReasonCode {
             ReasonCode::NoSource => "No usage source",
             ReasonCode::ReadFailed => "Usage read failed",
             ReasonCode::NoQuotaWindows => "No Codex quota windows",
+            ReasonCode::OrcaRateLimitError => "Orca could not read AGY usage",
         }
     }
 }

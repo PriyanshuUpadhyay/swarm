@@ -323,28 +323,26 @@ public func usageRing(_ best: BestAccount?, readFailed: Bool) -> UsageRing {
 /// The closed wings' words: beside the mascot the working count or "needs you", beside the ring
 /// up to two model tags, the blocked agent's name, or the used percent once the ring is red.
 public struct WingText: Equatable, Sendable {
-    public enum Dot: Equatable, Sendable { case done, failed }
-
     public var left: String?
     public var blocked = false
     public var tags: [String] = []
     public var number: String?
-    /// A coloured dot before `left` for unseen inbox rows (ADR 0147).
-    public var dot: Dot?
 
-    public init(left: String? = nil, blocked: Bool = false, tags: [String] = [], number: String? = nil, dot: Dot? = nil) {
-        (self.left, self.blocked, self.tags, self.number, self.dot) = (left, blocked, tags, number, dot)
+    public init(left: String? = nil, blocked: Bool = false, tags: [String] = [], number: String? = nil) {
+        (self.left, self.blocked, self.tags, self.number) = (left, blocked, tags, number)
     }
 }
 
-public func wingText(_ agents: WorkingSnapshot, best: BestAccount?, inbox: InboxSnapshot = InboxSnapshot()) -> WingText {
+/// The wing's word for an agent that waits for a person.
+public let needsYouWord = "needs you"
+
+public func wingText(_ agents: WorkingSnapshot, best: BestAccount?) -> WingText {
     var text = WingText()
     let working = agents.working.values.reduce(0, +)
-    if let inboxText = inboxWing(inbox), inboxText.blocked || agents.blocked.isEmpty {
-        text = inboxText
-    } else if !agents.blocked.isEmpty {
-        text = WingText(left: InboxKind.waiting.word, blocked: true,
-                        tags: agents.agents.first(where: \.blocked).map { [String($0.id.prefix(12))] } ?? [])
+    if !agents.blocked.isEmpty {
+        text = WingText(left: needsYouWord, blocked: true,
+                        // Orca's agent id is a session id, so the tag names the provider.
+                        tags: agents.agents.first(where: \.blocked).map { [$0.provider] } ?? [])
     } else if working > 0 {
         // Each provider's first model, then the rest, so two Claude models do not hide Codex.
         let running = agents.agents.filter { !$0.blocked }

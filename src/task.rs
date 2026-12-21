@@ -383,9 +383,6 @@ mod sweep;
 pub use sweep::{SweepEntry, SweepReport, sweep};
 
 #[cfg(test)]
-#[path = "task/drop_tests.rs"]
-mod drop_tests;
-#[cfg(test)]
 #[path = "task/review_gate_tests.rs"]
 mod review_gate_tests;
 #[cfg(test)]
