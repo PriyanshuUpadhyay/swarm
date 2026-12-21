@@ -6,8 +6,6 @@ mod cases {
     use super::*;
     use crate::cli::test_support::*;
 
-    /// ADR 0147: while the HUD runs, it shows each chat's notices, so a chat's row gets no
-    /// banner, and a row with no chat, such as the Settings test or a shell's notify, keeps it.
     #[test]
     fn a_cli_run_inside_the_agents_own_cli_is_nested() {
         let chain = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();

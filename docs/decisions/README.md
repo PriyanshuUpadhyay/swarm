@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0190 | Swarm becomes the usage HUD for Orca | 2 | accepted | 2026-12-21 | ↑0087 ↑0147 ↑0156 →0114 |
 | 0189 | Agents ask the owner through Swarm's unified `ask_user_question` tool | 2 | accepted | 2026-12-10 | ↑0177 ↑0184 →0029 →0154 →0170 |
 | 0188 | `swarm pages` CSP includes `allow-same-origin` | 2 | accepted | 2026-12-10 | ↑0101 →0141 |
 | 0187 | Branch naming cleans prompts, frames AFM input, cuts at word boundaries, and logs failures | 2 | accepted | 2026-12-10 | ↑0158 →0146 →0149 |

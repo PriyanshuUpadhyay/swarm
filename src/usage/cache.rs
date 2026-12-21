@@ -117,8 +117,9 @@ fn normalized_email(account: &Account) -> Option<String> {
 }
 
 /// Two accounts of one provider that sign in with one email are one account, so the meters show it
-/// once: the account with a fresh reading wins, then one with any reading, then the one not named
-/// `system` (an Orca account), then the first. The row that stays is active when either twin is.
+/// once: the account Orca uses next wins, so its dot stays on its own usage, then one with a fresh
+/// reading, then one with any reading, then the one not named `system` (an Orca account), then the
+/// first.
 pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -> Vec<UsageMeter> {
     let reads = |name: &str, fresh: bool| {
         meters.iter().any(|meter| {
@@ -133,7 +134,6 @@ pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -
             .any(|meter| meter.account.as_deref() == Some(name) && meter.active)
     };
     let mut dropped = Vec::new();
-    let mut activated = Vec::new();
     for (name, email) in emails {
         let twins: Vec<&str> = emails
             .iter()
@@ -142,15 +142,13 @@ pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -
             .collect();
         let keep = twins
             .iter()
-            .find(|twin| reads(twin, true))
+            .find(|twin| active(twin))
+            .or_else(|| twins.iter().find(|twin| reads(twin, true)))
             .or_else(|| twins.iter().find(|twin| reads(twin, false)))
             .or_else(|| twins.iter().find(|twin| **twin != crate::orca::SYSTEM))
             .unwrap_or(&twins[0]);
         if name != keep {
             dropped.push(name.clone());
-        }
-        if active(name) {
-            activated.push(keep.to_string());
         }
     }
     meters
@@ -160,13 +158,6 @@ pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -
                 .account
                 .as_ref()
                 .is_none_or(|name| !dropped.contains(name))
-        })
-        .map(|mut meter| {
-            meter.active |= meter
-                .account
-                .as_ref()
-                .is_some_and(|name| activated.contains(name));
-            meter
         })
         .collect()
 }

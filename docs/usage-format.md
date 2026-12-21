@@ -14,7 +14,7 @@ does not know. A removed or renamed field, or a changed unit, needs `v2`.
 
 `{"schema": "swarm.usage.v1", "meters": [meter, ...]}`. A meter is one usage window of one account.
 Two accounts of one provider that sign in with the same email are one account, so only one of them
-has meters: the one with a fresh reading, then one with any reading, then the one not named `system`,
+has meters: the account Orca uses next, then the one with a fresh reading, then one with any reading, then the one not named `system`,
 then the first. The automatic account pick still reads every account.
 
 The accounts are the ones Orca manages (`orca account list --json`, ADR 0190), plus the CLI's own
@@ -28,7 +28,7 @@ account at a time.
 | `provider` | string | `claude`, `codex`, or `agy` |
 | `account` | string or null | The account name. For AGY, the account name, `-`, and the quota group (`gemini` or `claude-gpt`), so each group is its own row. Null for a provider row with no account, such as an `agy` row when Orca did not answer |
 | `label` | string | The name to show: the account name, the AGY quota group (`Gemini`, `Claude & GPT`), else the provider |
-| `active` | boolean | Orca starts the provider's next agent on this account. When two accounts with one email fold into one, the row is active when either is. Added in `v1`; an older swarm leaves it out, which reads as false |
+| `active` | boolean | Orca starts the provider's next agent on this account. When two accounts with one email fold into one, the active one is the row that stays. Added in `v1`; an older swarm leaves it out, which reads as false |
 | `window` | string or null | The window id: `5h`, `7d`, `fb` (Fable week) for Claude; `primary` or `secondary`, with `<limit id>:` before it for a named Codex limit; bucket id (such as `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) for AGY |
 | `window_minutes` | integer or null | The window length in minutes |
 | `used_pct` | integer or null | Percent used, 0 to 100. Null when there is no reading; never a zero in its place |

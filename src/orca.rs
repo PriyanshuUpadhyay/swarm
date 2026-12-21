@@ -265,9 +265,11 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
                     .is_none()
                     .then(|| "Orca has no AGY usage window".into())
             });
-        if let Some(error) = failure {
+        // With no buckets the account gets one failed meter; with buckets, Orca's error marks
+        // their numbers stale, as a failed Claude or Codex read keeps its last numbers.
+        if let (Some(error), None) = (&failure, buckets) {
             let mut meter = agy_meter(&name, active);
-            meter.set_reason(ReasonCode::OrcaRateLimitError, Some(&error));
+            meter.set_reason(ReasonCode::OrcaRateLimitError, Some(error));
             meters.push(meter);
             continue;
         }
@@ -311,6 +313,10 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
                 meter.as_of_seconds = as_of;
                 meter.state = if fresh { "fresh" } else { "stale" }.into();
                 meter.clear_reason();
+                if let Some(error) = &failure {
+                    meter.state = "stale".into();
+                    meter.set_reason(ReasonCode::OrcaRateLimitError, Some(error));
+                }
             }
             meters.push(meter);
         }

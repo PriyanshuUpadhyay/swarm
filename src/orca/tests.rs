@@ -241,6 +241,30 @@ fn a_bad_agy_bucket_fails_alone() {
 }
 
 #[test]
+fn an_agy_error_with_buckets_keeps_their_numbers_stale() {
+    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let limits = &mut value["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"];
+    limits["status"] = json!("error");
+    limits["error"] = json!("refresh failed");
+    let meters = agy_meters(&Snapshot::from_value(value), 1_797_844_700);
+    let first = &meters[0];
+    assert_eq!(
+        (
+            first.state.as_str(),
+            first.used_pct.is_some(),
+            first.reason_code,
+            first.reason.as_deref()
+        ),
+        (
+            "stale",
+            true,
+            Some(ReasonCode::OrcaRateLimitError),
+            Some("refresh failed")
+        )
+    );
+}
+
+#[test]
 fn orca_not_running_fails_clean() {
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     let error = read_json(
