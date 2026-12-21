@@ -53,6 +53,8 @@ pub struct Account {
     /// `pro` or `free`. None when the login names no plan.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// Orca starts the provider's next agent on this account (`orca account list`).
+    pub active: bool,
 }
 
 impl AccountList {

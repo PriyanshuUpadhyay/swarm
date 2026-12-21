@@ -99,10 +99,6 @@ fn load_at(path: &Path) -> Result<Metadata, String> {
     })
 }
 
-pub(crate) fn load() -> Result<Metadata, String> {
-    load_at(&path()?)
-}
-
 fn encode(accounts: &[Entry]) -> String {
     let mut document = DocumentMut::new();
     document["version"] = value(1);
@@ -235,36 +231,6 @@ pub fn reset(expected: &str) -> Result<String, String> {
     })
 }
 
-pub(crate) fn merge(
-    provider: Provider,
-    native: Vec<(String, PathBuf)>,
-    metadata: &[Entry],
-) -> Vec<(String, PathBuf)> {
-    // The native default keeps its name; owner references outrank other discovered names.
-    let (defaults, others): (Vec<_>, Vec<_>) =
-        native.into_iter().partition(|(name, _)| name == "default");
-    let entries = metadata
-        .iter()
-        .filter(|entry| entry.provider == provider)
-        .map(|entry| (entry.name.clone(), entry.home.clone()));
-    let mut names = BTreeSet::new();
-    let mut homes = BTreeSet::new();
-    defaults
-        .into_iter()
-        .chain(entries)
-        .chain(others)
-        .filter_map(|(name, path)| {
-            let path = std::fs::canonicalize(&path).unwrap_or(path);
-            if names.contains(&name) || homes.contains(&path) {
-                return None;
-            }
-            names.insert(name.clone());
-            homes.insert(path.clone());
-            Some((name, path))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,33 +258,5 @@ mod tests {
         ] {
             assert!(parse(&text).is_err());
         }
-    }
-
-    #[test]
-    fn metadata_names_keep_the_native_default_and_deduplicate_active_references() {
-        let metadata = [
-            Entry {
-                provider: Provider::Codex,
-                name: "work".into(),
-                home: "/tmp/external-native-home".into(),
-            },
-            Entry {
-                provider: Provider::Codex,
-                name: "personal".into(),
-                home: "/tmp/default-native-home".into(),
-            },
-        ];
-        let native = vec![
-            ("default".into(), "/tmp/default-native-home".into()),
-            ("current".into(), "/tmp/external-native-home".into()),
-            ("work".into(), "/tmp/old-native-home".into()),
-        ];
-        assert_eq!(
-            merge(Provider::Codex, native, &metadata),
-            vec![
-                ("default".into(), "/tmp/default-native-home".into()),
-                ("work".into(), "/tmp/external-native-home".into())
-            ]
-        );
     }
 }

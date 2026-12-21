@@ -36,7 +36,6 @@ extension AppDelegate {
         pendingVisibilityCheck?.cancel(); pendingVisibilityCheck = nil
         keyOpen = false
         hoverHeld = false
-        model.popup = nil
         model.isOpen = false
         setClickThrough(true)
         panel.orderOut(nil)

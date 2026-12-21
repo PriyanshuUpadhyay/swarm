@@ -20,32 +20,25 @@ pub(super) fn cache_path(provider: Provider) -> Result<std::path::PathBuf, Strin
         .join(".swarm");
     let resolved_root = resolved_parent(&root);
     let home = std::path::PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
-    for provider in [Provider::Codex, Provider::Claude] {
-        let variable = if provider == Provider::Codex {
-            "CODEX_HOME"
-        } else {
-            "CLAUDE_CONFIG_DIR"
-        };
-        let active = std::env::var_os(variable)
+    // Every account home is the CLI's own, one a variable names, or one inside Orca's data folder;
+    // a refresh also checks each account's home (`refresh_accounts`).
+    let homes = [
+        home.join(".codex"),
+        home.join(".claude"),
+        crate::orca::user_data(),
+    ]
+    .into_iter()
+    .chain(
+        ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+            .into_iter()
+            .filter_map(std::env::var_os)
             .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from);
-        let discovery = crate::profiles::native::discover(provider, &home, active);
-        if discovery
-            .homes
-            .iter()
-            .chain(&discovery.skipped)
-            .any(|(_, path)| resolved_root.starts_with(resolved_parent(path)))
-        {
+            .map(std::path::PathBuf::from),
+    );
+    for path in homes {
+        if resolved_root.starts_with(resolved_parent(&path)) {
             return Err("Swarm usage cache must be outside provider homes".into());
         }
-    }
-    let metadata = crate::accounts::load()?;
-    if metadata
-        .accounts
-        .iter()
-        .any(|entry| resolved_root.starts_with(resolved_parent(&entry.home)))
-    {
-        return Err("Swarm usage cache must be outside provider homes".into());
     }
     crate::paths::root_dir()
         .map(|root| root.join(format!("{provider}-usage.json")))
@@ -86,12 +79,14 @@ pub(super) fn status_meter(
         as_of_seconds: None,
         reset_credits: None,
         plan: None,
+        active: account.is_some_and(|account| account.active),
     };
     meter.set_reason(code, text);
     meter
 }
 
-/// Read cached quota values; native identity calls share this deadline.
+/// Read cached quota values; native identity calls share this deadline. AGY usage is Orca's own
+/// reading, from the same Orca account list.
 pub fn read(deadline: Instant) -> Result<Usage, String> {
     let now = now_seconds();
     let codex = crate::profiles::native::identities(Provider::Codex, deadline)?;
@@ -101,7 +96,10 @@ pub fn read(deadline: Instant) -> Result<Usage, String> {
         &emails(&claude.accounts),
         for_accounts(&claude, now)?,
     ));
-    meters.extend(agy::read_agy(now));
+    meters.extend(crate::orca::agy_usage(
+        crate::orca::snapshot(deadline).as_ref(),
+        now,
+    ));
     Ok(Usage { meters })
 }
 
@@ -120,7 +118,7 @@ fn normalized_email(account: &Account) -> Option<String> {
 
 /// Two accounts of one provider that sign in with one email are one account, so the meters show it
 /// once: the account with a fresh reading wins, then one with any reading, then the one not named
-/// `default`, then the first.
+/// `default`, then the first. The row that stays is active when either twin is.
 pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -> Vec<UsageMeter> {
     let reads = |name: &str, fresh: bool| {
         meters.iter().any(|meter| {
@@ -129,7 +127,13 @@ pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -
                 && (!fresh || meter.state == "fresh")
         })
     };
+    let active = |name: &str| {
+        meters
+            .iter()
+            .any(|meter| meter.account.as_deref() == Some(name) && meter.active)
+    };
     let mut dropped = Vec::new();
+    let mut activated = Vec::new();
     for (name, email) in emails {
         let twins: Vec<&str> = emails
             .iter()
@@ -145,6 +149,9 @@ pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -
         if name != keep {
             dropped.push(name.clone());
         }
+        if active(name) {
+            activated.push(keep.to_string());
+        }
     }
     meters
         .into_iter()
@@ -153,6 +160,13 @@ pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -
                 .account
                 .as_ref()
                 .is_none_or(|name| !dropped.contains(name))
+        })
+        .map(|mut meter| {
+            meter.active |= meter
+                .account
+                .as_ref()
+                .is_some_and(|name| activated.contains(name));
+            meter
         })
         .collect()
 }
@@ -269,6 +283,7 @@ fn meters_from_cache(
                 meter.provider = provider.into();
                 meter.account = Some(account.name.clone());
                 meter.label = account.name.clone();
+                meter.active = account.active;
 
                 normalize_meter(&meter, now)
             }));
@@ -350,157 +365,6 @@ pub(crate) fn normalize_meter(stored: &UsageMeter, now: i64) -> UsageMeter {
     meter
 }
 
-/// Refresh Codex only and atomically replace its nonsecret cache outside provider homes.
-/// Every identity and quota request uses the supplied total deadline.
-pub fn refresh_codex(deadline: Instant) -> Result<Usage, String> {
-    refresh(Provider::Codex, deadline)
-}
-
-pub fn refresh_claude(deadline: Instant) -> Result<Usage, String> {
-    refresh(Provider::Claude, deadline)
-}
-
-/// Refreshes usage for an automatic pick if the cache is missing or older than MAX_AGE_SECONDS,
-/// or a signed-in account with a usage source has no reading, such as one with an expired token.
-/// None means no refresh was needed or it failed; the pick then uses the cache.
-pub fn refresh_if_old(
-    provider: Provider,
-    accounts: &AccountList,
-    deadline: Instant,
-) -> Option<Vec<UsageMeter>> {
-    let age = std::fs::metadata(cache_path(provider).ok()?)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|modified| modified.elapsed().ok());
-    if age.is_some_and(|age| age.as_secs() <= MAX_AGE_SECONDS as u64)
-        && !accounts.accounts.iter().any(|account| {
-            account.auth_state == AuthState::SignedIn
-                && !account.invalid_home()
-                && account.usage_state != "no_source"
-                && !matches!(account.usage_state.as_str(), "fresh" | "stale")
-        })
-    {
-        return None;
-    }
-    refresh_accounts(provider, accounts.accounts.clone(), deadline)
-        .ok()
-        .map(|usage| usage.meters)
-}
-
-fn refresh(provider: Provider, deadline: Instant) -> Result<Usage, String> {
-    // The path check comes before the account read, which creates the swarm home.
-    cache_path(provider)?;
-    let accounts = crate::profiles::native::identities(provider, deadline)?.accounts;
-    // Folded for display only; an automatic pick (refresh_if_old) needs every account's meters.
-    let twins = emails(&accounts);
-    let usage = refresh_accounts(provider, accounts, deadline)?;
-    Ok(Usage {
-        meters: fold_twins(&twins, usage.meters),
-    })
-}
-
-fn refresh_accounts(
-    provider: Provider,
-    accounts: Vec<Account>,
-    deadline: Instant,
-) -> Result<Usage, String> {
-    let path = cache_path(provider)?;
-    let previous = cached_accounts(provider, &accounts, now_seconds());
-    let resolved_cache = resolved_parent(&path);
-    if accounts.iter().any(|account| {
-        resolved_cache.starts_with(resolved_parent(std::path::Path::new(&account.home)))
-    }) {
-        return Err("Swarm usage cache must be outside provider homes".into());
-    }
-    // Each read starts the CLI or a request, so the accounts are read at once under the deadline.
-    let reads: Vec<_> = std::thread::scope(|scope| {
-        let reads: Vec<_> = accounts
-            .iter()
-            .map(|account| {
-                scope.spawn(move || match account.auth_state {
-                    AuthState::SignedOut => None,
-                    _ if provider == Provider::Codex => Some(fresh_codex(account, deadline)),
-                    _ => Some(fresh_claude(account, deadline).and_then(|meters| {
-                        if meters
-                            .iter()
-                            .any(|meter| meter.reason_code == Some(ReasonCode::TokenExpired))
-                        {
-                            let renewed = claude::renew_claude(account, deadline);
-                            match fresh_claude(account, deadline) {
-                                // A failed renewal can leave no time to read the token again.
-                                Err(_) if !renewed => Ok(meters),
-                                read => read,
-                            }
-                        } else {
-                            Ok(meters)
-                        }
-                    })),
-                })
-            })
-            .collect();
-        reads
-            .into_iter()
-            .map(|read| read.join().expect("a usage read panicked"))
-            .collect()
-    });
-    let mut cache = Cache::default();
-    let mut meters = Vec::new();
-    for (account, read) in accounts.into_iter().zip(reads) {
-        let account_meters = match read {
-            None => vec![status_meter(
-                provider,
-                Some(&account),
-                "missing",
-                ReasonCode::NoCredentials,
-                None,
-            )],
-            Some(read) => match read {
-                Ok(meters) => meters,
-                Err(_) => {
-                    let retained: Vec<_> = previous
-                        .iter()
-                        .filter(|meter| {
-                            meter.account.as_deref() == Some(&account.name)
-                                && matches!(meter.state.as_str(), "fresh" | "stale" | "failed")
-                        })
-                        .map(|meter| {
-                            let mut meter = meter.clone();
-                            if meter.state != "failed" {
-                                meter.state = "stale".into();
-                                meter.set_reason(ReasonCode::RefreshFailed, None);
-                            }
-                            meter
-                        })
-                        .collect();
-                    if retained.is_empty() {
-                        vec![status_meter(
-                            provider,
-                            Some(&account),
-                            "failed",
-                            ReasonCode::ReadFailed,
-                            Some(if provider == Provider::Codex {
-                                "Codex usage read failed"
-                            } else {
-                                "Claude usage read failed"
-                            }),
-                        )]
-                    } else {
-                        retained
-                    }
-                }
-            },
-        };
-        cache.accounts.push(CachedAccount {
-            identity: login_digest(&account),
-            home: account.home,
-            meters: account_meters.clone(),
-        });
-        meters.extend(account_meters);
-    }
-    write_cache(&path, &cache)?;
-    Ok(Usage { meters })
-}
-
 pub(super) fn write_cache(path: &std::path::Path, cache: &Cache) -> Result<(), String> {
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::now_v7()));
     let mut file = std::fs::OpenOptions::new()
@@ -518,6 +382,9 @@ pub(super) fn write_cache(path: &std::path::Path, cache: &Cache) -> Result<(), S
     }
     written.map_err(String::from)
 }
+
+mod refresh;
+pub use refresh::{refresh_claude, refresh_codex, refresh_if_old};
 
 #[cfg(test)]
 mod tests;

@@ -37,6 +37,7 @@ mod claude;
 mod codex;
 mod openusage;
 
+pub(crate) use agy::group_label as agy_group_label;
 pub use agy::{AgyQuota, refresh_agy};
 pub use cache::*;
 pub use claude::claude_keychain_service;
@@ -132,6 +133,7 @@ mod tests {
             renewable: false,
             login: None,
             plan: None,
+            active: false,
         }
     }
 
@@ -230,6 +232,7 @@ mod tests {
                 as_of_seconds: Some(1_791_000_000),
                 reset_credits: None,
                 plan: None,
+                active: false,
             };
             if state == "stale" {
                 meter.set_reason(ReasonCode::RefreshFailed, None);

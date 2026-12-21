@@ -212,19 +212,14 @@ pub fn discover(provider: Provider, home: &Path, active: Option<PathBuf>) -> Dis
     }
 }
 
-/// The account variables a chat launched on account `name` got, found with no CLI read.
+/// The account variables a chat launched on account `name` got, from Orca's account list.
 pub fn launch_env(provider: Provider, name: &str) -> Result<BTreeMap<String, String>, String> {
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
-    let metadata = crate::accounts::load()?;
-    crate::accounts::merge(
-        provider,
-        discover(provider, &home, None).homes,
-        &metadata.accounts,
-    )
-    .into_iter()
-    .find(|(known, _)| known == name)
-    .map(|(name, path)| provider.launch_env(&name, &path.to_string_lossy()))
-    .ok_or_else(|| format!("unknown {} account {name}", provider.id()))
+    let snapshot = crate::orca::snapshot(deadline(10))?;
+    crate::orca::accounts(&snapshot, provider)
+        .into_iter()
+        .find(|account| account.name == name)
+        .map(|account| provider.launch_env(&account.name, &account.home.to_string_lossy()))
+        .ok_or_else(|| format!("unknown {} account {name}", provider.id()))
 }
 
 pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String> {
@@ -240,60 +235,53 @@ fn load_inner(
     deadline: Instant,
     include_usage: bool,
 ) -> Result<AccountList, String> {
-    let metadata = crate::accounts::load()?;
     let mut list = super::empty_accounts(provider);
-    list.revision = metadata.revision;
-    list.modified = !metadata.accounts.is_empty();
     if !provider.has_accounts() {
         return Ok(list);
     }
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
-    let active = match provider {
-        Provider::Codex => std::env::var_os("CODEX_HOME"),
-        _ => std::env::var_os(crate::providers::CLAUDE_STORAGE_ENV)
-            .filter(|value| !value.is_empty())
-            .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR")),
-    }
-    .filter(|value| !value.is_empty())
-    .map(PathBuf::from);
-    // Secure-storage paths can differ from legacy config homes; retain the known account name.
-    let active = if provider == Provider::Claude && active.is_some() {
-        let known = crate::accounts::merge(
-            provider,
-            discover(provider, &home, None).homes,
-            &metadata.accounts,
-        );
-        active.map(|active| {
-            known
-                .into_iter()
-                .find_map(|(name, path)| {
-                    crate::providers::secure_storage_dir(&path.to_string_lossy(), &name)
-                        .filter(|storage| {
-                            resolved(PathBuf::from(storage)) == resolved(active.clone())
-                        })
-                        .map(|_| path)
-                })
-                .unwrap_or(active)
-        })
-    } else {
-        active
-    };
-    let discovery = discover(provider, &home, active);
-    let homes = crate::accounts::merge(provider, discovery.homes, &metadata.accounts);
-    list.source = Some("swarm".into());
+    list.source = Some("orca".into());
+    // The accounts are the ones Orca manages (ADR 0190). With no answer from Orca the read fails:
+    // a refresh then writes no cache, and the HUD keeps its last good rows with the error.
+    let orca = crate::orca::accounts(&crate::orca::snapshot(deadline)?, provider);
     list.state = "ready".into();
+    list.current_home = orca
+        .iter()
+        .find(|account| account.active)
+        .map(|account| account.home.to_string_lossy().into_owned());
     // Each read starts the CLI, which takes about a second, so the homes are read at once: in a row,
     // every home after the first few would pass the shared deadline.
-    let homes: Vec<_> = homes
-        .into_iter()
-        .map(|(name, path)| (name, path.to_string_lossy().into_owned()))
+    let homes: Vec<_> = orca
+        .iter()
+        .map(|account| {
+            (
+                account.name.clone(),
+                account.home.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    // An Orca Codex home with no `auth.json` is signed out; Codex is not started to learn it.
+    let signed_out: Vec<bool> = orca
+        .iter()
+        .map(|account| {
+            provider == Provider::Codex
+                && !account.system
+                && !account.home.join("auth.json").is_file()
+        })
         .collect();
     let identities: Vec<_> = std::thread::scope(|scope| {
         let reads: Vec<_> = homes
             .iter()
-            .map(|(name, path)| {
+            .zip(&signed_out)
+            .map(|((name, path), signed_out)| {
                 let identity_env = provider.identity_env(name, path);
                 scope.spawn(move || match provider {
+                    Provider::Codex if *signed_out => Ok(Identity {
+                        auth_state: AuthState::SignedOut,
+                        email: None,
+                        api_key: false,
+                        login: None,
+                        plan: None,
+                    }),
                     Provider::Codex => match codex_file_identity(Path::new(path)) {
                         Some(identity) => Ok(identity),
                         None => AppServer::start(&identity_env, deadline)
@@ -332,8 +320,8 @@ fn load_inner(
             .map(|read| read.join().expect("an account read panicked"))
             .collect()
     });
-    // One login signed in from two homes is one account. The CLI's own home, `default`, gives way to
-    // a named home, so `--profile NAME` keeps working; else the first name stays.
+    // One login signed in from two homes is one account. The CLI's own home, `system`, gives way to
+    // an Orca account; else the first name stays.
     let login = |identity: &Result<Identity, NativeReadError>| match identity {
         Ok(Identity {
             auth_state: AuthState::SignedIn,
@@ -343,7 +331,7 @@ fn load_inner(
         }) => Some((email.clone(), login.clone())),
         _ => None,
     };
-    let alias = |name: &str| matches!(name, "default" | "current");
+    let alias = |name: &str| name == crate::orca::SYSTEM;
     let keep: Vec<bool> = (0..homes.len())
         .map(|i| {
             let Some(own) = login(&identities[i]) else {
@@ -391,11 +379,29 @@ fn load_inner(
 
     list.default_plan = homes
         .iter()
-        .position(|(name, _)| name == "default")
+        .position(|(name, _)| name == crate::orca::SYSTEM)
         .and_then(|i| plans[i].clone());
 
-    for ((((name, path), identity), keep), merged_plan) in
-        homes.into_iter().zip(identities).zip(keep).zip(plans)
+    // A dropped twin hands its active mark to the account that stays.
+    let active: Vec<bool> = (0..homes.len())
+        .map(|i| {
+            orca[i].active
+                || login(&identities[i]).is_some_and(|own| {
+                    (0..homes.len()).any(|j| {
+                        !keep[j] && orca[j].active && login(&identities[j]).as_ref() == Some(&own)
+                    })
+                })
+        })
+        .collect();
+    let orca_emails: Vec<_> = orca.into_iter().map(|account| account.email).collect();
+
+    for ((((((name, path), identity), keep), merged_plan), active), orca_email) in homes
+        .into_iter()
+        .zip(identities)
+        .zip(keep)
+        .zip(plans)
+        .zip(active)
+        .zip(orca_emails)
     {
         if !keep {
             continue;
@@ -420,7 +426,7 @@ fn load_inner(
 
         list.accounts.push(Account {
             name,
-            email,
+            email: email.or(orca_email),
             home: path,
             env,
             auth_state,
@@ -439,54 +445,15 @@ fn load_inner(
             renewable: false,
             login,
             plan: merged_plan,
+            active,
         });
     }
     if include_usage {
         let meters = crate::usage::for_accounts(&list, crate::usage::now_seconds())?;
         super::apply_usage(&mut list, &meters);
     }
-    for (name, path) in discovery.skipped {
-        let canonical = resolved(path.clone());
-        if list
-            .accounts
-            .iter()
-            .any(|account| Path::new(&account.home) == canonical)
-        {
-            continue;
-        }
-        let path = path.to_string_lossy().into_owned();
-        let display_path = path.escape_debug();
-        let reason = format!(
-            "Skipped native home {display_path}: invalid account name; use 1-{} lowercase ASCII letters, digits, '.', '_' or '-'; no '..' or reserved auto, default, current, '.', '..' names",
-            crate::config::MAX_ACCOUNT_NAME_LENGTH
-        );
-        eprintln!("swarm: {reason}");
-        // Empty and reserved labels use the path to avoid missing or duplicate row names.
-        let name = if name.is_empty() || matches!(name.as_str(), "auto" | "default" | "current") {
-            path.clone()
-        } else {
-            name
-        };
-        list.accounts.push(Account {
-            name,
-            home: path,
-            env: BTreeMap::new(),
-            email: None,
-            auth_state: AuthState::Unavailable,
-            remaining_pct: None,
-            usage_state: "no_source".into(),
-            usage_source: None,
-            summary: Some(reason),
-            invalid_home: true,
-            fable_spent: false,
-            renewable: false,
-            login: None,
-            plan: None,
-        });
-    }
     list.accounts
         .sort_by(|left, right| left.name.cmp(&right.name));
-    list.current_home = discovery.current.to_str().map(str::to_string);
     // Only a caller of `load` uses `auto`. A usage read must not read the roles config, which can
     // write its one-time import and warn on each read.
     if include_usage {

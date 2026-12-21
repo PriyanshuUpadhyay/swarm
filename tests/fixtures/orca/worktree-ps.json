@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "result": {
+    "worktrees": [
+      {
+        "worktreeId": "wt-one",
+        "agents": [
+          {"agentType": "claude", "state": "working", "orcaSessionId": "s-claude-work", "paneKey": "p1"},
+          {"agentType": "codex", "state": "blocked", "orcaSessionId": "s-codex-blocked", "paneKey": "p2"},
+          {"agentType": "antigravity", "state": "waiting", "orcaSessionId": null, "paneKey": "p3"},
+          {"agentType": "pi", "state": "done", "orcaSessionId": "s-pi-done", "paneKey": "p4"}
+        ]
+      },
+      {
+        "worktreeId": "wt-two",
+        "agents": [
+          {"agentType": "pi", "state": "working", "orcaSessionId": "s-pi-work", "paneKey": "p5"},
+          {"agentType": "cursor", "state": "working", "orcaSessionId": "s-cursor", "paneKey": "p6"},
+          {"agentType": "claude", "state": "sleeping", "orcaSessionId": "s-claude-odd", "paneKey": "p7"}
+        ]
+      },
+      {"worktreeId": "wt-empty"}
+    ]
+  }
+}

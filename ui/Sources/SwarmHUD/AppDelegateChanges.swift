@@ -1,26 +1,23 @@
-// ADR 0156: the HUD reads its chats when `swarm` signals a store change, not on a fast poll.
+// ADR 0156: the HUD reads its agents when `swarm` signals a change. Orca's agents (ADR 0190) send no
+// signal, so a 5 s poll reads them too.
 import AppKit
 import notify
 
 /// A turn end writes the state and then the notice, so the signals of one burst wait this long and
 /// cost one read.
 private let changeDelay: TimeInterval = 0.25
+/// How often Orca's agents are read; a "needs you" shows within this time.
+private let workingPoll: TimeInterval = 5
 
 extension AppDelegate {
-    /// Starts the reads of the working agents and the inbox: now, on each change signal, and each minute.
+    /// Starts the reads of the working agents: now, on each change signal, and every few seconds.
     func startChatReads() {
         model.readWorking()
-        model.readInbox()
         listenForChanges()
-        // swarm signals each change, so this poll only catches what no write marks, such as a
-        // `working` report that grows old, and a signal that was lost.
-        workingTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-            MainActor.assumeIsolated {
-                self.model.readWorking()
-                self.model.readInbox()
-            }
+        workingTimer = Timer.scheduledTimer(withTimeInterval: workingPoll, repeats: true) { _ in
+            MainActor.assumeIsolated { self.model.readWorking() }
         }
-        workingTimer?.tolerance = 5
+        workingTimer?.tolerance = 1
     }
 
     /// ADR 0156: `swarm` posts this Darwin notify name (`hud::CHANGED`) when an agent's state, a pane,
@@ -39,7 +36,6 @@ extension AppDelegate {
             guard let self else { return }
             pendingChange = nil
             model.readWorking()
-            model.readInbox()
         }
         pendingChange = item
         DispatchQueue.main.asyncAfter(deadline: .now() + changeDelay, execute: item)

@@ -356,6 +356,7 @@ mod tests {
             renewable: false,
             login: None,
             plan: None,
+            active: false,
         }
     }
 
@@ -408,6 +409,7 @@ mod tests {
                 as_of_seconds: None,
                 reset_credits: None,
                 plan: None,
+                active: false,
             });
         }
 

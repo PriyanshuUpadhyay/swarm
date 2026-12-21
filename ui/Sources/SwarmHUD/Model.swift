@@ -7,35 +7,16 @@ import SwarmHUDCore
 final class UsageModel {
     var accounts: [UsageAccount] = [] { didSet { updateWings() } }
     var history: [HistorySample] = [] { didSet { updateWings() } }
-    /// Working and waiting swarm agents per provider, from `swarm working --json`; empty when none or unknown.
+    /// Orca's working and waiting agents per provider, from `swarm working --json` (ADR 0190);
+    /// empty when none or unknown.
     var agents = WorkingSnapshot() { didSet { updateWings() } }
-    /// ADR 0147: the waiting agents and the unseen chat results, from `swarm notices --inbox --json`.
-    var inbox = InboxSnapshot() { didSet { updateWings() } }
-    /// The card under the notch for what just came in; nil while the card is open.
-    var popup: Popup? {
-        didSet {
-            // The cursor that held the last popup does not hold the next one.
-            if popup == nil { popupHovered = false }
-            if popup != oldValue { wingsChanged?() }
-        }
-    }
-    /// Set by the app delegate: says a new popup line aloud for VoiceOver.
+    /// Set by the app delegate: says a new "needs you" aloud for VoiceOver.
     @ObservationIgnored var announce: ((String) -> Void)?
-    /// Set by the app delegate: plays the sound for a chat that converged (ADR 0156) or an agent that waits.
+    /// Set by the app delegate: plays the sound for an agent that starts to wait for the owner.
     @ObservationIgnored var chime: (() -> Void)?
-    /// The cursor is on the popup, so a done popup waits for it to leave.
-    @ObservationIgnored var popupHovered = false
-    /// The keys of the last inbox read; nil before the first, so a new HUD pops nothing old.
-    @ObservationIgnored private var knownKeys: Set<String>?
-    /// Why the last Open, answer, or Clear failed, such as "the question changed; read it again".
-    /// Each failure is said aloud, also one with the same text as the last.
-    var actionError: String? {
-        didSet { if let actionError { announce?(actionError) } }
-    }
-    /// The chats with an Open on the way, so a double click runs one `swarm focus`.
-    @ObservationIgnored var opening: Set<String> = []
-    /// The need cards with an answer on the way, so a second click cannot send a second answer.
-    var answering: Set<String> = []
+    /// The ids of the agents that waited at the last read; nil before the first, so a new HUD
+    /// plays nothing for an old wait.
+    @ObservationIgnored private var knownBlocked: Set<String>?
     /// The closed wings' words and how much they widen each wing, kept with their inputs, because
     /// the hover check reads the closed size on every mouse move.
     private(set) var wings = WingText()
@@ -66,10 +47,8 @@ final class UsageModel {
     var phase: DayPhase = .at(Date())
     /// Set by the app delegate: opens the card for the keyboard or a VoiceOver action.
     @ObservationIgnored var toggleFromKeyboard: (() -> Void)?
-    /// Set by the app delegate: closes the card and the popup at once, after a click.
+    /// Set by the app delegate: closes the card at once, after a click.
     @ObservationIgnored var closeHUD: (() -> Void)?
-    /// Set by the app delegate: Swarm.app is the front app, so only a wait gets a popup.
-    @ObservationIgnored var swarmInFront: (() -> Bool)?
     /// Set by the app delegate: a macOS Focus mode (such as Do Not Disturb) is active.
     @ObservationIgnored var isDoNotDisturb: (() -> Bool)?
     /// The active app is presenting full screen. Hide the HUD without muting its chime.
@@ -86,21 +65,9 @@ final class UsageModel {
     private var reading = false
     private var readQueued = false
     private var readingWorking = false
-    private var readingInbox = false
     /// A change signal that came during a read; the read runs again after it, so the change is not
     /// left for the slow poll.
     private var workingQueued = false
-    private var inboxQueued = false
-    /// Why the last inbox read failed; nil after a good one. The last good inbox stays.
-    var inboxError: String? {
-        didSet { if let inboxError, inboxError != oldValue { announce?(inboxError) } }
-    }
-    /// The card's one error line: a failed action first, because the owner just did it.
-    var shownError: String? { actionError ?? inboxError }
-    /// Goes up when an Open, answer, or Clear starts and when it ends. A read that saw it change
-    /// may hold rows from before the action, so it is dropped and read again. The poll never
-    /// changes it, so a slow read still lands.
-    @ObservationIgnored private var inboxEpoch = 0
     private var refreshQueued: Set<String> = []
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment, historyURL: URL? = nil) {
@@ -113,7 +80,7 @@ final class UsageModel {
     }
 
     private func updateWings() {
-        let text = wingText(agents, best: bestAccount(accounts, history: history, now: now ?? Date()), inbox: inbox)
+        let text = wingText(agents, best: bestAccount(accounts, history: history, now: now ?? Date()))
         guard text != wings else { return }
         (wings, wingExtra) = (text, Layout.wingExtra(text))
         wingsChanged?()
@@ -165,96 +132,37 @@ final class UsageModel {
         try? JSONEncoder().encode(history).write(to: historyURL, options: .atomic)
     }
 
-    /// Reads the store only, so it may run every few seconds; a failure reads as nothing working.
+    /// Asks Orca, so it may run every few seconds; a failure reads as nothing working.
     func readWorking() {
         guard !readingWorking else { workingQueued = true; return }
         readingWorking = true
         let swarm = swarm
         Task {
-            let result = await offPool { run(swarm, ["working", "--json"], timeout: 2) }
+            let result = await offPool { run(swarm, ["working", "--json"], timeout: 4) }
             let agents = (try? result.get()).map(WorkingSnapshot.read) ?? WorkingSnapshot()
-            if agents.isActive { lastActive = Date() }
-            if let busy = busiest(agents.working), busy != lastWorking { lastWorking = busy }
-            if agents != self.agents { self.agents = agents }
+            apply(agents: agents)
             readingWorking = false
             if workingQueued { workingQueued = false; readWorking() }
         }
     }
 
-    /// The store and at most three screen reads; a failure keeps the last inbox on screen.
-    func readInbox() {
-        guard !readingInbox else { inboxQueued = true; return }
-        readingInbox = true
-        let swarm = swarm, epoch = inboxEpoch
-        Task {
-            let result = await offPool { run(swarm, ["notices", "--inbox", "--json"], timeout: 3) }
-            readingInbox = false
-            guard epoch == inboxEpoch else { inboxQueued = false; readInbox(); return }
-            defer { if inboxQueued { inboxQueued = false; readInbox() } }
-
-            // A failed read keeps the last inbox on screen, and the error line says it is old.
-            switch result {
-            case .success(let data):
-                if let inbox = InboxSnapshot.read(data) {
-                    inboxError = nil
-                    apply(inbox: inbox, now: Date())
-                } else {
-                    inboxError = "Could not read the inbox: this swarm prints another format"
-                }
-            case .failure(let error):
-                inboxError = "Could not read the inbox: \(error.text)"
-            }
+    /// An empty read (also a failed one: `swarm working` then prints no agent) keeps the known
+    /// waits, so the next good read does not play the sound again for an old wait.
+    func apply(agents: WorkingSnapshot) {
+        if agents.isActive { lastActive = Date() }
+        if let busy = busiest(agents.working), busy != lastWorking { lastWorking = busy }
+        let blocked = Set(agents.agents.filter(\.blocked).map(\.id))
+        // One sound per read for the agents that started to wait, never under a Focus mode.
+        if let known = knownBlocked, let first = agents.agents.first(where: { $0.blocked && !known.contains($0.id) }) {
+            if isDoNotDisturb?() != true { chime?() }
+            announce?("\(providerTitle(first.provider)) \(needsYouWord)")
         }
-    }
-
-    /// An Open, answer, or Clear starts to change the store.
-    func inboxChanging() { inboxEpoch += 1 }
-
-    /// The action is done, so the inbox is read again.
-    func inboxChanged() {
-        inboxEpoch += 1
-        readInbox()
+        if !agents.agents.isEmpty || knownBlocked == nil { knownBlocked = blocked }
+        if agents != self.agents { self.agents = agents }
     }
 
     func shouldHideHUD(duringFocus: Bool) -> Bool {
         duringFocus || isFullScreen?() == true
-    }
-
-    func apply(inbox: InboxSnapshot, now: Date) {
-        let dnd = isDoNotDisturb?() == true
-        let new = newPopupItems(inbox, known: knownKeys)
-        knownKeys = inboxKeys(inbox)
-        // One sound per read, so a burst of chats that end together plays once.
-        if playsSound(inbox, new: new, doNotDisturb: dnd) { chime?() }
-        if inbox != self.inbox { self.inbox = inbox }
-
-        if shouldHideHUD(duringFocus: dnd) {
-            popup = nil
-            return
-        }
-
-        var next = prunePopup(popup, inbox: inbox)
-        // The open card lists the same items, so it needs no popup.
-        if !isOpen {
-            next = mergePopup(next, new: popupItems(new, swarmInFront: swarmInFront?() == true, doNotDisturb: dnd), now: now)
-        }
-        popup = next
-
-        // The open card shows a new item at once, so VoiceOver hears it there too.
-        if let first = new.first, popup != nil || isOpen {
-            announce?("\(first.title) \(first.word): \(first.body)")
-        }
-        if !new.isEmpty, let shown = popup, !shown.stays {
-            Task {
-                try? await Task.sleep(for: .seconds(Popup.peek))
-                closeExpiredPopup()
-            }
-        }
-    }
-
-    /// A done popup closes once its peek ends and the cursor is off it.
-    func closeExpiredPopup(now: Date = Date()) {
-        if popup?.expired(now: now, hovered: popupHovered) == true { popup = nil }
     }
 
     /// A provider call per provider with a meter, never automatic, at most once in 300 s each.

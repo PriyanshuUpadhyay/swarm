@@ -13,6 +13,11 @@ struct AccountName: View {
         // The mark names the provider, so the name stands alone.
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
+                if account.active {
+                    Circle().fill(Palette.resets).frame(width: Layout.dot, height: Layout.dot)
+                        .help("Orca uses this account next")
+                        .accessibilityLabel("Orca uses this account next")
+                }
                 Text(account.name).font(.system(size: 13, weight: .medium)).foregroundStyle(color)
                     .lineLimit(1).truncationMode(.middle)
                     .help(denseName)
