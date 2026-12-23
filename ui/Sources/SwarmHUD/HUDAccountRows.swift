@@ -15,6 +15,7 @@ struct BlockHead: View {
                 Text(providerTitle(block.provider).uppercased())
             }
             .frame(width: Layout.markColumn + Layout.gap + nameColumn, alignment: .leading)
+
             ForEach(block.kinds, id: \.self) { kind in
                 Text(columnTitle(kind)).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -56,17 +57,19 @@ struct AccountRow: View {
             NextMark(active: account.active, hidden: continues)
             AccountName(account: account, continues: continues)
                 .frame(width: nameColumn, alignment: .leading)
+
             ForEach(kinds, id: \.self) { kind in
                 if let window = account.windows.first(where: { $0.kind == kind }) {
                     WindowCell(window: window, pace: pace(account: account, window: window, history: history, now: now),
                                old: oldAge(window), now: now)
                 } else {
                     // The column is the provider's, so this account may have no such limit.
-                    Text(kind == .session && account.hasNoSessionLimit ? "no 5-hour limit" : "—")
+                    let noLimit = kind == .session && account.hasNoSessionLimit
+                    Text(noLimit ? "no 5-hour limit" : "—")
                         .font(.system(size: 11.5)).foregroundStyle(Palette.glassDim)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .help(kind == .session && account.hasNoSessionLimit ? "This Claude plan has no 5-hour limit" : "No \(kind.title) reading")
-                        .accessibilityLabel("\(kind.title) no reading")
+                        .help(noLimit ? "This Claude plan has no 5-hour limit" : "No \(kind.title) reading")
+                        .accessibilityLabel(noLimit ? "no 5-hour limit" : "\(kind.title) no reading")
                 }
             }
         }
@@ -78,7 +81,7 @@ struct AccountRow: View {
     /// "3d", for a window whose reading is older than 5 minutes; a failed read makes every number
     /// at least as old as the last good read. Nil for a fresh one.
     private func oldAge(_ window: UsageWindow) -> String? {
-        guard readFailed || !window.isFresh else { return nil }
+        guard window.isOld(readFailed: readFailed) else { return nil }
         let at = [window.asOf, readFailed ? readAt : nil].compactMap { $0 }.min()
         // One unit, "4h" or "3d", so the note fits beside the meter.
         return at.map { ageText(since: $0, now: now).split(separator: " ").first.map(String.init) ?? "" } ?? "a while"
@@ -139,16 +142,21 @@ struct AccountName: View {
                         .padding(.horizontal, 3).padding(.vertical, 1)
                         .overlay(Rectangle().strokeBorder(Palette.glassOff, lineWidth: 1))
                         .fixedSize()
-                        .accessibilityLabel("\(plan) plan")
                 }
                 if let credits = account.resetCredits, let short = credits.short() {
                     Text(short).font(.system(size: 10.5)).foregroundStyle(Palette.glassDim).lineLimit(1)
                         .help("\(credits.text() ?? short)\nRedeem one in ChatGPT settings.")
-                        .accessibilityLabel(credits.text() ?? short)
                 }
             }
         }
-        .accessibilityElement(children: .combine)
+        // One label, so a second AGY row, which draws no email, still names it.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+    }
+
+    private var spoken: String {
+        [account.shownName, account.group ?? account.plan.map { "\($0.replacingOccurrences(of: "_", with: " ")) plan" },
+         account.resetCredits?.text()].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -172,18 +180,28 @@ struct WindowCell: View {
                 .lineLimit(1).fixedSize()
                 .foregroundStyle(full ? Palette.signal : Palette.lit)
                 .frame(width: Layout.valueColumn, alignment: .trailing)
-            Text("USED").font(Pixel.font(7)).foregroundStyle(Palette.glassDim)
+            Text("USED").font(Pixel.font(7)).foregroundStyle(Palette.glassDim).fixedSize()
             CellMeter(usedPct: window.usedPct)
             note
+
             if let old {
-                Text("read \(old) ago").font(.system(size: 11)).foregroundStyle(Palette.stale).lineLimit(1)
-                    .layoutPriority(-1)
+                // The age keeps its number in a narrow cell; the reset time gives way first.
+                ViewThatFits(in: .horizontal) {
+                    ageText("read \(old) ago")
+                    ageText("\(old) ago")
+                    ageText(old)
+                }
+                .layoutPriority(1)
             }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
+    }
+
+    private func ageText(_ text: String) -> some View {
+        Text(text).font(.system(size: 11)).foregroundStyle(Palette.stale).lineLimit(1).fixedSize()
     }
 
     @ViewBuilder private var note: some View {
@@ -193,10 +211,16 @@ struct WindowCell: View {
         } else if let runsOut {
             Tag(text: "runs out \(clockText(runsOut, now: now, approximate: true))", fill: Palette.lit)
         } else if let reset = window.resetAt {
-            Text(clockText(reset, now: now)).font(.system(size: 11.5).monospacedDigit())
+            Text(resetText(reset)).font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Palette.glassDim).lineLimit(1)
                 .help("Resets \(clockText(reset, now: now)), in \(shortDuration(until: reset, now: now))")
         }
+    }
+
+    /// "Sun 9:30 PM", or "resets now" once the time has come.
+    private func resetText(_ reset: Date) -> String {
+        let text = clockText(reset, now: now)
+        return text == "now" ? "resets now" : text
     }
 
     private var spoken: String {
@@ -220,6 +244,7 @@ struct CellMeter: View {
 
     var body: some View {
         let lit = usedPct <= 0 ? 0 : min(10, Int((Double(usedPct) / 10).rounded(.up)))
+
         Canvas { context, size in
             let cell = CGSize(width: 5, height: size.height)
             for index in 0..<10 {
@@ -261,18 +286,13 @@ struct SignedOutLine: View {
 
     var body: some View {
         let renewable = accounts.filter { $0.renewalArguments != nil }
-        let names = accounts.map(\.shownName).joined(separator: ", ")
+
         HStack(spacing: 10) {
             if Set(accounts.map(\.provider)).count == 1 { ProviderMark(provider: accounts[0].provider, size: 14) }
-            // An account that Renew cannot fix names its cause on the card, not only on hover.
-            Text(renewable.count == accounts.count
-                 ? "\(accounts.count) \(accounts.count == 1 ? "account needs" : "accounts need") sign-in: \(names)"
-                 : "No reading: " + accounts.map { account in
-                     account.renewalArguments == nil && account.problem != noReading
-                         ? account.problem.map { "\(account.shownName) (\($0))" } ?? account.shownName : account.shownName
-                 }.joined(separator: ", "))
+            Text(summary(renewable: renewable.count))
                 .lineLimit(1).truncationMode(.tail)
                 .help(accounts.map { "\($0.shownName): \($0.problem ?? noReading)" }.joined(separator: "\n"))
+
             if !renewable.isEmpty {
                 if renewable.contains(where: { renewing.contains($0.id) }) {
                     ProgressView().controlSize(.mini).accessibilityLabel("Renewing tokens")
@@ -294,5 +314,20 @@ struct SignedOutLine: View {
         .frame(height: Layout.needs - 8)
         .overlay(Rectangle().strokeBorder(Palette.glassOff, style: StrokeStyle(lineWidth: 1, dash: [1, 2])))
         .padding(.top, 8)
+    }
+
+    /// "3 accounts need sign-in: a, b, c". An account that Renew cannot fix names its cause on the
+    /// card, not only on hover.
+    private func summary(renewable: Int) -> String {
+        guard renewable < accounts.count else {
+            let names = accounts.map(\.shownName).joined(separator: ", ")
+            return "\(accounts.count) \(accounts.count == 1 ? "account needs" : "accounts need") sign-in: \(names)"
+        }
+        return "No reading: " + accounts.map { account in
+            guard account.renewalArguments == nil, account.problem != noReading, let problem = account.problem else {
+                return account.shownName
+            }
+            return "\(account.shownName) (\(problem))"
+        }.joined(separator: ", ")
     }
 }

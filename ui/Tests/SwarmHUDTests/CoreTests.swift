@@ -87,6 +87,15 @@ private let fixture = """
     #expect(clockText(at(2), now: now, approximate: true, timeZone: utc) == "Fri ~6 AM")
     #expect(clockText(Date(timeIntervalSince1970: 172_800 + 21 * 3600), now: now, timeZone: utc) == "Sat 9 PM")
     #expect(clockText(at(6 * 24), now: now, timeZone: utc) == "Jan 8")
+    // A time gone by, or under a minute away, is "now", never a weekday that reads as to come.
+    #expect(clockText(at(-72), now: now, timeZone: utc) == "now")
+    #expect(clockText(now.addingTimeInterval(30), now: now, timeZone: utc) == "now")
+    // A pace never rounds back to an hour already gone: 3:46 AM + 10m rounds up to 4 AM.
+    #expect(clockText(now.addingTimeInterval(600), now: now, approximate: true, timeZone: utc) == "Fri ~4 AM")
+    // A zone on the half hour rounds to its own hour: 5:46 AM UTC is 11:16 AM in +05:30.
+    let kolkata = TimeZone(secondsFromGMT: 5 * 3600 + 1800)!
+    #expect(clockText(at(2), now: now, approximate: true, timeZone: kolkata) == "Fri ~11 AM")
+    #expect(clockText(at(2.5), now: now, approximate: true, timeZone: kolkata) == "Fri ~12 PM")
     #expect(runsOutAt(.fillsIn(3600), now: now) == at(1))
     #expect(runsOutAt(.lasts, now: now) == nil && runsOutAt(.full, now: now) == nil && runsOutAt(nil, now: now) == nil)
 }
@@ -155,13 +164,6 @@ func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> Us
     // 96 h in at 24%: 0.25%/h lasts to the reset.
     #expect(pace(account: owner, window: window(.week, 24, resetIn: 72), history: [], now: now) == .lasts)
     #expect(pace(account: owner, window: window(.week, 100, resetIn: 72), history: [], now: now) == .full)
-}
-
-@Test func paceColourTurnsRedWithinTheHourOrWhenCritical() {
-    #expect(Pace.fillsIn(2 * 3600).severity(window: window(.week, 50)) == .warn)
-    #expect(Pace.fillsIn(1800).severity(window: window(.week, 50)) == .critical)
-    #expect(Pace.fillsIn(5 * 3600).severity(window: window(.week, 96)) == .critical)
-    #expect(Pace.lasts.severity(window: window(.week, 96)) == .calm)
 }
 
 @Test func bestAccountIsTheLowestFullestWindowFirstOnATie() {
@@ -270,20 +272,6 @@ func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> Us
     var claude = account("claude", "c", [window(.session, 99)])
     claude.resetCredits = codex.resetCredits
     #expect(!BestAccount(account: claude, outlook: .lasts).offersReset)
-}
-
-@Test func aFullAccountSaysWhenItRunsAgainAndItsResets() {
-    let utc = TimeZone(identifier: "UTC")!
-    let now = Date(timeIntervalSince1970: 100_000) // Fri Jan 2 1970, 03:46:40 UTC
-    var codex = account("codex", "default", [window(.week, 100, resetIn: 47)])
-    codex.resetCredits = ResetCredits(available: 3, expiryTimeSeconds: nil)
-    #expect(codex.full?.text(now: now, timeZone: utc) == "Full · back Sun 2:46 AM (in 1d 23h) · 3 resets ready")
-    // Two full windows: it runs again only when the later one resets.
-    let both = account("claude", "c", [window(.week, 100, resetIn: 2), window(.fable, 100, resetIn: 200)])
-    #expect(both.full?.text(now: now, timeZone: utc) == "Full · back Jan 10, 11:46 AM (in 8d 8h)")
-    #expect(account("claude", "c", [window(.week, 100)]).full?.text(now: now, timeZone: utc) == "Full · reset time unknown")
-    #expect(account("claude", "c", [window(.week, 100, resetIn: 0)]).full?.text(now: now, timeZone: utc) == "Full · back now")
-    #expect(account("claude", "c", [window(.week, 99, resetIn: 2), window(.fable, 3, resetIn: 2)]).full == nil)
 }
 
 @Test func aClaudeReadingWithNoFiveHourWindowHasNoSessionLimit() throws {

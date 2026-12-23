@@ -13,21 +13,13 @@ extension Color {
 }
 
 enum Palette {
-    static let primary = Color(hex: 0xF2F2F7)
     static let secondary = Color(hex: 0xA8A8B0)
-    static let tertiary = Color(hex: 0x8F8F94)
     static let warn = Color(hex: 0xFFA049)
     static let critical = Color(hex: 0xFF5A4F)
-    /// The text of a full account's pill, softer than `critical` so "Full" leads.
-    static let criticalSoft = Color(hex: 0xFFB1AA)
-    /// The count of a Codex account's resets.
-    static let resets = Color(hex: 0x9FD0A8)
     /// The mascot's sweat drop: a cue, not a warning, so it is not one of the severity colours.
     static let sweat = Color(hex: 0x7FC4FF)
-    static let track = Color.white.opacity(0.10)
-    /// Brighter than `track`: a 3 pt ring needs more contrast than a 6 pt bar.
+    /// The closed ring's empty track.
     static let ringTrack = Color.white.opacity(0.18)
-    static let rule = Color.white.opacity(0.08)
     static let chipBlocked = Color(hex: 0x2A1D0D)
 
     // The open card's glass (headroom pack, tokens.css).
@@ -44,19 +36,14 @@ enum Palette {
     /// A reading older than 5 minutes.
     static let stale = Color(hex: 0xD9A54A)
 
-    /// Text colour for a reading. Calm text stays white, so the phase never changes text contrast.
-    static func ink(_ severity: Severity) -> Color {
+    /// The closed ring's colour for a severity: lit while calm, the severity colours past it.
+    static func ring(_ severity: Severity) -> Color {
         switch severity {
-        case .calm: return primary
+        case .calm: return lit
         case .warn: return warn
         case .critical: return critical
         }
     }
-}
-
-/// The closed ring's colours: lit while calm, the severity colours past it.
-enum Theme {
-    static func fill(_ severity: Severity) -> Color { severity == .calm ? Palette.lit : Palette.ink(severity) }
 }
 
 /// Silkscreen, the glass's pixel face, for numbers, headings and tags; names and notes stay in the
@@ -64,10 +51,6 @@ enum Theme {
 enum Pixel {
     static func font(_ size: CGFloat) -> Font {
         SilkscreenFont.name.map { Font.custom($0, fixedSize: size) } ?? .system(size: size, weight: .semibold, design: .monospaced)
-    }
-
-    static func nsFont(_ size: CGFloat) -> NSFont {
-        SilkscreenFont.name.flatMap { NSFont(name: $0, size: size) } ?? .monospacedSystemFont(ofSize: size, weight: .semibold)
     }
 }
 
@@ -118,9 +101,10 @@ enum Layout {
     /// An email in the row's face.
     static let nameFont: CGFloat = 13
 
-    /// Wide enough for the longest shown name, so no email is cut while the card has room.
+    /// Wide enough for the longest shown name up to `maxNameColumn`; a longer email is cut in the
+    /// middle and its tooltip shows it whole.
     static func nameColumn(_ accounts: [UsageAccount]) -> CGFloat {
-        let widest = accounts.map { textWidth($0.shownName, size: nameFont, weight: .medium) }.max() ?? 0
+        let widest = accounts.map { textWidth($0.shownName, size: nameFont, digits: false, weight: .medium) }.max() ?? 0
         return min(max(widest + 4, minNameColumn), maxNameColumn)
     }
 
@@ -131,23 +115,18 @@ enum Layout {
         return min(max(2 * inset + 2 * rowPadding + table, minOpenWidth), openWidth)
     }
 
-    static func textWidth(_ text: String, size: CGFloat, weight: NSFont.Weight) -> CGFloat {
-        ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width)
-    }
     /// Between the items in a closed wing.
     static let wingGap: CGFloat = 4
     /// The closed wings' count, "needs you" and percent; the model tags are a size smaller.
     static let wingFont: CGFloat = 11
     static let tagFont: CGFloat = 10
     static let tagPadding: CGFloat = 5
-    /// The dot before the account Orca uses next.
-    static let dot: CGFloat = 6
 
     /// The width of a closed wing's words, in its semibold font, rounded up. `digits` measures
     /// fixed-width digits, as the count and the percent draw.
-    static func textWidth(_ text: String, size: CGFloat, digits: Bool) -> CGFloat {
-        let font = digits ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
-                          : NSFont.systemFont(ofSize: size, weight: .semibold)
+    static func textWidth(_ text: String, size: CGFloat, digits: Bool, weight: NSFont.Weight = .semibold) -> CGFloat {
+        let font = digits ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+                          : NSFont.systemFont(ofSize: size, weight: weight)
         return ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
@@ -181,7 +160,7 @@ extension UsageModel {
         }
         height += CGFloat(max(table.blocks.count - 1, 0)) * Layout.blockGap
         if !table.signedOut.isEmpty { height += Layout.needs }
-        let width = Layout.cardWidth(kinds: table.widest, nameColumn: Layout.nameColumn(table.rows))
+        let width = Layout.cardWidth(kinds: table.widest, nameColumn: nameColumn)
         return CGSize(width: width, height: min(height, Layout.maxOpenHeight))
     }
 }

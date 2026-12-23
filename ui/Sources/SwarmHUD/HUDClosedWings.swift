@@ -112,7 +112,7 @@ struct UsageRingView: View {
             Circle().stroke(Palette.ringTrack, lineWidth: 3)
             if case .reading(let used, let severity, _) = ring, used > 0 {
                 Circle().trim(from: 0, to: Double(min(used, 100)) / 100)
-                    .stroke(Theme.fill(severity), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .stroke(Palette.ring(severity), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
         }

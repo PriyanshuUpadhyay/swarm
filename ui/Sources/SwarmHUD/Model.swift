@@ -5,7 +5,15 @@ import SwarmHUDCore
 /// The HUD's data: the last good `swarm usage --json` read, its pace history, and refresh state.
 @MainActor @Observable
 final class UsageModel {
-    var accounts: [UsageAccount] = [] { didSet { updateWings() } }
+    var accounts: [UsageAccount] = [] {
+        didSet {
+            // Measured once per read, since the open size is read on every mouse move.
+            nameColumn = Layout.nameColumn(ledger(accounts).rows)
+            updateWings()
+        }
+    }
+    /// The open card's email column, as wide as the longest email.
+    private(set) var nameColumn = Layout.minNameColumn
     var history: [HistorySample] = [] { didSet { updateWings() } }
     /// Orca's working and waiting agents per provider, from `swarm working --json` (ADR 0190);
     /// empty when none or unknown.
@@ -164,8 +172,8 @@ final class UsageModel {
         duringFocus || isFullScreen?() == true
     }
 
-    /// Reads Orca again, with no provider call (ADR 0190): Orca refetches every idle Codex account
-    /// when asked for its accounts, and its active Claude and AGY accounts on its own. An expired
+    /// Reads Orca again, with no provider call (ADR 0191): Orca refetches idle Codex accounts when
+    /// asked for its accounts (at most once a minute), and its active Claude and AGY accounts on its own. An expired
     /// Claude token is renewed first, which then fetches that provider.
     func refresh() {
         accounts.filter { $0.renewalArguments != nil }.forEach(renew)
@@ -181,7 +189,11 @@ final class UsageModel {
             let result = await offPool {
                 run(swarm, ["usage", "--refresh", "--provider", provider, "--json"], timeout: 30)
             }
-            if case .failure(let error) = result { refreshError = "\(providerTitle(provider)): \(error.text)" }
+            switch result {
+            case .failure(let error): refreshError = "\(providerTitle(provider)): \(error.text)"
+            // A later good fetch clears the error of an earlier one, such as two renewals in a row.
+            case .success: refreshError = nil
+            }
             refreshing.remove(provider)
             read()
             if refreshQueued.remove(provider) != nil { fetch(provider: provider) }

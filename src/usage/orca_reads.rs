@@ -1,12 +1,12 @@
-// Orca's own Claude and Codex readings (ADR 0190): each account's sign-in email and plan, and its
-// numbers when Orca read it after swarm did. Orca refetches every idle Codex account on each
-// `orca account list`, but reads only the active Claude account, so an idle Claude account keeps
-// swarm's cached reading.
+// Orca's own Claude and Codex readings (ADR 0191): each account's sign-in email and plan, and its
+// numbers when Orca read it after swarm did. Orca refetches idle Codex accounts when its account
+// list is asked for (at most once a minute), but reads only the active Claude account, so an idle
+// Claude account keeps swarm's cached reading.
 use super::*;
 use crate::orca::{OrcaAccount, Snapshot};
 
-/// Sets each meter's email from Orca, its plan from Orca's reading, and replaces an account's
-/// meters with Orca's reading when that is newer than swarm's and every window in it is valid.
+/// Sets each meter's email from Orca and its plan from Orca's reading (else the one swarm had), and
+/// replaces an account's meters with Orca's reading when `orca_wins`.
 pub(crate) fn with_orca(
     provider: Provider,
     accounts: &[Account],
@@ -31,26 +31,21 @@ pub(crate) fn with_orca(
             .filter(|meter| meter.account.as_deref() == Some(name.as_str()))
             .cloned()
             .collect();
+
         let found = orca.iter().find(|account| account.name == name);
         let reading = found.and_then(|orca| reading(snapshot.rate_limits(), provider, orca));
-        let swarm_at = own
-            .iter()
-            .filter(|meter| meter.used_pct.is_some())
-            .filter_map(|meter| meter.as_of_seconds)
-            .max();
         let taken = match (
             reading,
             accounts.iter().find(|account| account.name == name),
         ) {
-            (Some(reading), Some(account)) => {
-                orca_meters(provider, account, reading, now).filter(|meters| {
-                    let at = meters.iter().filter_map(|meter| meter.as_of_seconds).max();
-                    at > swarm_at
-                })
-            }
+            (Some(reading), Some(account)) => orca_meters(provider, account, reading, now)
+                .filter(|theirs| orca_wins(&own, theirs)),
             _ => None,
         };
-        let plan = reading.and_then(|reading| plan(&reading["planType"]));
+
+        let plan = reading
+            .and_then(|reading| super::claude::plan_word(&reading["planType"]))
+            .or_else(|| own.iter().find_map(|meter| meter.plan.clone()));
         let email = found.and_then(|orca| orca.email.clone());
         for mut meter in taken.unwrap_or(own) {
             meter.email = email.clone();
@@ -63,8 +58,37 @@ pub(crate) fn with_orca(
     out
 }
 
-/// The account's reading in Orca's rate limits: the active account's at the top, each other
-/// account's in `inactive<Provider>Accounts` under its Orca id, the CLI's own home as
+/// Orca's meters replace swarm's when they are newer and have every window swarm has (Orca can
+/// leave a Fable week out). An account whose sign-in needs the owner (expired token, sign in
+/// again, signed out) keeps swarm's meters, so its reason and Renew stay.
+fn orca_wins(own: &[UsageMeter], theirs: &[UsageMeter]) -> bool {
+    let needs_owner = own.iter().any(|meter| {
+        matches!(
+            meter.reason_code,
+            Some(
+                ReasonCode::TokenExpired | ReasonCode::ReloginRequired | ReasonCode::NoCredentials
+            )
+        )
+    });
+    let read = |meters: &[UsageMeter]| {
+        meters
+            .iter()
+            .filter(|meter| meter.used_pct.is_some())
+            .map(|meter| (meter.window.clone(), meter.as_of_seconds))
+            .collect::<Vec<_>>()
+    };
+    let (own, theirs) = (read(own), read(theirs));
+
+    let newer = theirs.iter().map(|(_, at)| *at).max() > own.iter().map(|(_, at)| *at).max();
+    let every_window = own
+        .iter()
+        .all(|(window, _)| theirs.iter().any(|(theirs, _)| theirs == window));
+    !needs_owner && newer && every_window
+}
+
+/// The account's reading in Orca's rate limits: the active account's at the top when Orca names it
+/// as the account it read (`usageMetadata.readingAccount`, a null id for the CLI's own home), each other account's in
+/// `inactive<Provider>Accounts` under its Orca id, the CLI's own home as
 /// `<provider>-system-default`. Only a reading Orca calls `ok`.
 fn reading<'a>(limits: &'a Value, provider: Provider, account: &OrcaAccount) -> Option<&'a Value> {
     let (top, list) = match provider {
@@ -72,6 +96,7 @@ fn reading<'a>(limits: &'a Value, provider: Provider, account: &OrcaAccount) -> 
         Provider::Codex => ("codex", "inactiveCodexAccounts"),
         Provider::Agy | Provider::Pi => return None,
     };
+
     let id = if account.system {
         format!("{top}-system-default")
     } else {
@@ -84,25 +109,21 @@ fn reading<'a>(limits: &'a Value, provider: Provider, account: &OrcaAccount) -> 
             .find(|entry| entry["accountId"].as_str() == Some(id.as_str()))
             .map(|entry| &entry["rateLimits"])
     };
+
     let found = if account.active {
+        // Right after a switch the top reading can still be the account read before it. Orca names
+        // the CLI's own home's reading with a null id.
+        let read_for = (!account.system).then_some(id.as_str());
         Some(&limits[top])
-            .filter(|value| value.is_object())
+            .filter(|value| {
+                let reader = &value["usageMetadata"]["readingAccount"];
+                reader.is_object() && reader["accountId"].as_str() == read_for
+            })
             .or_else(idle)
     } else {
         idle()
     };
     found.filter(|reading| reading["status"] == "ok")
-}
-
-/// Orca's plan name, such as `max_20x` or `pro`: a short lowercase word, as swarm's own plan.
-fn plan(value: &Value) -> Option<String> {
-    value.as_str().map(str::to_ascii_lowercase).filter(|plan| {
-        !plan.is_empty()
-            && plan.len() <= 24
-            && plan
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    })
 }
 
 /// One Orca window as seconds: its percent, length and reset. None when Orca gave none, or a
@@ -133,50 +154,8 @@ fn orca_meters(
 ) -> Option<Vec<UsageMeter>> {
     let at = reading["updatedAt"].as_i64()? / 1000;
     let meters = match provider {
-        Provider::Claude => {
-            let mut payload = json!({});
-            for (key, name) in [
-                ("five_hour", "session"),
-                ("seven_day", "weekly"),
-                ("seven_day_fable", "fableWeekly"),
-            ] {
-                if reading[name].is_null() {
-                    continue;
-                }
-                let (used, _, reset) = window(&reading[name], at)?;
-                payload[key] = json!({"utilization": used, "resets_at": reset});
-            }
-            super::claude::claude_windows(account, &payload, at).ok()?
-        }
-        Provider::Codex => {
-            let windows: Vec<Value> = ["session", "weekly", "monthly"]
-                .iter()
-                .filter(|name| !reading[**name].is_null())
-                .map(|name| {
-                    let (used, minutes, reset) = window(&reading[*name], at)?;
-                    Some(json!({"usedPercent": used.round() as i64, "windowDurationMins": minutes, "resetsAt": reset}))
-                })
-                .collect::<Option<_>>()?;
-            if windows.is_empty() {
-                return None;
-            }
-            let mut limits = json!({"limitId": "codex"});
-            for (slot, value) in ["primary", "secondary"].iter().zip(windows) {
-                limits[*slot] = value;
-            }
-            let credits = &reading["rateLimitResetCredits"];
-            let reply = json!({
-                "rateLimits": limits,
-                "rateLimitResetCredits": {
-                    "availableCount": credits["availableCount"],
-                    "credits": credits["credits"].as_array().map(|list| list.iter().map(|credit| json!({
-                        "status": credit["status"],
-                        "expiresAt": credit["expiresAt"].as_i64().map(|ms| ms / 1000),
-                    })).collect::<Vec<_>>()),
-                },
-            });
-            super::codex::normalize_limits(account, &reply, at).ok()?
-        }
+        Provider::Claude => claude_meters(account, reading, at)?,
+        Provider::Codex => codex_meters(account, reading, at)?,
         Provider::Agy | Provider::Pi => return None,
     };
     if meters.iter().any(|meter| meter.used_pct.is_none()) {
@@ -193,6 +172,53 @@ fn orca_meters(
             })
             .collect(),
     )
+}
+
+/// Orca's Claude reading as swarm's Claude reply, through swarm's own parser.
+fn claude_meters(account: &Account, reading: &Value, at: i64) -> Option<Vec<UsageMeter>> {
+    let mut payload = json!({});
+    for (key, name) in [
+        ("five_hour", "session"),
+        ("seven_day", "weekly"),
+        ("seven_day_fable", "fableWeekly"),
+    ] {
+        if reading[name].is_null() {
+            continue;
+        }
+        let (used, _, reset) = window(&reading[name], at)?;
+        payload[key] = json!({"utilization": used, "resets_at": reset});
+    }
+    super::claude::claude_windows(account, &payload, at).ok()
+}
+
+/// Orca's Codex reading as a Codex app-server reply, through swarm's own parser.
+fn codex_meters(account: &Account, reading: &Value, at: i64) -> Option<Vec<UsageMeter>> {
+    let windows: Vec<Value> = ["session", "weekly", "monthly"]
+        .iter()
+        .filter(|name| !reading[**name].is_null())
+        .map(|name| {
+            let (used, minutes, reset) = window(&reading[*name], at)?;
+            Some(json!({"usedPercent": used.round() as i64, "windowDurationMins": minutes, "resetsAt": reset}))
+        })
+        .collect::<Option<_>>()?;
+
+    let mut limits = json!({"limitId": "codex"});
+    for (slot, value) in ["primary", "secondary"].iter().zip(windows) {
+        limits[*slot] = value;
+    }
+
+    let credits = &reading["rateLimitResetCredits"];
+    let reply = json!({
+        "rateLimits": limits,
+        "rateLimitResetCredits": {
+            "availableCount": credits["availableCount"],
+            "credits": credits["credits"].as_array().map(|list| list.iter().map(|credit| json!({
+                "status": credit["status"],
+                "expiresAt": credit["expiresAt"].as_i64().map(|ms| ms / 1000),
+            })).collect::<Vec<_>>()),
+        },
+    });
+    super::codex::normalize_limits(account, &reply, at).ok()
 }
 
 #[cfg(test)]
@@ -213,20 +239,9 @@ mod tests {
     fn account(name: &str, active: bool) -> Account {
         Account {
             name: name.into(),
-            email: None,
             home: format!("/orca/{name}"),
-            env: BTreeMap::new(),
-            auth_state: AuthState::SignedIn,
-            remaining_pct: None,
-            usage_state: "stale".into(),
-            usage_source: None,
-            summary: None,
-            invalid_home: false,
-            fable_spent: false,
-            renewable: false,
-            login: None,
-            plan: None,
             active,
+            ..crate::usage::tests::work()
         }
     }
 
@@ -274,6 +289,7 @@ mod tests {
         let names = names(Provider::Codex);
         let idle = names[2].as_str();
         let read = vec![cached(Provider::Codex, idle, 21, AT / 1000 - 3600)];
+
         let meters = with_orca(
             Provider::Codex,
             &[account(idle, false)],
@@ -281,6 +297,7 @@ mod tests {
             &snapshot(limits),
             NOW,
         );
+
         let meter = by_name(&meters, idle)[0];
         assert_eq!((meter.used_pct, meter.state.as_str()), (Some(80), "fresh"));
         assert_eq!(
@@ -314,6 +331,7 @@ mod tests {
             let limits =
                 json!({"inactiveCodexAccounts": [{"accountId": id, "rateLimits": reading}]});
             let read = vec![cached(Provider::Codex, idle, 21, AT / 1000 - 3600)];
+
             let meters = with_orca(
                 Provider::Codex,
                 &[account(idle, false)],
@@ -321,19 +339,84 @@ mod tests {
                 &snapshot(limits),
                 NOW,
             );
+
             let meter = by_name(&meters, idle)[0];
             assert_eq!(meter.used_pct, Some(21), "{reading}");
             assert_eq!(meter.email.as_deref(), Some("dev+work@example.com"));
         }
     }
 
+    /// Orca's top Claude reading, read for the Orca account `id`.
+    fn top(id: &str, plan: Value, fable: Value) -> Value {
+        json!({"claude": {"status": "ok", "updatedAt": AT, "planType": plan, "session": null,
+            "weekly": week(19), "fableWeekly": fable,
+            "usageMetadata": {"readingAccount": {"accountId": id}}}})
+    }
+
+    const ACTIVE_CLAUDE: &str = "c2bbbbbb-0000-4000-8000-000000000002";
+
+    #[test]
+    fn a_claude_account_keeps_swarms_reading_its_renew_and_its_plan_when_orcas_falls_short() {
+        let names = names(Provider::Claude);
+        let active = names[2].as_str();
+        let run = |limits: Value, mut read: Vec<UsageMeter>| {
+            read.iter_mut()
+                .for_each(|meter| meter.plan = Some("max".into()));
+            with_orca(
+                Provider::Claude,
+                &[account(active, true)],
+                read,
+                &snapshot(limits),
+                NOW,
+            )
+        };
+        let mut fable = cached(Provider::Claude, active, 3, AT / 1000 - 600);
+        fable.window = Some("fb".into());
+        let both = vec![cached(Provider::Claude, active, 4, AT / 1000 - 600), fable];
+
+        // The top reading was read for another account, or it left the Fable week out.
+        for limits in [
+            top(
+                "c1aaaaaa-0000-4000-8000-000000000001",
+                json!("max_20x"),
+                week(7),
+            ),
+            top(ACTIVE_CLAUDE, json!("max_20x"), Value::Null),
+        ] {
+            let meters = run(limits, both.clone());
+            let used: Vec<_> = meters.iter().map(|meter| meter.used_pct).collect();
+            assert_eq!(used, [Some(4), Some(3)]);
+        }
+
+        // An expired token keeps its reason, so the HUD still offers Renew.
+        let expired = status_meter(
+            Provider::Claude,
+            Some(&account(active, true)),
+            "failed",
+            ReasonCode::TokenExpired,
+            None,
+        );
+        let meters = run(top(ACTIVE_CLAUDE, json!("max_20x"), week(7)), vec![expired]);
+        assert_eq!(meters[0].reason_code, Some(ReasonCode::TokenExpired));
+        assert_eq!(meters[0].used_pct, None);
+
+        // A newer reading with no plan keeps the plan the sign-in named.
+        let meters = run(top(ACTIVE_CLAUDE, Value::Null, week(7)), both);
+        assert_eq!(meters[0].used_pct, Some(19));
+        assert!(
+            meters
+                .iter()
+                .all(|meter| meter.plan.as_deref() == Some("max"))
+        );
+    }
+
     #[test]
     fn the_active_claude_account_reads_orcas_top_reading_and_keeps_both_weekly_windows() {
-        let limits = json!({"claude": {"status": "ok", "updatedAt": AT, "planType": "max_20x",
-            "session": null, "weekly": week(19), "fableWeekly": week(7)}});
+        let limits = top(ACTIVE_CLAUDE, json!("max_20x"), week(7));
         let names = names(Provider::Claude);
         let active = names[2].as_str();
         let read = vec![cached(Provider::Claude, active, 4, AT / 1000 - 600)];
+
         let meters = with_orca(
             Provider::Claude,
             &[account(active, true)],
@@ -341,6 +424,7 @@ mod tests {
             &snapshot(limits),
             NOW,
         );
+
         let mine = by_name(&meters, active);
         let windows: Vec<_> = mine
             .iter()
@@ -352,6 +436,31 @@ mod tests {
                 .all(|meter| meter.active && meter.plan.as_deref() == Some("max_20x"))
         );
         assert_eq!(mine[0].email.as_deref(), Some("bo@example.com"));
+    }
+
+    #[test]
+    fn the_clis_own_home_takes_the_top_reading_orca_names_with_a_null_account_id() {
+        let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+        value["result"]["rateLimits"] = top(ACTIVE_CLAUDE, json!("pro"), week(7));
+        value["result"]["rateLimits"]["claude"]["usageMetadata"]["readingAccount"]["accountId"] =
+            Value::Null;
+        value["result"]["claude"]["activeAccountId"] = Value::Null;
+        let read = vec![cached(
+            Provider::Claude,
+            crate::orca::SYSTEM,
+            4,
+            AT / 1000 - 600,
+        )];
+
+        let meters = with_orca(
+            Provider::Claude,
+            &[account(crate::orca::SYSTEM, true)],
+            read,
+            &Snapshot::from_value(value),
+            NOW,
+        );
+        assert_eq!(meters[0].used_pct, Some(19));
+        assert_eq!(meters[0].email.as_deref(), Some("me@example.com"));
     }
 
     fn names(provider: Provider) -> Vec<String> {

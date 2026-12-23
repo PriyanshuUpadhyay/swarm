@@ -159,20 +159,21 @@ pub(super) fn fresh_claude(
     Ok(meters)
 }
 
-/// The plan the sign-in names, such as `max` or `pro`. It is shown as a tag, so only a short
-/// lowercase word passes.
+/// The plan the sign-in names, such as `max` or `pro`.
 pub(super) fn claude_plan(credentials: &Value) -> Option<String> {
-    credentials
-        .pointer("/claudeAiOauth/subscriptionType")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase)
-        .filter(|plan| {
-            !plan.is_empty()
-                && plan.len() <= 24
-                && plan
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-        })
+    plan_word(credentials.pointer("/claudeAiOauth/subscriptionType")?)
+}
+
+/// A plan name, such as `max`, `max_20x` or `pro`. It is shown as a tag, so only a short
+/// lowercase word passes.
+pub(super) fn plan_word(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_ascii_lowercase).filter(|plan| {
+        !plan.is_empty()
+            && plan.len() <= 24
+            && plan
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    })
 }
 
 pub(super) fn claude_windows(

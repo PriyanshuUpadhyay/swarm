@@ -118,7 +118,7 @@ mod tests {
         );
     }
 
-    fn work() -> Account {
+    pub(super) fn work() -> Account {
         Account {
             name: "work".into(),
             email: None,

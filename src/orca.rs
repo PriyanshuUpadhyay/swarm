@@ -256,7 +256,7 @@ fn agy_meter(name: &str, active: bool) -> UsageMeter {
 pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
     let mut taken = BTreeSet::new();
     let mut meters = Vec::new();
-    let entries = snapshot.result()["rateLimits"]["antigravityAccounts"].as_array();
+    let entries = snapshot.rate_limits()["antigravityAccounts"].as_array();
     for entry in entries.into_iter().flatten() {
         let id = text(&entry["accountId"]).unwrap_or_default();
         let email = text(&entry["email"]);

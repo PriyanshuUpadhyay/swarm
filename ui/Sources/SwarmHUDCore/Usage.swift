@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One meter of `swarm usage --json` (`docs/usage-format.md`, schema `swarm.usage.v1`).
 public struct UsageMeter: Decodable, Equatable, Sendable {
@@ -14,7 +15,7 @@ public struct UsageMeter: Decodable, Equatable, Sendable {
     public let reasonCode: String?
     public let asOfSeconds: Double?
     public let resetCredits: ResetCredits?
-    /// Claude only: the sign-in's plan, such as `max` or `pro`.
+    /// The plan, Orca's (`max_20x`, `pro`, `free`) or the Claude sign-in's (`max`).
     public let plan: String?
     /// Orca starts the provider's next agent on this account; an older swarm leaves it out.
     public let active: Bool?
@@ -157,6 +158,10 @@ public struct UsageWindow: Equatable, Identifiable, Sendable {
 
     public var id: WindowKind { kind }
     public var severity: Severity { Severity(pct: usedPct) }
+
+    /// Shown with its age: a stale reading, or any reading once the last read failed, since the
+    /// numbers on screen are then the last good ones.
+    public func isOld(readFailed: Bool) -> Bool { readFailed || !isFresh }
 }
 
 public struct UsageAccount: Equatable, Identifiable, Sendable {
@@ -183,48 +188,13 @@ public struct UsageAccount: Equatable, Identifiable, Sendable {
     public var shownName: String { email ?? name }
     public var worst: UsageWindow? { windows.max { ($0.usedPct, -$0.kind.order) < ($1.usedPct, -$1.kind.order) } }
 
+    /// Any of its windows is old; an account with no reading has nothing old to show.
+    public func isOld(readFailed: Bool) -> Bool { windows.contains { $0.isOld(readFailed: readFailed) } }
+
     /// A Claude reading with no 5h window: Max and Ultra plans no longer have one, so the
     /// Session column shows that, not a missing reading.
     public var hasNoSessionLimit: Bool {
         provider == "claude" && !windows.isEmpty && !windows.contains { $0.kind == .session }
-    }
-
-    /// The account cannot run while any window is full; it can run again when the last full
-    /// window resets. Nil when no window is full.
-    public var full: FullAccount? {
-        let full = windows.filter { $0.usedPct >= 100 }
-        guard !full.isEmpty else { return nil }
-        // One full window with no reset time leaves the return time unknown.
-        let resets = full.map(\.resetAt)
-        return FullAccount(backAt: resets.contains(nil) ? nil : resets.compactMap { $0 }.max(),
-                           resets: resetCredits?.available ?? 0)
-    }
-}
-
-/// A full account: when it can run again, and how many Codex resets could free it now.
-public struct FullAccount: Equatable, Sendable {
-    public let backAt: Date?
-    public let resets: Int
-
-    /// "Full · back Wed 12:10 PM (in 1d 23h) · 3 resets ready". A return a week or more away
-    /// names the date, since a weekday alone would be ambiguous.
-    public func text(now: Date, timeZone: TimeZone = .current) -> String {
-        var parts = ["Full"]
-        if let backAt {
-            if backAt.timeIntervalSince(now) < 60 {
-                parts.append("back now")
-            } else {
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.timeZone = timeZone
-                formatter.dateFormat = backAt.timeIntervalSince(now) < 6 * 86400 ? "EEE h:mm a" : "MMM d, h:mm a"
-                parts.append("back \(formatter.string(from: backAt)) (in \(shortDuration(until: backAt, now: now)))")
-            }
-        } else {
-            parts.append("reset time unknown")
-        }
-        if resets > 0 { parts.append("\(resets) \(resets == 1 ? "reset" : "resets") ready") }
-        return parts.joined(separator: " · ")
     }
 }
 
@@ -238,7 +208,7 @@ func otherLimit(_ meters: [UsageMeter]) -> String? {
     return minutes % 1440 == 0 ? "\(minutes / 1440)-day limit only" : "\(minutes / 60)-hour limit only"
 }
 
-/// One account per provider and name, windows in column order. A `no_source` row is left out:
+/// One account per provider and name, windows shortest first. A `no_source` row is left out:
 /// it has nothing to show.
 public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
     var order: [String] = []
@@ -325,23 +295,45 @@ public func runsOutAt(_ pace: Pace?, now: Date) -> Date? {
     return nil
 }
 
-/// "Sun 9:30 PM", "Sat 9 PM", or "Jan 16" when it is 6 days or more away, since a weekday alone
-/// would be ambiguous. `approximate` rounds to the hour and says so: "Sat ~9 PM", for a pace.
+/// "Sun 9:30 PM", "Sat 9 PM", "Jan 16" when it is 6 days or more away, since a weekday alone
+/// would be ambiguous, or "now" when it is less than a minute away or past. `approximate` rounds to
+/// the zone's own hour and says so, "Sat ~9 PM", for a pace; it never rounds to an hour gone by.
 public func clockText(_ date: Date, now: Date, approximate: Bool = false, timeZone: TimeZone = .current) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = timeZone
-    if date.timeIntervalSince(now) >= 6 * 86400 {
-        formatter.dateFormat = "MMM d"
-        return formatter.string(from: date)
+    let ahead = date.timeIntervalSince(now)
+    guard ahead >= 60 else { return "now" }
+    if ahead >= 6 * 86400 { return formatted(date, "MMM d", timeZone) }
+    var shown = date
+    if approximate {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        // The zone's hour, since a zone such as +05:30 starts its hours on the half hour of UTC.
+        let into = TimeInterval(calendar.component(.minute, from: date) * 60 + calendar.component(.second, from: date))
+        let start = date.addingTimeInterval(-into)
+        shown = into >= 1800 || start <= now ? start.addingTimeInterval(3600) : start
     }
-    let shown = approximate ? Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 3600).rounded() * 3600) : date
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = timeZone
-    formatter.dateFormat = calendar.component(.minute, from: shown) == 0 ? "EEE h a" : "EEE h:mm a"
-    let text = formatter.string(from: shown)
+    let minute = Calendar(identifier: .gregorian).dateComponents(in: timeZone, from: shown).minute ?? 0
+    let text = formatted(shown, minute == 0 ? "EEE h a" : "EEE h:mm a", timeZone)
     guard approximate, let space = text.firstIndex(of: " ") else { return text }
     return text[..<space] + " ~" + text[text.index(after: space)...]
+}
+
+/// One formatter per format and zone: a card draws a few dozen times, and a new formatter costs
+/// a fraction of a millisecond.
+private let formatters = Mutex<[String: DateFormatter]>([:])
+
+private func formatted(_ date: Date, _ format: String, _ timeZone: TimeZone) -> String {
+    formatters.withLock { cache in
+        let key = "\(format)|\(timeZone.identifier)"
+        let formatter = cache[key] ?? {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = timeZone
+            formatter.dateFormat = format
+            return formatter
+        }()
+        cache[key] = formatter
+        return formatter.string(from: date)
+    }
 }
 
 /// "2h 44m", "3d 20h", "12m", "now": the two largest units, for a reset time.

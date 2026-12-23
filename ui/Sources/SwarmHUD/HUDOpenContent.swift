@@ -10,7 +10,7 @@ struct OpenContent: View {
 
     var body: some View {
         let table = ledger(model.accounts)
-        let nameColumn = Layout.nameColumn(table.rows)
+        let nameColumn = model.nameColumn
         VStack(spacing: 0) {
             status.frame(height: Layout.header(notch: model.notch))
             Spacer().frame(height: Layout.belowStatus)
@@ -21,7 +21,10 @@ struct OpenContent: View {
                             BlockHead(block: block, nameColumn: nameColumn)
                             // Account order is the reader's inside a provider, so a sign-in never moves a row.
                             ForEach(Array(block.rows.enumerated()), id: \.element.id) { index, account in
-                                let continues = index > 0 && account.email != nil && block.rows[index - 1].email == account.email
+                                // Only AGY splits one email into quota groups; two other rows with one email keep both.
+                                let above = index > 0 ? block.rows[index - 1] : nil
+                                let continues = account.group != nil && above?.group != nil
+                                    && account.email != nil && above?.email == account.email
                                 AccountRow(account: account, kinds: block.kinds, nameColumn: nameColumn, continues: continues,
                                            now: now, history: model.history, readFailed: model.readError != nil,
                                            readAt: model.readAt)
@@ -69,7 +72,8 @@ struct OpenContent: View {
                 mascot
                 VStack(alignment: .leading, spacing: 4) {
                     if let best {
-                        // The email has the first line to itself, so it shows in full.
+                        // The email has the first line to itself; only a card too narrow for it cuts
+                        // it, in the middle, and its tooltip shows it whole.
                         HStack(spacing: 0) {
                             Text("USE NEXT").font(Pixel.font(9)).foregroundStyle(Palette.glassDim).fixedSize()
                                 .padding(.trailing, 8)
@@ -83,7 +87,9 @@ struct OpenContent: View {
                         HStack(spacing: 0) {
                             Text(best.paceText(now: now)).fixedSize()
                                 .foregroundStyle(best.fullest >= 100 ? Palette.signal : Palette.lit)
-                            Text(roomText(best)).foregroundStyle(Palette.glassDim).lineLimit(1).truncationMode(.tail)
+                                // The line above already says it to VoiceOver.
+                                .accessibilityHidden(true)
+                            Text(" · " + roomText(best)).foregroundStyle(Palette.glassDim).lineLimit(1).truncationMode(.tail)
                         }
                         .font(.system(size: 11.5))
                         .help(roomText(best))
@@ -113,7 +119,7 @@ struct OpenContent: View {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 11, weight: .semibold))
                         // A quarter turn in one step while Orca is read, as the pack's knob.
-                        .rotationEffect(.degrees(model.reading || !model.refreshing.isEmpty ? 90 : 0))
+                        .rotationEffect(.degrees(model.canRefresh ? 0 : 90))
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
@@ -135,10 +141,10 @@ struct OpenContent: View {
         let others = model.accounts.filter { $0.provider != best.account.provider }
         // A full account is no room, so the line falls back to the count.
         if let other = bestAccount(others, history: model.history, now: now), other.fullest < 100 {
-            return " · then \(providerTitle(other.account.provider)) \(other.account.shownName), \(other.fullest)% used"
+            return "then \(providerTitle(other.account.provider)) \(other.account.shownName), \(other.fullest)% used"
         }
         let read = model.accounts.filter { !$0.windows.isEmpty }.count
-        return " · \(read) \(read == 1 ? "account" : "accounts") read"
+        return "\(read) \(read == 1 ? "account" : "accounts") read"
     }
 
     private var age: String {
@@ -152,9 +158,9 @@ struct OpenContent: View {
     /// failed read every number is old. Nil when every reading is fresh.
     private var oldText: String? {
         let failed = model.readError != nil
-        let old = model.accounts.filter { account in !account.windows.isEmpty && (failed || account.windows.contains { !$0.isFresh }) }
+        let old = model.accounts.filter { $0.isOld(readFailed: failed) }
         guard !old.isEmpty else { return nil }
-        let ages = old.flatMap { $0.windows.filter { failed || !$0.isFresh }.compactMap(\.asOf) }
+        let ages = old.flatMap { $0.windows.filter { $0.isOld(readFailed: failed) }.compactMap(\.asOf) }
             + (failed ? [model.readAt].compactMap { $0 } : [])
         let count = old.count == model.accounts.filter({ !$0.windows.isEmpty }).count ? "all" : "\(old.count)"
         return ages.min().map { "\(count) read \(ageText(since: $0, now: now)) ago" } ?? "\(count) old"

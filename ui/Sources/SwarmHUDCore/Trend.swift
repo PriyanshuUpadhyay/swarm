@@ -25,16 +25,6 @@ public enum Pace: Equatable, Sendable {
     case fillsIn(TimeInterval)
     /// Reaches its reset first.
     case lasts
-
-    /// Red when it fills within the hour or the window is already critical, else orange; a window
-    /// that lasts is calm.
-    public func severity(window: UsageWindow) -> Severity {
-        switch self {
-        case .full: return .critical
-        case .lasts: return .calm
-        case .fillsIn(let seconds): return seconds < 3600 || window.severity == .critical ? .critical : .warn
-        }
-    }
 }
 
 /// A drop larger than this from one sample to the next means the window reset.
@@ -295,7 +285,7 @@ extension BestAccount {
     }
 
     /// A failed read keeps the last numbers, so they are marked old like a stale meter.
-    public func isOld(readFailed: Bool) -> Bool { readFailed || account.windows.contains { !$0.isFresh } }
+    public func isOld(readFailed: Bool) -> Bool { account.isOld(readFailed: readFailed) }
 
     /// The worse of the used percent and the pace, so a ring that will fill soon warns early.
     public var ringSeverity: Severity { max(Severity(pct: fullest), severity) }

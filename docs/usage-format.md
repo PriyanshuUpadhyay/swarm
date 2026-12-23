@@ -23,12 +23,14 @@ becomes `.`, and only `a-z`, `0-9`, `.`, `_` and `-` stay; a name that two accou
 `-` and the first characters of the Orca account id. AGY meters come from Orca's own AGY reads, one
 account at a time.
 
-Orca also reads Claude and Codex usage: the active account of each, and on every
-`orca account list` each idle Codex account again. When Orca's reading of an account is newer than
-swarm's, and Orca calls it `ok`, the account's meters are Orca's (`source` `orca_rate_limits`).
-A window that resets later than its own length after the reading is refused, and swarm's reading
-stays. Orca reads an idle Claude account only when it becomes active, so that one keeps swarm's
-reading.
+Orca also reads Claude and Codex usage: the active account of each, and each idle Codex account
+again when `orca account list` asks, at most once a minute. When Orca's reading of an account is
+newer than swarm's, Orca calls it `ok`, and it has every window swarm's has, the account's meters
+are Orca's (`source` `orca_rate_limits`). The active account takes Orca's top reading only when
+Orca names it as the account read. A window that resets later than its own length after the
+reading is refused, and swarm's reading stays. An account whose sign-in needs its owner (an
+expired token, sign in again, no sign-in) keeps swarm's meters, so its `reason_code` stays. Orca
+reads an idle Claude account only when it becomes active, so that one keeps swarm's reading.
 
 | Field | Type | Meaning |
 |---|---|---|
