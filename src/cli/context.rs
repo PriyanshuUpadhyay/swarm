@@ -342,14 +342,15 @@ pub(crate) fn client_app(mut pid: u32) -> Option<std::path::PathBuf> {
     None
 }
 
-/// The 2 s account pick budget. A debug build takes `SWARM_TEST_ACCOUNT_PICK_MS` instead, so an
-/// integration test gives its fake CLIs, which start slowly on a loaded machine, a long budget.
+/// The 10 s account pick budget, enough to ride out Orca's 7-8 s account list refresh. A debug
+/// build takes `SWARM_TEST_ACCOUNT_PICK_MS` instead, so an integration test gives its fake CLIs,
+/// which start slowly on a loaded machine, a long budget.
 pub(crate) fn account_pick_deadline() -> std::time::Instant {
     let millis = env::var("SWARM_TEST_ACCOUNT_PICK_MS")
         .ok()
         .filter(|_| cfg!(debug_assertions))
         .and_then(|millis| millis.parse().ok())
-        .unwrap_or(2000);
+        .unwrap_or(10_000);
     std::time::Instant::now() + std::time::Duration::from_millis(millis)
 }
 /// The total time for a usage refresh before an automatic pick, including Claude renewal.
