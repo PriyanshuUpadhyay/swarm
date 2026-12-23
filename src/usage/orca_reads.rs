@@ -355,53 +355,76 @@ mod tests {
 
     const ACTIVE_CLAUDE: &str = "c2bbbbbb-0000-4000-8000-000000000002";
 
-    #[test]
-    fn a_claude_account_keeps_swarms_reading_its_renew_and_its_plan_when_orcas_falls_short() {
+    /// `with_orca` on the active Claude account, whose cached meters name the plan `max`.
+    fn active_claude(limits: Value, mut read: Vec<UsageMeter>) -> Vec<UsageMeter> {
         let names = names(Provider::Claude);
-        let active = names[2].as_str();
-        let run = |limits: Value, mut read: Vec<UsageMeter>| {
-            read.iter_mut()
-                .for_each(|meter| meter.plan = Some("max".into()));
-            with_orca(
-                Provider::Claude,
-                &[account(active, true)],
-                read,
-                &snapshot(limits),
-                NOW,
-            )
-        };
-        let mut fable = cached(Provider::Claude, active, 3, AT / 1000 - 600);
+        read.iter_mut()
+            .for_each(|meter| meter.plan = Some("max".into()));
+        with_orca(
+            Provider::Claude,
+            &[account(&names[2], true)],
+            read,
+            &snapshot(limits),
+            NOW,
+        )
+    }
+
+    /// Swarm's week (4%) and Fable week (3%) of the active Claude account, ten minutes old.
+    fn both_weeks() -> Vec<UsageMeter> {
+        let names = names(Provider::Claude);
+        let mut fable = cached(Provider::Claude, &names[2], 3, AT / 1000 - 600);
         fable.window = Some("fb".into());
-        let both = vec![cached(Provider::Claude, active, 4, AT / 1000 - 600), fable];
+        vec![
+            cached(Provider::Claude, &names[2], 4, AT / 1000 - 600),
+            fable,
+        ]
+    }
 
-        // The top reading was read for another account, or it left the Fable week out.
-        for limits in [
-            top(
-                "c1aaaaaa-0000-4000-8000-000000000001",
-                json!("max_20x"),
-                week(7),
-            ),
-            top(ACTIVE_CLAUDE, json!("max_20x"), Value::Null),
-        ] {
-            let meters = run(limits, both.clone());
-            let used: Vec<_> = meters.iter().map(|meter| meter.used_pct).collect();
-            assert_eq!(used, [Some(4), Some(3)]);
-        }
+    fn used(meters: &[UsageMeter]) -> Vec<Option<i64>> {
+        meters.iter().map(|meter| meter.used_pct).collect()
+    }
 
-        // An expired token keeps its reason, so the HUD still offers Renew.
+    #[test]
+    fn a_top_reading_orca_took_for_another_account_keeps_swarms() {
+        let other = top(
+            "c1aaaaaa-0000-4000-8000-000000000001",
+            json!("max_20x"),
+            week(7),
+        );
+        assert_eq!(
+            used(&active_claude(other, both_weeks())),
+            [Some(4), Some(3)]
+        );
+    }
+
+    #[test]
+    fn a_reading_with_no_fable_week_keeps_swarms_both_weeks() {
+        let no_fable = top(ACTIVE_CLAUDE, json!("max_20x"), Value::Null);
+        assert_eq!(
+            used(&active_claude(no_fable, both_weeks())),
+            [Some(4), Some(3)]
+        );
+    }
+
+    #[test]
+    fn an_expired_token_keeps_its_reason_so_the_hud_still_offers_renew() {
+        let names = names(Provider::Claude);
         let expired = status_meter(
             Provider::Claude,
-            Some(&account(active, true)),
+            Some(&account(&names[2], true)),
             "failed",
             ReasonCode::TokenExpired,
             None,
         );
-        let meters = run(top(ACTIVE_CLAUDE, json!("max_20x"), week(7)), vec![expired]);
+
+        let meters = active_claude(top(ACTIVE_CLAUDE, json!("max_20x"), week(7)), vec![expired]);
         assert_eq!(meters[0].reason_code, Some(ReasonCode::TokenExpired));
         assert_eq!(meters[0].used_pct, None);
+    }
 
-        // A newer reading with no plan keeps the plan the sign-in named.
-        let meters = run(top(ACTIVE_CLAUDE, Value::Null, week(7)), both);
+    #[test]
+    fn a_newer_reading_with_no_plan_keeps_the_plan_the_sign_in_named() {
+        let meters = active_claude(top(ACTIVE_CLAUDE, Value::Null, week(7)), both_weeks());
         assert_eq!(meters[0].used_pct, Some(19));
         assert!(
             meters

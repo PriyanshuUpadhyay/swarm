@@ -213,6 +213,21 @@ func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> Us
     #expect(ledger([signedOut]).blocks.isEmpty)
 }
 
+@Test func onlyAnAgyQuotaGroupSharesTheEmailOfTheRowAbove() {
+    func row(_ provider: String, _ name: String, group: String? = nil) -> UsageAccount {
+        var row = account(provider, name, [window(.week, 1)])
+        row.email = "bo@example.com"
+        row.group = group
+        return row
+    }
+    let claude = LedgerBlock(provider: "claude", kinds: [.week], rows: [row("claude", "a"), row("claude", "b")])
+    let agy = LedgerBlock(provider: "agy", kinds: [.week],
+                          rows: [row("agy", "bo-gemini", group: "Gemini"), row("agy", "bo-claude", group: "Claude")])
+    // Two Claude accounts that Orca gives one email each keep their email and next-pick square.
+    #expect(!claude.continuesAbove(1))
+    #expect(agy.continuesAbove(1) && !agy.continuesAbove(0))
+}
+
 @Test func anAccountShowsOrcasEmailInFullAndAnAgyRowItsGroup() throws {
     let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"ana.example.com","label":"ana.example.com","window":"7d","window_minutes":10080,"used_pct":1,"state":"fresh","email":"ana@example.com","plan":"max_20x"},{"provider":"agy","account":"bo.example.com-gemini","label":"Gemini","window":"gemini-weekly","window_minutes":10080,"used_pct":2,"state":"fresh","email":"bo@example.com"},{"provider":"codex","account":"system","label":"system","window":"primary","window_minutes":10080,"used_pct":3,"state":"fresh"}]}"#
     let list = accounts(from: try UsageSnapshot.decode(Data(json.utf8)).meters)

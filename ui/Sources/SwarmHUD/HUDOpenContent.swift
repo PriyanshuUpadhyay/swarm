@@ -21,10 +21,7 @@ struct OpenContent: View {
                             BlockHead(block: block, nameColumn: nameColumn)
                             // Account order is the reader's inside a provider, so a sign-in never moves a row.
                             ForEach(Array(block.rows.enumerated()), id: \.element.id) { index, account in
-                                // Only AGY splits one email into quota groups; two other rows with one email keep both.
-                                let above = index > 0 ? block.rows[index - 1] : nil
-                                let continues = account.group != nil && above?.group != nil
-                                    && account.email != nil && above?.email == account.email
+                                let continues = block.continuesAbove(index)
                                 AccountRow(account: account, kinds: block.kinds, nameColumn: nameColumn, continues: continues,
                                            now: now, history: model.history, readFailed: model.readError != nil,
                                            readAt: model.readAt)

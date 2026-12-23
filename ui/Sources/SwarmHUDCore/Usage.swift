@@ -263,6 +263,14 @@ public struct LedgerBlock: Equatable, Identifiable, Sendable {
     public let rows: [UsageAccount]
 
     public var id: String { provider }
+
+    /// The row is AGY's next quota group of the email above it, so the email shows once over both.
+    /// Two other rows with one email keep both, since each is its own account.
+    public func continuesAbove(_ index: Int) -> Bool {
+        guard rows.indices.contains(index), index > 0, let email = rows[index].email else { return false }
+        let above = rows[index - 1]
+        return rows[index].group != nil && above.group != nil && above.email == email
+    }
 }
 
 /// The open card: a block per provider, Claude, then Codex, then AGY, then any other.
