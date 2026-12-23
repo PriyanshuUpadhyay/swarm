@@ -79,6 +79,7 @@ pub(super) fn status_meter(
         as_of_seconds: None,
         reset_credits: None,
         plan: None,
+        email: None,
         active: account.is_some_and(|account| account.active),
     };
     meter.set_reason(code, text);
@@ -91,15 +92,17 @@ pub fn read(deadline: Instant) -> Result<Usage, String> {
     let now = now_seconds();
     let codex = crate::profiles::native::identities(Provider::Codex, deadline)?;
     let claude = crate::profiles::native::identities(Provider::Claude, deadline)?;
-    let mut meters = fold_twins(&emails(&codex.accounts), for_accounts(&codex, now)?);
-    meters.extend(fold_twins(
-        &emails(&claude.accounts),
-        for_accounts(&claude, now)?,
-    ));
-    meters.extend(crate::orca::agy_usage(
-        crate::orca::snapshot(deadline).as_ref(),
-        now,
-    ));
+    // The identity read above already took Orca's account list, so this is the same reply.
+    let snapshot = crate::orca::snapshot(deadline);
+    let mut meters = Vec::new();
+    for list in [&codex, &claude] {
+        let mut read = for_accounts(list, now)?;
+        if let Ok(snapshot) = &snapshot {
+            read = super::orca_reads::with_orca(list.provider, &list.accounts, read, snapshot, now);
+        }
+        meters.extend(fold_twins(&emails(&list.accounts), read));
+    }
+    meters.extend(crate::orca::agy_usage(snapshot.as_ref(), now));
     Ok(Usage { meters })
 }
 

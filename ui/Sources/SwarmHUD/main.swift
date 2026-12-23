@@ -4,7 +4,7 @@ import SwiftUI
 
 // `SwarmHUD --snapshot <dir> --fixture <usage.json> [--closed <usage.json>] [--history <history.json>]
 // [--working <working.json>] [--now <seconds>]` renders the HUD to PNG files with no window, for
-// design review and tests: open and closed for every phase, the closed wings for each mascot family
+// design review and tests: open and closed, the closed wings for each mascot family
 // and state, the ring's edge cases, a sheet of every own mascot frame, and a sheet of every guest
 // mascot in each state at the closed and the open size. `--closed` is the reading
 // for the closed renders (default: `--fixture`). `SwarmHUD --app-icon <dir.iconset>` writes
@@ -113,18 +113,13 @@ func snapshot(to directory: URL, arguments: [String]) {
             .background(Color(hex: 0x6F8FB8)), name)
     }
 
-    for phase in DayPhase.allCases {
-        // Set the phase itself: `pinnedPhase` would overwrite the owner's saved theme pin.
-        model.phase = phase
-        model.agents = fileAgents
-        model.lastActive = now
-        model.accounts = closedAccounts
-        render("\(phase.rawValue)-closed", open: false)
-        model.accounts = openAccounts
-        render("\(phase.rawValue)-open", open: true)
-    }
+    model.agents = fileAgents
+    model.lastActive = now
+    model.accounts = closedAccounts
+    render("closed", open: false)
+    model.accounts = openAccounts
+    render("open", open: true)
 
-    model.phase = .day
     model.accounts = closedAccounts
     for family in ["claude", "codex"] {
         for state in MascotState.allCases {

@@ -36,6 +36,7 @@ mod cache;
 mod claude;
 mod codex;
 mod openusage;
+mod orca_reads;
 
 pub(crate) use agy::group_label as agy_group_label;
 pub use agy::{AgyQuota, refresh_agy};
@@ -232,6 +233,7 @@ mod tests {
                 as_of_seconds: Some(1_791_000_000),
                 reset_credits: None,
                 plan: None,
+                email: None,
                 active: false,
             };
             if state == "stale" {

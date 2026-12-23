@@ -70,6 +70,12 @@ impl Snapshot {
     fn result(&self) -> &Value {
         &self.0["result"]
     }
+
+    /// Orca's own usage reads (`rateLimits`): the active account of each provider, the idle ones,
+    /// and AGY.
+    pub fn rate_limits(&self) -> &Value {
+        &self.0["result"]["rateLimits"]
+    }
 }
 
 /// The account list, read once per process: a usage read needs it for Claude, Codex and AGY,
@@ -237,6 +243,7 @@ fn agy_meter(name: &str, active: bool) -> UsageMeter {
         as_of_seconds: None,
         reset_credits: None,
         plan: None,
+        email: None,
         active,
     };
     meter.set_reason(ReasonCode::ReadFailed, Some("AGY usage window is invalid"));
@@ -252,7 +259,8 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
     let entries = snapshot.result()["rateLimits"]["antigravityAccounts"].as_array();
     for entry in entries.into_iter().flatten() {
         let id = text(&entry["accountId"]).unwrap_or_default();
-        let name = account_name(text(&entry["email"]).as_deref(), &id, &mut taken);
+        let email = text(&entry["email"]);
+        let name = account_name(email.as_deref(), &id, &mut taken);
         let active = entry["active"] == true;
         let limits = &entry["rateLimits"];
         let buckets = limits["buckets"]
@@ -269,6 +277,7 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
         // their numbers stale, as a failed Claude or Codex read keeps its last numbers.
         if let (Some(error), None) = (&failure, buckets) {
             let mut meter = agy_meter(&name, active);
+            meter.email = email.clone();
             meter.set_reason(ReasonCode::OrcaRateLimitError, Some(error));
             meters.push(meter);
             continue;
@@ -277,6 +286,7 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
         let fresh = as_of.is_some_and(|at| at <= now && now - at <= crate::usage::MAX_AGE_SECONDS);
         for bucket in buckets.into_iter().flatten() {
             let mut meter = agy_meter(&name, active);
+            meter.email = email.clone();
             meter.label =
                 crate::usage::agy_group_label(&text(&bucket["group"]).unwrap_or_default());
             // One row per account and quota group, so the HUD and the OpenUsage export keep the

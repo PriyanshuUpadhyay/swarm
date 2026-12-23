@@ -101,6 +101,7 @@ fn meter(name: &str, state: &str, used: Option<i64>, code: Option<ReasonCode>) -
         as_of_seconds: None,
         reset_credits: None,
         plan: None,
+        email: None,
         active: false,
     }
 }
@@ -210,6 +211,7 @@ fn model_list(provider: Provider, fb: Option<i64>, state: &str, reset: Option<i6
         as_of_seconds: None,
         reset_credits: None,
         plan: None,
+        email: None,
         active: false,
     };
     let fable = UsageMeter {

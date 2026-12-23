@@ -34,9 +34,13 @@ pub struct UsageMeter {
     /// cache has no field, which reads as none.
     #[serde(default)]
     pub reset_credits: Option<ResetCredits>,
-    /// Claude only: the plan the sign-in names (`subscriptionType`), such as `max` or `pro`.
+    /// The plan: Orca's (`planType`, such as `max_20x` or `pro`), else for Claude the one the
+    /// sign-in names (`subscriptionType`), such as `max`.
     #[serde(default)]
     pub plan: Option<String>,
+    /// The sign-in email Orca names for the account, shown in full. Set on each read, never cached.
+    #[serde(default, skip_deserializing)]
+    pub email: Option<String>,
     /// Orca starts the provider's next agent on this account. Set on each read, never cached.
     #[serde(default, skip_deserializing)]
     pub active: bool,

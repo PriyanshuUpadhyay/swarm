@@ -18,11 +18,13 @@ public struct UsageMeter: Decodable, Equatable, Sendable {
     public let plan: String?
     /// Orca starts the provider's next agent on this account; an older swarm leaves it out.
     public let active: Bool?
+    /// The sign-in email Orca names, shown in full; an older swarm leaves it out.
+    public let email: String?
 
     public init(provider: String, account: String?, label: String, window: String?, windowMinutes: Int?,
                 usedPct: Int?, resetTimeSeconds: Double?, state: String, reason: String? = nil,
                 reasonCode: String? = nil, asOfSeconds: Double? = nil, resetCredits: ResetCredits? = nil,
-                plan: String? = nil, active: Bool? = nil) {
+                plan: String? = nil, active: Bool? = nil, email: String? = nil) {
         self.provider = provider
         self.account = account
         self.label = label
@@ -37,6 +39,7 @@ public struct UsageMeter: Decodable, Equatable, Sendable {
         self.resetCredits = resetCredits
         self.plan = plan
         self.active = active
+        self.email = email
     }
 }
 
@@ -120,14 +123,23 @@ public enum WindowKind: Int, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// Columns in the open HUD, so the same window lines up across a provider's accounts.
+    /// Short to long, the tie-break order of an account's windows.
     public var order: Int { rawValue }
+
+    /// A provider's columns in the open card: Week first, then Fable week, then 5-hour.
+    public var column: Int {
+        switch self {
+        case .week: return 0
+        case .fable: return 1
+        case .session: return 2
+        }
+    }
 }
 
 public enum Severity: Int, Comparable, Sendable {
     case calm, warn, critical
 
-    /// Fixed in every theme, so a warning is never recoloured by the time of day.
+    /// The closed wings' warning bands; the open card colours only a full window.
     public init(pct: Int) {
         self = pct >= 95 ? .critical : pct >= 80 ? .warn : .calm
     }
@@ -157,12 +169,18 @@ public struct UsageAccount: Equatable, Identifiable, Sendable {
     public let renewalArguments: [String]?
     /// Codex only; nil when the reader gave none.
     public var resetCredits: ResetCredits? = nil
-    /// Claude only: the sign-in's plan, such as `max`; nil when the reader gave none.
+    /// The plan, such as `max_20x` or `pro`; nil when the reader gave none.
     public var plan: String? = nil
     /// Orca starts the provider's next agent on this account.
     public var active = false
+    /// The sign-in email Orca names; nil from an older swarm or for a login with none.
+    public var email: String? = nil
+    /// AGY only: the quota group of this row, such as "Gemini", since one email has two rows.
+    public var group: String? = nil
 
     public var id: String { "\(provider)/\(name)" }
+    /// The email in full, else the account name.
+    public var shownName: String { email ?? name }
     public var worst: UsageWindow? { windows.max { ($0.usedPct, -$0.kind.order) < ($1.usedPct, -$1.kind.order) } }
 
     /// A Claude reading with no 5h window: Max and Ultra plans no longer have one, so the
@@ -210,6 +228,16 @@ public struct FullAccount: Equatable, Sendable {
     }
 }
 
+/// The problem of an account with no reading.
+public let noReading = "No reading"
+
+/// "30-day limit only": the account has a reading, but only of a limit the HUD has no column for,
+/// such as a free Codex account's month.
+func otherLimit(_ meters: [UsageMeter]) -> String? {
+    guard let minutes = meters.first(where: { $0.usedPct != nil })?.windowMinutes, minutes > 0 else { return nil }
+    return minutes % 1440 == 0 ? "\(minutes / 1440)-day limit only" : "\(minutes / 60)-hour limit only"
+}
+
 /// One account per provider and name, windows in column order. A `no_source` row is left out:
 /// it has nothing to show.
 public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
@@ -243,33 +271,77 @@ public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
             provider: first.provider,
             name: first.account ?? first.label,
             windows: windows,
-            problem: windows.isEmpty ? (group.compactMap(\.reason).first ?? "No reading") : nil,
+            problem: windows.isEmpty ? (group.compactMap(\.reason).first ?? otherLimit(group) ?? noReading) : nil,
             renewalArguments: first.provider == "claude" && group.contains(where: { $0.reasonCode == "token_expired" })
                 ? ["run", "claude", "--account", first.account ?? first.label, "--", "-p", "/usage"] : nil,
             resetCredits: group.lazy.compactMap(\.resetCredits).first,
             plan: group.lazy.compactMap(\.plan).first,
-            active: group.contains { $0.active == true }
+            active: group.contains { $0.active == true },
+            email: group.lazy.compactMap(\.email).first { !$0.isEmpty },
+            // An older AGY row has no account and is named by its group already.
+            group: first.provider == "agy" && first.account != nil ? first.label : nil
         )
     }
 }
 
-/// The open card's one table: a column per limit kind any account has, so Week sits in one place
-/// for every provider, and a provider without a kind shows a dash there.
-public struct Ledger: Equatable, Sendable {
+/// One provider's part of the open card, under its own heading: a column per limit kind its
+/// accounts have, Week first, so Claude shows Week and Fable week and Codex shows Week and 5-hour.
+public struct LedgerBlock: Equatable, Identifiable, Sendable {
+    public let provider: String
     public let kinds: [WindowKind]
-    /// Accounts with a reading, Claude, then Codex, then any other provider.
+    /// Its accounts with a reading, in the reader's order.
     public let rows: [UsageAccount]
+
+    public var id: String { provider }
+}
+
+/// The open card: a block per provider, Claude, then Codex, then AGY, then any other.
+public struct Ledger: Equatable, Sendable {
+    public let blocks: [LedgerBlock]
     /// Accounts with no reading, folded into one line.
     public let signedOut: [UsageAccount]
+
+    public var rows: [UsageAccount] { blocks.flatMap(\.rows) }
+    /// The most columns any block has, which sets the card's width.
+    public var widest: Int { blocks.map(\.kinds.count).max() ?? 0 }
 }
 
 public func ledger(_ accounts: [UsageAccount]) -> Ledger {
-    let known = ["claude", "codex", "agy"]
-    var providers = known
+    var providers = ["claude", "codex", "agy"]
     for account in accounts where !providers.contains(account.provider) { providers.append(account.provider) }
-    let ordered = providers.flatMap { provider in accounts.filter { $0.provider == provider } }
-    return Ledger(kinds: Set(accounts.flatMap { $0.windows.map(\.kind) }).sorted { $0.order < $1.order },
-                  rows: ordered.filter { !$0.windows.isEmpty }, signedOut: ordered.filter(\.windows.isEmpty))
+    let blocks = providers.compactMap { provider -> LedgerBlock? in
+        let rows = accounts.filter { $0.provider == provider && !$0.windows.isEmpty }
+        guard !rows.isEmpty else { return nil }
+        let kinds = Set(rows.flatMap { $0.windows.map(\.kind) }).sorted { $0.column < $1.column }
+        return LedgerBlock(provider: provider, kinds: kinds, rows: rows)
+    }
+    let signedOut = providers.flatMap { provider in accounts.filter { $0.provider == provider && $0.windows.isEmpty } }
+    return Ledger(blocks: blocks, signedOut: signedOut)
+}
+
+/// When a window reaches 100% at its pace, before its reset; nil when it lasts, is full, or has no pace.
+public func runsOutAt(_ pace: Pace?, now: Date) -> Date? {
+    if case .fillsIn(let seconds) = pace { return now.addingTimeInterval(seconds) }
+    return nil
+}
+
+/// "Sun 9:30 PM", "Sat 9 PM", or "Jan 16" when it is 6 days or more away, since a weekday alone
+/// would be ambiguous. `approximate` rounds to the hour and says so: "Sat ~9 PM", for a pace.
+public func clockText(_ date: Date, now: Date, approximate: Bool = false, timeZone: TimeZone = .current) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    if date.timeIntervalSince(now) >= 6 * 86400 {
+        formatter.dateFormat = "MMM d"
+        return formatter.string(from: date)
+    }
+    let shown = approximate ? Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 3600).rounded() * 3600) : date
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    formatter.dateFormat = calendar.component(.minute, from: shown) == 0 ? "EEE h a" : "EEE h:mm a"
+    let text = formatter.string(from: shown)
+    guard approximate, let space = text.firstIndex(of: " ") else { return text }
+    return text[..<space] + " ~" + text[text.index(after: space)...]
 }
 
 /// "2h 44m", "3d 20h", "12m", "now": the two largest units, for a reset time.

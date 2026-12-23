@@ -44,9 +44,19 @@ fn refresh(provider: Provider, deadline: Instant) -> Result<Usage, String> {
     let accounts = crate::profiles::native::identities(provider, deadline)?.accounts;
     // Folded for display only; an automatic pick (refresh_if_old) needs every account's meters.
     let twins = emails(&accounts);
-    let usage = refresh_accounts(provider, accounts, deadline)?;
+    let mut read = refresh_accounts(provider, accounts.clone(), deadline)?.meters;
+    // Emails and plans come from Orca; a fresh provider read is newer than Orca's, so it stays.
+    if let Ok(snapshot) = crate::orca::snapshot(deadline) {
+        read = super::super::orca_reads::with_orca(
+            provider,
+            &accounts,
+            read,
+            &snapshot,
+            now_seconds(),
+        );
+    }
     Ok(Usage {
-        meters: fold_twins(&twins, usage.meters),
+        meters: fold_twins(&twins, read),
     })
 }
 

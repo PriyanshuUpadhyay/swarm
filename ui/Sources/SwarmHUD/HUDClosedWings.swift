@@ -43,7 +43,6 @@ extension UsageModel {
 /// say how many and which models, or that one needs the owner; at 95% the ring says its number.
 struct ClosedWings: View {
     let model: UsageModel
-    let theme: Theme
     let live: Bool
     let now: Date
 
@@ -70,7 +69,7 @@ struct ClosedWings: View {
             if let number = text.number {
                 Text(number).font(.system(size: Layout.wingFont, weight: .semibold).monospacedDigit()).foregroundStyle(Palette.critical).fixedSize()
             }
-            UsageRingView(ring: usageRing(best, readFailed: model.readError != nil), theme: theme)
+            UsageRingView(ring: usageRing(best, readFailed: model.readError != nil))
                 .overlay(alignment: .topTrailing) {
                     // A reset would help now; the open card says how many and until when.
                     if best?.offersReset == true {
@@ -107,14 +106,13 @@ struct ClosedWings: View {
 /// 15 pt across with a 3 pt line. Old numbers draw at half strength; no reading draws a dim empty ring.
 struct UsageRingView: View {
     let ring: UsageRing
-    let theme: Theme
 
     var body: some View {
         ZStack {
             Circle().stroke(Palette.ringTrack, lineWidth: 3)
             if case .reading(let used, let severity, _) = ring, used > 0 {
                 Circle().trim(from: 0, to: Double(min(used, 100)) / 100)
-                    .stroke(theme.fill(severity), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .stroke(Theme.fill(severity), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
         }

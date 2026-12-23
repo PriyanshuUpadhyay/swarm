@@ -32,10 +32,12 @@ final class UsageModel {
     var readAt: Date?
     /// Why the last read failed; nil after a good one. The last good accounts stay on screen.
     var readError: String?
+    /// A read of Orca is running; the refresh key turns while it does.
+    private(set) var reading = false
+    /// Claude providers whose usage is fetched again after a token renewal.
     var refreshing: Set<String> = []
     var renewing: Set<String> = []
-    /// Per provider, when the next manual refresh is allowed (ADR 0087: once in 300 s).
-    var nextRefresh: [String: Date] = [:]
+    /// Why the fetch after a renewal failed; nil after a good one.
     var refreshError: String?
 
     var isOpen = false
@@ -44,7 +46,6 @@ final class UsageModel {
     /// A fixed mascot turn for `--snapshot`; nil takes turns every 10 minutes.
     var fixedMascot: Int?
     var notch = CGSize(width: 200, height: Layout.minNotch)
-    var phase: DayPhase = .at(Date())
     /// Set by the app delegate: opens the card for the keyboard or a VoiceOver action.
     @ObservationIgnored var toggleFromKeyboard: (() -> Void)?
     /// Set by the app delegate: closes the card at once, after a click.
@@ -55,10 +56,6 @@ final class UsageModel {
     @ObservationIgnored var isFullScreen: (() -> Bool)?
     /// ⌃⌥⇧⌘U was registered; another app may hold it.
     var hotKeyReady = false
-    /// A theme the owner pinned from the menu; nil follows the clock.
-    var pinnedPhase: DayPhase? {
-        didSet { UserDefaults.standard.set(pinnedPhase?.rawValue, forKey: "pinnedPhase"); updatePhase() }
-    }
     /// The owner muted the "needs you" sound from the menu. VoiceOver still says it.
     var muted: Bool {
         didSet { UserDefaults.standard.set(muted, forKey: "muted") }
@@ -66,7 +63,6 @@ final class UsageModel {
 
     let swarm: String?
     private let historyURL: URL
-    private var reading = false
     private var readQueued = false
     private var readingWorking = false
     /// A change signal that came during a read; the read runs again after it, so the change is not
@@ -78,7 +74,6 @@ final class UsageModel {
         swarm = swarmPath(environment: environment)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.historyURL = historyURL ?? support.appending(path: "SwarmHUD/history.json")
-        pinnedPhase = UserDefaults.standard.string(forKey: "pinnedPhase").flatMap(DayPhase.init(rawValue:))
         muted = UserDefaults.standard.bool(forKey: "muted")
         // A missing or broken file only costs the pace until new samples come in.
         history = (try? JSONDecoder().decode([HistorySample].self, from: Data(contentsOf: self.historyURL))) ?? []
@@ -91,11 +86,8 @@ final class UsageModel {
         wingsChanged?()
     }
 
-    func updatePhase(now: Date = Date()) {
-        phase = pinnedPhase ?? .at(now)
-    }
-
-    /// The cached read: no provider call, so it may run as often as the HUD likes.
+    /// The cached read, which also takes Orca's newer readings (`docs/usage-format.md`): no provider
+    /// call, so it may run as often as the HUD likes.
     func read() {
         guard !reading else { readQueued = true; return }
         reading = true
@@ -172,23 +164,18 @@ final class UsageModel {
         duringFocus || isFullScreen?() == true
     }
 
-    /// A provider call per provider with a meter, never automatic, at most once in 300 s each.
-    /// An expired account is renewed first; its renewal fetches its provider, so that one is skipped here.
-    func refresh(now: Date = Date()) {
+    /// Reads Orca again, with no provider call (ADR 0190): Orca refetches every idle Codex account
+    /// when asked for its accounts, and its active Claude and AGY accounts on its own. An expired
+    /// Claude token is renewed first, which then fetches that provider.
+    func refresh() {
         accounts.filter { $0.renewalArguments != nil }.forEach(renew)
-        let providers = Set(accounts.map(\.provider)).intersection(["claude", "codex", "agy"])
-            .subtracting(accounts.filter { renewing.contains($0.id) }.map(\.provider))
-            .filter { !refreshing.contains($0) && (nextRefresh[$0] ?? .distantPast) <= now }
-        guard !providers.isEmpty else { return }
         refreshError = nil
-        for provider in providers {
-            refresh(provider: provider, now: now)
-        }
+        read()
     }
 
-    private func refresh(provider: String, now: Date = Date()) {
+    /// The provider fetch after a token renewal; one more runs after it if a renewal ends meanwhile.
+    private func fetch(provider: String) {
         guard refreshing.insert(provider).inserted else { refreshQueued.insert(provider); return }
-        nextRefresh[provider] = now.addingTimeInterval(300)
         let swarm = swarm
         Task {
             let result = await offPool {
@@ -197,7 +184,7 @@ final class UsageModel {
             if case .failure(let error) = result { refreshError = "\(providerTitle(provider)): \(error.text)" }
             refreshing.remove(provider)
             read()
-            if refreshQueued.remove(provider) != nil { refresh(provider: provider) }
+            if refreshQueued.remove(provider) != nil { fetch(provider: provider) }
         }
     }
 
@@ -207,19 +194,15 @@ final class UsageModel {
         Task {
             await offPool { runRenewal(swarm, arguments) }
             renewing.remove(account.id)
-            // A renewal must fetch again even during the manual-refresh cooldown. If a fetch is
-            // already running, queue one after it so its pre-renewal result cannot hide success.
+            // If a fetch is already running, queue one after it so its pre-renewal result cannot
+            // hide success.
             refreshError = nil
-            refresh(provider: account.provider)
+            fetch(provider: account.provider)
         }
     }
 
-    var canRefresh: Bool {
-        let now = Date()
-        let renewable = accounts.contains { $0.renewalArguments != nil && !renewing.contains($0.id) }
-        return (renewable || accounts.contains { ["claude", "codex", "agy"].contains($0.provider) && (nextRefresh[$0.provider] ?? .distantPast) <= now })
-            && refreshing.isEmpty
-    }
+    /// A read costs one Orca call, so the key is ready whenever no read runs.
+    var canRefresh: Bool { !reading && refreshing.isEmpty }
 }
 
 /// `SWARM_BIN` (set by the LaunchAgent) else the usual install places, because launchd's PATH is bare.

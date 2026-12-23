@@ -409,6 +409,7 @@ mod tests {
                 as_of_seconds: None,
                 reset_credits: None,
                 plan: None,
+                email: None,
                 active: false,
             });
         }

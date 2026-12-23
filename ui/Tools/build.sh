@@ -6,7 +6,7 @@
 #   swarm-<version>/libexec/Swarm.app            the window that `swarm ui` opens
 #   swarm-<version>/libexec/SwarmName            the branch namer, Apple's on-device model (ADR 0158)
 #   swarm-<version>/libexec/skills               the plugin swarm (kit/)
-#   swarm-<version>/libexec/NOTICE               third-party notices: the web UI's, then the HUD mascots'
+#   swarm-<version>/libexec/NOTICE               third-party notices: the web UI's, the HUD mascots', the HUD font's
 set -euo pipefail
 
 root="${0:A:h:h}"
@@ -32,7 +32,7 @@ stage="$out/swarm-$version"
 rm -rf "$stage"
 mkdir -p "$stage/bin" "$stage/libexec"
 cp "$repo/target/release/swarm" "$stage/bin/swarm"
-cat "$repo/web/NOTICE" "$root/MASCOT-NOTICE" "$repo/vendor/markdown-1.0.0/license" "$repo/vendor/markdown-1.0.0/UPSTREAM.md" > "$stage/libexec/NOTICE"
+cat "$repo/web/NOTICE" "$root/MASCOT-NOTICE" "$root/Fonts/OFL-Silkscreen.txt" "$repo/vendor/markdown-1.0.0/license" "$repo/vendor/markdown-1.0.0/UPSTREAM.md" > "$stage/libexec/NOTICE"
 skills="$stage/libexec/skills"
 mkdir -p "$skills"
 # The whole kit, because it is the plugin swarm: its skills read blocks/ two folders up, and

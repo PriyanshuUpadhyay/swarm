@@ -79,18 +79,16 @@ private let fixture = """
     #expect(shortDuration(until: Date(timeIntervalSince1970: 60), now: now) == "1m")
 }
 
-@Test func dayPhaseHours() {
-    #expect([4, 5, 8, 9, 16, 17, 20, 21, 0].map { DayPhase.at(hour: $0) }
-            == [.night, .dawn, .dawn, .day, .day, .dusk, .dusk, .night, .night])
-}
-
-@Test func nextPhaseChangeWrapsToTomorrowDawn() {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "UTC")!
-    let at = { (h: Int, m: Int) in calendar.date(from: DateComponents(year: 2026, month: 10, day: 15, hour: h, minute: m))! }
-    #expect(DayPhase.nextChange(after: at(14, 52), calendar: calendar) == at(17, 0))
-    #expect(DayPhase.nextChange(after: at(22, 10), calendar: calendar)
-            == calendar.date(from: DateComponents(year: 2026, month: 10, day: 16, hour: 5))!)
+@Test func clockTextNamesTheDayUnderSixDaysAndRoundsAPaceToTheHour() {
+    let utc = TimeZone(identifier: "UTC")!
+    let now = Date(timeIntervalSince1970: 100_000) // Fri Jan 2 1970, 03:46:40 UTC
+    let at = { (hours: Double) in now.addingTimeInterval(hours * 3600) }
+    #expect(clockText(at(2), now: now, timeZone: utc) == "Fri 5:46 AM")
+    #expect(clockText(at(2), now: now, approximate: true, timeZone: utc) == "Fri ~6 AM")
+    #expect(clockText(Date(timeIntervalSince1970: 172_800 + 21 * 3600), now: now, timeZone: utc) == "Sat 9 PM")
+    #expect(clockText(at(6 * 24), now: now, timeZone: utc) == "Jan 8")
+    #expect(runsOutAt(.fillsIn(3600), now: now) == at(1))
+    #expect(runsOutAt(.lasts, now: now) == nil && runsOutAt(.full, now: now) == nil && runsOutAt(nil, now: now) == nil)
 }
 
 @Test func twoLimitsOfOneLengthKeepTheFullerInOneColumn() {
@@ -197,19 +195,28 @@ func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> Us
     #expect(bestAccount([both, room], history: [], now: now)?.account.name == "room")
 }
 
-@Test func ledgerHasOneColumnPerKindClaudeFirstAndFoldsSignedOut() {
+@Test func ledgerHasABlockPerProviderWithItsOwnColumnsWeekFirst() {
     let codexA = account("codex", "a", [window(.week, 1)])
-    let claudeA = account("claude", "a", [window(.session, 1), window(.fable, 1)])
+    let claudeA = account("claude", "a", [window(.week, 1), window(.fable, 1)])
     let codexB = account("codex", "b", [window(.session, 1), window(.week, 1)])
     let claudeB = account("claude", "b", [window(.week, 1)])
     let signedOut = account("claude", "c", [])
-    let table = ledger([codexA, claudeA, codexB, signedOut, claudeB])
-    #expect(table.kinds == [.session, .week, .fable])
-    #expect(table.rows.map(\.id) == ["claude/a", "claude/b", "codex/a", "codex/b"])
+    let table = ledger([codexA, claudeA, codexB, signedOut, claudeB, account("agy", "x", [window(.session, 1)])])
+    #expect(table.blocks.map(\.provider) == ["claude", "codex", "agy"])
+    // Claude has Week and Fable week, Codex Week and 5-hour: no column for another provider's limit.
+    #expect(table.blocks.map(\.kinds) == [[.week, .fable], [.week, .session], [.session]])
+    #expect(table.rows.map(\.id) == ["claude/a", "claude/b", "codex/a", "codex/b", "agy/x"])
     #expect(table.signedOut.map(\.id) == ["claude/c"])
-    // One Codex account: only its own kinds, so a Codex-only HUD has no empty Fable column.
-    #expect(ledger([codexA]).kinds == [.week])
-    #expect(ledger([account("agy", "x", [window(.week, 1)]), codexA]).rows.map(\.provider) == ["codex", "agy"])
+    #expect(table.widest == 2)
+    #expect(ledger([signedOut]).blocks.isEmpty)
+}
+
+@Test func anAccountShowsOrcasEmailInFullAndAnAgyRowItsGroup() throws {
+    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"ana.example.com","label":"ana.example.com","window":"7d","window_minutes":10080,"used_pct":1,"state":"fresh","email":"ana@example.com","plan":"max_20x"},{"provider":"agy","account":"bo.example.com-gemini","label":"Gemini","window":"gemini-weekly","window_minutes":10080,"used_pct":2,"state":"fresh","email":"bo@example.com"},{"provider":"codex","account":"system","label":"system","window":"primary","window_minutes":10080,"used_pct":3,"state":"fresh"}]}"#
+    let list = accounts(from: try UsageSnapshot.decode(Data(json.utf8)).meters)
+    #expect(list.map(\.shownName) == ["ana@example.com", "bo@example.com", "system"])
+    #expect(list.map(\.group) == [nil, "Gemini", nil])
+    #expect(list[0].plan == "max_20x")
 }
 
 @Test func agyGroupsDecodeIntoSeparateRowsWithSessionAndWeekWindows() throws {

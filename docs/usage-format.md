@@ -23,10 +23,18 @@ becomes `.`, and only `a-z`, `0-9`, `.`, `_` and `-` stay; a name that two accou
 `-` and the first characters of the Orca account id. AGY meters come from Orca's own AGY reads, one
 account at a time.
 
+Orca also reads Claude and Codex usage: the active account of each, and on every
+`orca account list` each idle Codex account again. When Orca's reading of an account is newer than
+swarm's, and Orca calls it `ok`, the account's meters are Orca's (`source` `orca_rate_limits`).
+A window that resets later than its own length after the reading is refused, and swarm's reading
+stays. Orca reads an idle Claude account only when it becomes active, so that one keeps swarm's
+reading.
+
 | Field | Type | Meaning |
 |---|---|---|
 | `provider` | string | `claude`, `codex`, or `agy` |
 | `account` | string or null | The account name. For AGY, the account name, `-`, and the quota group (`gemini` or `claude-gpt`), so each group is its own row. Null for a provider row with no account, such as an `agy` row when Orca did not answer |
+| `email` | string or null | The sign-in email that Orca names for the account, to show in full. Null when Orca names none, such as a signed-out CLI home. Added in `v1`; an older swarm leaves it out |
 | `label` | string | The name to show: the account name, the AGY quota group (`Gemini`, `Claude & GPT`), else the provider |
 | `active` | boolean | Orca starts the provider's next agent on this account. When two accounts with one email fold into one, the active one is the row that stays. Added in `v1`; an older swarm leaves it out, which reads as false |
 | `window` | string or null | The window id: `5h`, `7d`, `fb` (Fable week) for Claude; `primary` or `secondary`, with `<limit id>:` before it for a named Codex limit; bucket id (such as `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) for AGY |
@@ -34,12 +42,12 @@ account at a time.
 | `used_pct` | integer or null | Percent used, 0 to 100. Null when there is no reading; never a zero in its place |
 | `reset_time_seconds` | integer or null | When the window resets, in seconds since 1970 (UTC). Null when unknown or untouched (AGY epoch 0) |
 | `state` | string | See the states below |
-| `source` | string or null | Where the reading comes from: `claude_api`, `codex_app_server`, `orca_rate_limits` (AGY, read by Orca), or `agy_cli` (an older swarm) |
+| `source` | string or null | Where the reading comes from: `claude_api`, `codex_app_server`, `orca_rate_limits` (read by Orca), or `agy_cli` (an older swarm) |
 | `reason` | string or null | Text for a person. Do not parse it |
 | `reason_code` | string or null | The machine code of `reason`. Set exactly when `reason` is set |
 | `as_of_seconds` | integer or null | When the reading was taken, in seconds since 1970 (UTC) |
 | `reset_credits` | object or null | Codex only: the usage limit resets that ChatGPT granted the account, the same on each of its window meters. Null for other providers, and for a Codex meter whose read failed or gave no count |
-| `plan` | string or null | Claude only: the plan the sign-in names, in lowercase, such as `max` or `pro`, the same on each of its window meters. Null when the sign-in names none, and for other providers |
+| `plan` | string or null | The plan in lowercase, the same on each of the account's window meters: Orca's (`planType`, such as `max_20x`, `pro` or `free`), else for Claude the one the sign-in names, such as `max`. Null when neither names one, and for AGY |
 
 `reset_credits` is `{"available": <integer>, "expiry_time_seconds": [<integer or null>, ...] or null}`.
 `available` is the count of resets the account can redeem in ChatGPT. `expiry_time_seconds` has one
@@ -135,5 +143,5 @@ call, and prints an `openusage.limits.v1` object: `schema`, `generatedAt`, `prov
 
 ## Left out
 
-Both formats leave out tokens and the plan name (`swarm accounts --json` shows the Codex `plan`). The export also leaves out the home path, the
-email, `env`, the state of each meter, and the reason codes.
+Both formats leave out tokens. The export also leaves out the plan, the home path, the email,
+`env`, the state of each meter, and the reason codes.
