@@ -5,15 +5,12 @@ import CoreText
 import Foundation
 
 enum SilkscreenFont {
-    /// The font's PostScript name once it is registered for this process; nil when that failed,
-    /// and the card falls back to the system font.
-    static let name: String? = {
-        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
-              let provider = CGDataProvider(data: data as CFData),
-              let font = CGFont(provider) else { return nil }
-        // A second HUD process registers its own copy; a font already known by name still draws.
-        _ = CTFontManagerRegisterGraphicsFont(font, nil)
-        return font.postScriptName as String?
+    /// The font, made straight from its data, so nothing is registered with the system; nil when
+    /// the data is not a font, and the card falls back to the system font. Views draw on the main
+    /// actor, and CoreText does not mark the descriptor `Sendable`.
+    @MainActor static let descriptor: CTFontDescriptor? = {
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { return nil }
+        return CTFontManagerCreateFontDescriptorFromData(data as CFData)
     }()
 
     private static let base64 = """

@@ -208,6 +208,7 @@ fn plan_word(value: &Value) -> Option<String> {
 /// that is still available (Orca gives times in milliseconds). None when there is no count.
 fn reset_credits(value: &Value) -> Option<ResetCredits> {
     let available = value["availableCount"].as_i64()?.max(0);
+
     let expiry_time_seconds = value["credits"].as_array().map(|list| {
         let mut expiries: Vec<Option<i64>> = list
             .iter()
@@ -307,7 +308,6 @@ fn fold_twins(accounts: &[OrcaAccount], meters: Vec<UsageMeter>) -> Vec<UsageMet
 mod tests {
     use super::*;
 
-    const ACCOUNTS: &str = include_str!("../../tests/fixtures/orca/accounts.json");
     /// The reading time of every Orca reading below, in milliseconds; `NOW` is a minute later.
     const AT: i64 = 1_798_000_000_000;
     const NOW: i64 = AT / 1000 + 60;
@@ -315,7 +315,7 @@ mod tests {
     const IDLE_CODEX: &str = "x2bbbbbb-0000-4000-8000-000000000002";
 
     fn snapshot(limits: Value) -> Snapshot {
-        let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+        let mut value: Value = serde_json::from_str(crate::orca::ACCOUNTS_FIXTURE).unwrap();
         value["result"]["rateLimits"] = limits;
         Snapshot::from_value(value)
     }

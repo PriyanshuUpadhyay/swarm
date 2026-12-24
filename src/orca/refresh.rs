@@ -135,6 +135,7 @@ mod tests {
             std::fs::Permissions::from_mode(0o600),
         )
         .unwrap();
+
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();

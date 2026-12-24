@@ -1,10 +1,9 @@
 use super::*;
 
-const ACCOUNTS: &str = include_str!("../../tests/fixtures/orca/accounts.json");
 const WORKTREES: &str = include_str!("../../tests/fixtures/orca/worktree-ps.json");
 
 fn snapshot() -> Snapshot {
-    Snapshot::from_value(serde_json::from_str(ACCOUNTS).unwrap())
+    Snapshot::from_value(serde_json::from_str(ACCOUNTS_FIXTURE).unwrap())
 }
 
 fn list(provider: Provider) -> Vec<OrcaAccount> {
@@ -70,7 +69,7 @@ fn codex_homes_sit_in_orca_data_and_the_system_login_needs_auth() {
         [false, true, false]
     );
 
-    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let mut value: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
     value["result"]["codex"]["systemDefault"]["hasAuth"] = json!(false);
     value["result"]["codex"]["activeAccountId"] = Value::Null;
     value["result"]["codex"]["accounts"][1]["id"] = json!("../escape");
@@ -87,7 +86,7 @@ fn codex_homes_sit_in_orca_data_and_the_system_login_needs_auth() {
 
 #[test]
 fn the_system_account_is_active_when_orca_names_no_account() {
-    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let mut value: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
     value["result"]["claude"]["activeAccountId"] = Value::Null;
     let claude = accounts_in(
         &Snapshot::from_value(value.clone()),
@@ -223,7 +222,7 @@ fn agy_meters_come_per_account_and_bucket_with_fresh_stale_and_failed() {
 
 #[test]
 fn a_bad_agy_bucket_fails_alone() {
-    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let mut value: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
     let buckets =
         &mut value["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"]["buckets"];
     buckets[0]["usedPercent"] = json!(140);
@@ -242,7 +241,7 @@ fn a_bad_agy_bucket_fails_alone() {
 
 #[test]
 fn an_agy_error_with_buckets_keeps_their_numbers_stale() {
-    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let mut value: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
     let limits = &mut value["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"];
     limits["status"] = json!("error");
     limits["error"] = json!("refresh failed");

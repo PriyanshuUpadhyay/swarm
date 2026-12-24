@@ -11,6 +11,7 @@ struct OpenContent: View {
     var body: some View {
         let table = ledger(model.accounts)
         let nameColumn = model.nameColumn
+
         VStack(spacing: 0) {
             status.frame(height: Layout.header(notch: model.notch))
             Spacer().frame(height: Layout.belowStatus)
@@ -64,6 +65,7 @@ struct OpenContent: View {
     private var status: some View {
         let wing = max((model.openSize.width - 2 * Layout.inset - model.notch.width) / 2 - 12, 0)
         let best = bestAccount(model.accounts, history: model.history, now: now)
+
         return HStack(spacing: 0) {
             HStack(spacing: 10) {
                 mascot
@@ -81,6 +83,7 @@ struct OpenContent: View {
                         .foregroundStyle(Palette.lit)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(best.spoken(now: now))
+
                         HStack(spacing: 0) {
                             Text(best.paceText(now: now)).fixedSize()
                                 .foregroundStyle(best.fullest >= 100 ? Palette.signal : Palette.lit)
@@ -126,7 +129,6 @@ struct OpenContent: View {
                 .help(model.refreshError ?? (model.canRefresh ? "Ask Orca to read usage again" : "Orca is reading usage…"))
                 .accessibilityLabel("Refresh usage")
             }
-            .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Palette.glassDim)
             .frame(width: wing, alignment: .trailing)
         }

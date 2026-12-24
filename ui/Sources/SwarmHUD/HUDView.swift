@@ -1,3 +1,4 @@
+import CoreText
 import SwarmHUDCore
 import SwiftUI
 
@@ -47,10 +48,12 @@ enum Palette {
 }
 
 /// Silkscreen, the glass's pixel face, for numbers, headings and tags; names and notes stay in the
-/// system face. The system's monospaced face stands in if the font could not be registered.
+/// system face. The system's monospaced face stands in if the font data does not load.
+@MainActor
 enum Pixel {
     static func font(_ size: CGFloat) -> Font {
-        SilkscreenFont.name.map { Font.custom($0, fixedSize: size) } ?? .system(size: size, weight: .semibold, design: .monospaced)
+        SilkscreenFont.descriptor.map { Font(CTFontCreateWithFontDescriptor($0, size, nil)) }
+            ?? .system(size: size, weight: .semibold, design: .monospaced)
     }
 }
 
@@ -122,8 +125,9 @@ enum Layout {
     static let tagFont: CGFloat = 10
     static let tagPadding: CGFloat = 5
 
-    /// The width of a closed wing's words, in its semibold font, rounded up. `digits` measures
-    /// fixed-width digits, as the count and the percent draw.
+    /// The width of `text` in the system font at `size` and `weight`, rounded up: a closed wing's
+    /// words, or an open card's email. `digits` measures fixed-width digits, as the count and the
+    /// percent draw.
     static func textWidth(_ text: String, size: CGFloat, digits: Bool, weight: NSFont.Weight = .semibold) -> CGFloat {
         let font = digits ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
                           : NSFont.systemFont(ofSize: size, weight: weight)
@@ -291,11 +295,6 @@ struct ProviderMark: View {
     }
 }
 
-/// "2h 10m" until 100%; under a minute still reads "1m", because shortDuration says "now" there.
-func fillDuration(_ seconds: TimeInterval, now: Date) -> String {
-    shortDuration(until: now.addingTimeInterval(max(seconds, 60)), now: now)
-}
-
 extension BestAccount {
     /// "2% used", "82% used · runs out Sat ~9 PM", "all full · back Sun 11:13 AM": the fullest
     /// limit's use, then a time only when one fills before its reset, so a HUD with no pace yet
@@ -303,19 +302,21 @@ extension BestAccount {
     func paceText(now: Date) -> String {
         let used = "\(fullest)% used"
         switch outlook {
-        case .left(let seconds): return "\(used) · runs out \(clockText(now.addingTimeInterval(seconds), now: now, approximate: true))"
+        case .left(let seconds): return "\(used) · runs out \(clockText(now.addingTimeInterval(seconds), now: now, rounding: .hour))"
         case .lasts: return used
         case .allFull(let resetAt): return "all full" + (resetAt.map { " · back \(clockText($0, now: now))" } ?? "")
         }
     }
 
+    /// The same times as `paceText`, so VoiceOver and the card agree.
     func spoken(now: Date) -> String {
+        let used = "Best account \(account.shownName), \(fullest) percent used"
         switch outlook {
         case .left(let seconds):
-            return "Best account \(account.shownName), \(fullest) percent used, a limit fills in \(fillDuration(seconds, now: now))"
-        case .lasts: return "Best account \(account.shownName), \(fullest) percent used"
+            return "\(used), runs out about \(clockText(now.addingTimeInterval(seconds), now: now, rounding: .spokenHour))"
+        case .lasts: return used
         case .allFull(let resetAt):
-            return "All accounts full" + (resetAt.map { ", \(account.shownName) resets in \(shortDuration(until: $0, now: now))" } ?? "")
+            return "All accounts full" + (resetAt.map { ", \(account.shownName) back \(clockText($0, now: now))" } ?? "")
         }
     }
 }

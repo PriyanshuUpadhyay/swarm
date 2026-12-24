@@ -27,6 +27,12 @@ public enum Pace: Equatable, Sendable {
     case lasts
 }
 
+/// When a window reaches 100% at its pace, before its reset; nil when it lasts, is full, or has no pace.
+public func runsOutAt(_ pace: Pace?, now: Date) -> Date? {
+    if case .fillsIn(let seconds) = pace { return now.addingTimeInterval(seconds) }
+    return nil
+}
+
 /// A drop larger than this from one sample to the next means the window reset.
 private let resetDrop = 10
 private let minBurnSpanMinutes = 10.0
@@ -284,8 +290,6 @@ extension BestAccount {
         }
     }
 
-    /// A failed read keeps the last numbers, so they are marked old like a stale meter.
-    public func isOld(readFailed: Bool) -> Bool { account.isOld(readFailed: readFailed) }
 
     /// The worse of the used percent and the pace, so a ring that will fill soon warns early.
     public var ringSeverity: Severity { max(Severity(pct: fullest), severity) }
@@ -307,7 +311,7 @@ public enum UsageRing: Equatable, Sendable {
 public func usageRing(_ best: BestAccount?, readFailed: Bool) -> UsageRing {
     guard let best else { return .none }
     return .reading(usedPct: best.fullest, severity: best.ringSeverity,
-                    old: best.isOld(readFailed: readFailed))
+                    old: best.account.isOld(readFailed: readFailed))
 }
 
 /// The closed wings' words: beside the mascot the working count or "needs you", beside the ring

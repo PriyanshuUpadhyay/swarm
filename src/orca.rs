@@ -75,9 +75,13 @@ impl Snapshot {
     /// Orca's own usage reads (`rateLimits`): the active account of each provider, the idle ones,
     /// and AGY.
     pub fn rate_limits(&self) -> &Value {
-        &self.0["result"]["rateLimits"]
+        &self.result()["rateLimits"]
     }
 }
+
+/// Orca's account list as tests here and in `usage` read it.
+#[cfg(test)]
+pub(crate) const ACCOUNTS_FIXTURE: &str = include_str!("../tests/fixtures/orca/accounts.json");
 
 /// The account list, read once per process: a usage read needs it for Claude, Codex and AGY,
 /// and Orca can take seconds to answer while its app starts.

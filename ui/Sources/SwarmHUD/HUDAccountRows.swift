@@ -11,7 +11,8 @@ struct BlockHead: View {
     var body: some View {
         HStack(spacing: Layout.gap) {
             HStack(spacing: 6) {
-                ProviderMark(provider: block.provider, size: 11)
+                // The name says the provider, so VoiceOver reads it once.
+                ProviderMark(provider: block.provider, size: 11).accessibilityHidden(true)
                 Text(providerTitle(block.provider).uppercased())
             }
             .frame(width: Layout.markColumn + Layout.gap + nameColumn, alignment: .leading)
@@ -132,6 +133,7 @@ struct AccountName: View {
                     .lineLimit(1).truncationMode(.middle)
                     .help(account.shownName)
             }
+
             HStack(spacing: 6) {
                 if let group = account.group {
                     Text(group.uppercased()).font(Pixel.font(8)).foregroundStyle(Palette.glassDim)
@@ -187,9 +189,9 @@ struct WindowCell: View {
             if let old {
                 // The age keeps its number in a narrow cell; the reset time gives way first.
                 ViewThatFits(in: .horizontal) {
-                    ageText("read \(old) ago")
-                    ageText("\(old) ago")
-                    ageText(old)
+                    ageLabel("read \(old) ago")
+                    ageLabel("\(old) ago")
+                    ageLabel(old)
                 }
                 .layoutPriority(1)
             }
@@ -200,7 +202,7 @@ struct WindowCell: View {
         .accessibilityLabel(spoken)
     }
 
-    private func ageText(_ text: String) -> some View {
+    private func ageLabel(_ text: String) -> some View {
         Text(text).font(.system(size: 11)).foregroundStyle(Palette.stale).lineLimit(1).fixedSize()
     }
 
@@ -209,12 +211,18 @@ struct WindowCell: View {
             Tag(text: window.resetAt.map { "back \(clockText($0, now: now))" } ?? "full · reset time unknown",
                 fill: Palette.signal)
         } else if let runsOut {
-            Tag(text: "runs out \(clockText(runsOut, now: now, approximate: true))", fill: Palette.lit)
+            Tag(text: "runs out \(clockText(runsOut, now: now, rounding: .hour))", fill: Palette.lit)
         } else if let reset = window.resetAt {
             Text(resetText(reset)).font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Palette.glassDim).lineLimit(1)
-                .help("Resets \(clockText(reset, now: now)), in \(shortDuration(until: reset, now: now))")
+                .help(resetHelp(reset))
         }
+    }
+
+    /// "Resets Sun 9:30 PM, in 2d 4h", or "Resets now" once the time has come.
+    private func resetHelp(_ reset: Date) -> String {
+        let text = clockText(reset, now: now)
+        return text == "now" ? "Resets now" : "Resets \(text), in \(shortDuration(until: reset, now: now))"
     }
 
     /// "Sun 9:30 PM", or "resets now" once the time has come.
@@ -228,7 +236,7 @@ struct WindowCell: View {
         if full {
             parts.append(window.resetAt.map { "full, back \(clockText($0, now: now))" } ?? "full, reset time unknown")
         } else if let runsOut {
-            parts.append("runs out about \(clockText(runsOut, now: now, approximate: true).replacingOccurrences(of: "~", with: ""))")
+            parts.append("runs out about \(clockText(runsOut, now: now, rounding: .spokenHour))")
         } else if let reset = window.resetAt {
             parts.append("resets \(clockText(reset, now: now))")
         }

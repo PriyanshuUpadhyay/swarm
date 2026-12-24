@@ -60,7 +60,7 @@ public struct ResetCredits: Decodable, Equatable, Sendable {
         guard available > 0 else { return nil }
         let head = "\(available) \(available == 1 ? "reset" : "resets")"
         guard let list = expiryTimeSeconds, !list.isEmpty else { return head }
-        var dates = list.map { $0.map { Self.day($0, timeZone) } ?? "no expiry" }
+        var dates = list.map { $0.map { formatted(Date(timeIntervalSince1970: $0), "MMM d", timeZone) } ?? "no expiry" }
         if dates.count < available { dates.append("…") }
         return "\(head) · \(available == 1 ? "expires" : "expire") \(dates.joined(separator: ", "))"
     }
@@ -70,15 +70,7 @@ public struct ResetCredits: Decodable, Equatable, Sendable {
         guard available > 0 else { return nil }
         let head = "\(available) \(available == 1 ? "reset" : "resets")"
         guard let next = expiryTimeSeconds?.compactMap({ $0 }).first else { return head }
-        return "\(head) · next \(Self.day(next, timeZone))"
-    }
-
-    private static func day(_ seconds: Double, _ timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "MMM d"
-        return formatter.string(from: Date(timeIntervalSince1970: seconds))
+        return "\(head) · next \(formatted(Date(timeIntervalSince1970: next), "MMM d", timeZone))"
     }
 }
 
@@ -116,7 +108,7 @@ public enum WindowKind: Int, CaseIterable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .session: return "Session"
+        case .session: return "5-hour"
         case .week: return "Week"
         case .fable: return "Fable"
         }
@@ -155,7 +147,6 @@ public struct UsageWindow: Equatable, Identifiable, Sendable {
     public let isFresh: Bool
 
     public var id: WindowKind { kind }
-    public var severity: Severity { Severity(pct: usedPct) }
 
     /// Shown with its age: a stale reading, or any reading once the last read failed, since the
     /// numbers on screen are then the last good ones.
@@ -262,7 +253,7 @@ public struct LedgerBlock: Equatable, Identifiable, Sendable {
     /// The row is AGY's next quota group of the email above it, so the email shows once over both.
     /// Two other rows with one email keep both, since each is its own account.
     public func continuesAbove(_ index: Int) -> Bool {
-        guard rows.indices.contains(index), index > 0, let email = rows[index].email else { return false }
+        guard index > 0, let email = rows[index].email else { return false }
         let above = rows[index - 1]
         return rows[index].group != nil && above.group != nil && above.email == email
     }
@@ -292,32 +283,34 @@ public func ledger(_ accounts: [UsageAccount]) -> Ledger {
     return Ledger(blocks: blocks, signedOut: signedOut)
 }
 
-/// When a window reaches 100% at its pace, before its reset; nil when it lasts, is full, or has no pace.
-public func runsOutAt(_ pace: Pace?, now: Date) -> Date? {
-    if case .fillsIn(let seconds) = pace { return now.addingTimeInterval(seconds) }
-    return nil
+/// How `clockText` writes a time: as it is, or rounded to the hour for a pace, marked "~" for the
+/// eye or left plain for VoiceOver, which says "about" itself.
+public enum ClockRounding: Sendable {
+    case exact
+    case hour
+    case spokenHour
 }
 
 /// "Sun 9:30 PM", "Sat 9 PM", "Jan 16" when it is 6 days or more away, since a weekday alone
-/// would be ambiguous, or "now" when it is less than a minute away or past. `approximate` rounds to
-/// the zone's own hour and says so, "Sat ~9 PM", for a pace; it never rounds to an hour gone by.
-public func clockText(_ date: Date, now: Date, approximate: Bool = false, timeZone: TimeZone = .current) -> String {
+/// would be ambiguous, or "now" when it is less than a minute away or past. `.hour` rounds to the
+/// zone's own hour and says so, "Sat ~9 PM"; it never rounds to an hour gone by.
+public func clockText(_ date: Date, now: Date, rounding: ClockRounding = .exact, timeZone: TimeZone = .current) -> String {
     let ahead = date.timeIntervalSince(now)
     guard ahead >= 60 else { return "now" }
     if ahead >= 6 * 86400 { return formatted(date, "MMM d", timeZone) }
-    var shown = date
-    if approximate {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        // The zone's hour, since a zone such as +05:30 starts its hours on the half hour of UTC.
-        let into = TimeInterval(calendar.component(.minute, from: date) * 60 + calendar.component(.second, from: date))
-        let start = date.addingTimeInterval(-into)
-        shown = into >= 1800 || start <= now ? start.addingTimeInterval(3600) : start
+
+    guard rounding != .exact else {
+        let minute = Calendar(identifier: .gregorian).dateComponents(in: timeZone, from: date).minute ?? 0
+        return formatted(date, minute == 0 ? "EEE h a" : "EEE h:mm a", timeZone)
     }
-    let minute = Calendar(identifier: .gregorian).dateComponents(in: timeZone, from: shown).minute ?? 0
-    let text = formatted(shown, minute == 0 ? "EEE h a" : "EEE h:mm a", timeZone)
-    guard approximate, let space = text.firstIndex(of: " ") else { return text }
-    return text[..<space] + " ~" + text[text.index(after: space)...]
+
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    // The zone's hour, since a zone such as +05:30 starts its hours on the half hour of UTC.
+    let into = TimeInterval(calendar.component(.minute, from: date) * 60 + calendar.component(.second, from: date))
+    let start = date.addingTimeInterval(-into)
+    let hour = into >= 1800 || start <= now ? start.addingTimeInterval(3600) : start
+    return formatted(hour, rounding == .hour ? "EEE '~'h a" : "EEE h a", timeZone)
 }
 
 /// One formatter per format and zone: a card draws a few dozen times, and a new formatter costs

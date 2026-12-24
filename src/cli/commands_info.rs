@@ -178,6 +178,7 @@ pub(crate) fn usage(format: Option<&str>, refresh: bool, provider: Option<Provid
             swarm::usage::now_seconds(),
         ));
     }
+
     print_json(&Versioned {
         schema: swarm::usage::USAGE_SCHEMA,
         body: &if refresh {
