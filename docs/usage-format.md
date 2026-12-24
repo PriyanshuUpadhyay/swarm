@@ -31,6 +31,9 @@ Orca names it as the account read. A window that resets later than its own lengt
 reading is refused, and swarm's reading stays. An account whose sign-in needs its owner (an
 expired token, sign in again, no sign-in) keeps swarm's meters, so its `reason_code` stays. Orca
 reads an idle Claude account only when it becomes active, so that one keeps swarm's reading.
+Known limit: Orca's live reading of the active Claude account can carry its Fable week over from
+an earlier fetch under a new `updatedAt`, so that window's `as_of_seconds` may be newer than the
+number is.
 
 | Field | Type | Meaning |
 |---|---|---|
