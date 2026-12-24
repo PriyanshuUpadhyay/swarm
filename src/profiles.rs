@@ -43,9 +43,6 @@ pub struct Account {
     pub invalid_home: bool,
     #[serde(skip)]
     pub fable_spent: bool,
-    /// Signed in with an expired token, which the CLI renews when a chat starts.
-    #[serde(skip)]
-    pub renewable: bool,
     /// The keychain login's account and organization ids, for a native Claude home.
     #[serde(skip)]
     pub login: Option<String>,
@@ -146,7 +143,7 @@ pub fn empty_accounts(provider: Provider) -> AccountList {
 }
 
 /// The fresh account with the most left when it has at least `min_usage_left_pct`, else the stale
-/// one, else the first renewable account by name, else the fresh account with the most left, else
+/// one, else the fresh account with the most left, else
 /// the current home. A signed-out or free-plan account is never picked. A stale reading comes from a failed
 /// refresh, so a stale account with room left beats a fresh one that is spent.
 pub fn pick_auto(
@@ -186,11 +183,6 @@ pub fn pick_auto(
     Ok(fresh
         .filter(enough)
         .or_else(|| most_left("stale").filter(enough))
-        .or_else(|| {
-            signed_in()
-                .filter(|account| account.renewable)
-                .min_by(|left, right| left.name.cmp(&right.name))
-        })
         .or(fresh)
         .or_else(|| signed_in().find(|account| Some(account.home.as_str()) == current_home))
         .map(|account| account.name.clone()))
@@ -221,11 +213,6 @@ fn apply_usage_for_model(list: &mut AccountList, meters: &[UsageMeter], model: O
                     && matches!(meter.state.as_str(), "fresh" | "stale")
                     && meter.used_pct == Some(100)
                     && meter.reset_time_seconds.is_none_or(|reset| reset > now)
-            });
-        account.renewable = list.provider == Provider::Claude
-            && account.auth_state == AuthState::SignedIn
-            && rows.iter().any(|meter| {
-                meter.state == "failed" && meter.reason_code == Some(ReasonCode::TokenExpired)
             });
         let rows: Vec<_> = rows
             .into_iter()

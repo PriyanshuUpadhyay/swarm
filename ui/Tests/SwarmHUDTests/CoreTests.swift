@@ -35,22 +35,10 @@ private let fixture = """
     }
 }
 
-@Test func expiredClaudeTokenOffersRenewWithTheExactAccountArgument() throws {
-    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"work space; $(echo no)","label":"Work","state":"failed","reason":"New warning text","reason_code":"token_expired"}]}"#
+@Test func anAccountWithNoReadingShowsOrcasReason() throws {
+    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"work","label":"work","state":"failed","reason":"Sign in again to use this account.","reason_code":"orca_rate_limit_error"}]}"#
     let list = accounts(from: try UsageSnapshot.decode(Data(json.utf8)).meters)
-    #expect(list[0].problem == "New warning text")
-    #expect(list[0].renewalArguments == ["run", "claude", "--account", "work space; $(echo no)", "--", "-p", "/usage"])
-}
-
-@Test func renewRequiresClaudeAndTheExpiredReasonCode() {
-    for provider in ["claude", "codex", "agy"] {
-        for code in [nil, "relogin_required", "refresh_failed", "no_credentials", "future_code", "token_expired"] {
-            let meter = UsageMeter(provider: provider, account: "a", label: "a", window: nil, windowMinutes: nil,
-                                   usedPct: nil, resetTimeSeconds: nil, state: "failed", reason: "Token expired", reasonCode: code)
-            let row = accounts(from: [meter])[0]
-            #expect((row.renewalArguments != nil) == (provider == "claude" && code == "token_expired"))
-        }
-    }
+    #expect(list[0].windows.isEmpty && list[0].problem == "Sign in again to use this account.")
 }
 
 @Test func codexSlotsTakeTheirKindFromTheWindowLength() {
@@ -116,8 +104,7 @@ func window(_ kind: WindowKind, _ pct: Int, resetIn hours: Double? = nil, now: D
 }
 
 func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> UsageAccount {
-    UsageAccount(provider: provider, name: name, windows: windows, problem: windows.isEmpty ? "Token expired" : nil,
-                 renewalArguments: nil)
+    UsageAccount(provider: provider, name: name, windows: windows, problem: windows.isEmpty ? "Token expired" : nil)
 }
 
 @Test func historyDropsRepeatsAndOldSamples() {

@@ -3,30 +3,6 @@ import Testing
 @testable import SwarmHUD
 @testable import SwarmHUDCore
 
-@Test func renewalUsesHomeNullStreamsAndSeparateArguments() throws {
-    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let script = directory.appending(path: "swarm")
-    // The log path is an argument so even spaces and shell syntax stay literal.
-    try Data(#"""
-    #!/bin/sh
-    log="$1"
-    shift
-    printf '%s\n' "$PWD" "$@" > "$log"
-    if read line; then printf 'unexpected stdin\n' >> "$log"; fi
-    for stream in 0 1 2; do /usr/sbin/lsof -a -p $$ -d "$stream" -Fn >> "$log"; done
-    """#.utf8).write(to: script)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-    let log = directory.appending(path: "log")
-    runRenewal(script.path, [log.path, "run", "claude", "--account", "a space; $(echo no)", "--", "-p", "/usage"])
-    let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
-    #expect(Array(lines.prefix(8)) == [FileManager.default.homeDirectoryForCurrentUser.path,
-                                     "run", "claude", "--account", "a space; $(echo no)", "--", "-p", "/usage"])
-    #expect(!lines.contains("unexpected stdin"))
-    #expect(lines.filter { $0 == "n/dev/null" }.count == 3)
-}
-
 @Test func codexPetsLoadFromTheirFoldersAndABadOneIsLeftOut() throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: home) }

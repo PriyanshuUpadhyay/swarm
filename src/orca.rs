@@ -1,6 +1,7 @@
-//! Reads from Orca, the agent host (ADR 0190): its accounts, which give the Claude and Codex homes
-//! that swarm's usage readers read, AGY usage from Orca's own rate-limit reads, and its agents for
-//! `swarm working`. Orca is read through its CLI only, never its internal files.
+//! Reads from Orca, the agent host (ADR 0190): its accounts and their homes, every provider's usage
+//! from Orca's own rate-limit reads (ADR 0191), and its agents for `swarm working`. Orca is read
+//! through its CLI; only a usage refresh, which the CLI cannot ask for, goes to its socket
+//! (`refresh`).
 
 use crate::profiles::{ReasonCode, UsageMeter};
 use crate::providers::Provider;
@@ -108,7 +109,7 @@ pub fn accounts(snapshot: &Snapshot, provider: Provider) -> Vec<OrcaAccount> {
     accounts_in(snapshot, provider, &user_data(), &home)
 }
 
-fn text(value: &Value) -> Option<String> {
+pub(crate) fn text(value: &Value) -> Option<String> {
     value
         .as_str()
         .map(str::trim)
@@ -404,6 +405,9 @@ fn working_snapshot(ps: &Value) -> Value {
         })).collect::<Vec<_>>(),
     })
 }
+
+mod refresh;
+pub use refresh::{current, refresh};
 
 #[cfg(test)]
 mod tests;

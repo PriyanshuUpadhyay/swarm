@@ -222,19 +222,9 @@ pub fn launch_env(provider: Provider, name: &str) -> Result<BTreeMap<String, Str
         .ok_or_else(|| format!("unknown {} account {name}", provider.id()))
 }
 
+/// The provider's accounts (Orca's), each with its sign-in read from its home and its usage from
+/// Orca's reads, and the automatic pick.
 pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String> {
-    load_inner(provider, deadline, true)
-}
-
-pub(crate) fn identities(provider: Provider, deadline: Instant) -> Result<AccountList, String> {
-    load_inner(provider, deadline, false)
-}
-
-fn load_inner(
-    provider: Provider,
-    deadline: Instant,
-    include_usage: bool,
-) -> Result<AccountList, String> {
     let mut list = super::empty_accounts(provider);
     if !provider.has_accounts() {
         return Ok(list);
@@ -434,38 +424,25 @@ fn load_inner(
             auth_state,
             remaining_pct: None,
             usage_state: if api_key { "no_source" } else { "missing" }.into(),
-            usage_source: (!api_key).then_some(
-                match provider {
-                    Provider::Codex => "codex_app_server",
-                    _ => "claude_api",
-                }
-                .into(),
-            ),
+            usage_source: (!api_key).then(|| crate::orca::RATE_LIMIT_SOURCE.into()),
             summary: None,
             invalid_home: false,
             fable_spent: false,
-            renewable: false,
             login,
             plan: merged_plan,
             active,
         });
     }
-    if include_usage {
-        let meters = crate::usage::for_accounts(&list, crate::usage::now_seconds())?;
-        super::apply_usage(&mut list, &meters);
-    }
+    let meters = crate::usage::orca_meters(provider, &crate::orca::snapshot(deadline)?);
+    super::apply_usage(&mut list, &meters);
     list.accounts
         .sort_by(|left, right| left.name.cmp(&right.name));
-    // Only a caller of `load` uses `auto`. A usage read must not read the roles config, which can
-    // write its one-time import and warn on each read.
-    if include_usage {
-        list.auto = super::pick_auto(
-            &list.accounts,
-            list.current_home.as_deref(),
-            None,
-            crate::config::min_usage_left_pct(),
-        )?;
-    }
+    list.auto = super::pick_auto(
+        &list.accounts,
+        list.current_home.as_deref(),
+        None,
+        crate::config::min_usage_left_pct(),
+    )?;
     Ok(list)
 }
 

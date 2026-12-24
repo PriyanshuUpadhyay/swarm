@@ -278,34 +278,17 @@ struct Tag: View {
     }
 }
 
-/// Every account with no reading on one line, so three expired tokens cost one row, not three.
+/// Every account with no reading on one line, so three signed-out accounts cost one row, not three.
+/// Each names its cause on the card, not only on hover; an account is signed in again in Orca.
 struct SignedOutLine: View {
     let accounts: [UsageAccount]
-    let renewing: Set<String>
-    let onRenew: (UsageAccount) -> Void
 
     var body: some View {
-        let renewable = accounts.filter { $0.renewalArguments != nil }
-
         HStack(spacing: 10) {
             if Set(accounts.map(\.provider)).count == 1 { ProviderMark(provider: accounts[0].provider, size: 14) }
-            Text(summary(renewable: renewable.count))
+            Text(summary)
                 .lineLimit(1).truncationMode(.tail)
                 .help(accounts.map { "\($0.shownName): \($0.problem ?? noReading)" }.joined(separator: "\n"))
-
-            if !renewable.isEmpty {
-                if renewable.contains(where: { renewing.contains($0.id) }) {
-                    ProgressView().controlSize(.mini).accessibilityLabel("Renewing tokens")
-                } else {
-                    Button(renewable.count == 1 ? "Renew" : "Renew all") { renewable.forEach(onRenew) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.lit)
-                        .underline()
-                        .help("Run Claude on \(renewable.map(\.shownName).joined(separator: ", ")) in the background to renew the tokens, then refresh")
-                        .fixedSize()
-                }
-            }
             Spacer(minLength: 0)
         }
         .font(.system(size: 12))
@@ -316,17 +299,10 @@ struct SignedOutLine: View {
         .padding(.top, 8)
     }
 
-    /// "3 accounts need sign-in: a, b, c". An account that Renew cannot fix names its cause on the
-    /// card, not only on hover.
-    private func summary(renewable: Int) -> String {
-        guard renewable < accounts.count else {
-            let names = accounts.map(\.shownName).joined(separator: ", ")
-            return "\(accounts.count) \(accounts.count == 1 ? "account needs" : "accounts need") sign-in: \(names)"
-        }
-        return "No reading: " + accounts.map { account in
-            guard account.renewalArguments == nil, account.problem != noReading, let problem = account.problem else {
-                return account.shownName
-            }
+    /// "No reading: a (Sign in again to use this account.), b".
+    private var summary: String {
+        "No reading: " + accounts.map { account in
+            guard account.problem != noReading, let problem = account.problem else { return account.shownName }
             return "\(account.shownName) (\(problem))"
         }.joined(separator: ", ")
     }

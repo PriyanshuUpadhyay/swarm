@@ -40,7 +40,7 @@ struct OpenContent: View {
                 }
             }
             if !table.signedOut.isEmpty {
-                SignedOutLine(accounts: table.signedOut, renewing: model.renewing, onRenew: model.renew)
+                SignedOutLine(accounts: table.signedOut)
             }
             Spacer(minLength: 0)
         }
@@ -123,7 +123,7 @@ struct OpenContent: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(model.canRefresh ? Palette.lit : Palette.glassOff)
                 .disabled(!model.canRefresh)
-                .help(model.refreshError ?? (model.canRefresh ? "Read Orca again" : "Reading Orca…"))
+                .help(model.refreshError ?? (model.canRefresh ? "Ask Orca to read usage again" : "Orca is reading usage…"))
                 .accessibilityLabel("Refresh usage")
             }
             .font(.system(size: 12, weight: .medium))

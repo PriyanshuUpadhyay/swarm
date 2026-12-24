@@ -12,10 +12,9 @@ public struct UsageMeter: Decodable, Equatable, Sendable {
     public let resetTimeSeconds: Double?
     public let state: String
     public let reason: String?
-    public let reasonCode: String?
     public let asOfSeconds: Double?
     public let resetCredits: ResetCredits?
-    /// The plan, Orca's (`max_20x`, `pro`, `free`) or the Claude sign-in's (`max`).
+    /// Orca's plan name, such as `max_20x`, `pro` or `free`.
     public let plan: String?
     /// Orca starts the provider's next agent on this account; an older swarm leaves it out.
     public let active: Bool?
@@ -24,7 +23,7 @@ public struct UsageMeter: Decodable, Equatable, Sendable {
 
     public init(provider: String, account: String?, label: String, window: String?, windowMinutes: Int?,
                 usedPct: Int?, resetTimeSeconds: Double?, state: String, reason: String? = nil,
-                reasonCode: String? = nil, asOfSeconds: Double? = nil, resetCredits: ResetCredits? = nil,
+                asOfSeconds: Double? = nil, resetCredits: ResetCredits? = nil,
                 plan: String? = nil, active: Bool? = nil, email: String? = nil) {
         self.provider = provider
         self.account = account
@@ -35,7 +34,6 @@ public struct UsageMeter: Decodable, Equatable, Sendable {
         self.resetTimeSeconds = resetTimeSeconds
         self.state = state
         self.reason = reason
-        self.reasonCode = reasonCode
         self.asOfSeconds = asOfSeconds
         self.resetCredits = resetCredits
         self.plan = plan
@@ -168,10 +166,9 @@ public struct UsageAccount: Equatable, Identifiable, Sendable {
     public let provider: String
     public let name: String
     public let windows: [UsageWindow]
-    /// Why the account has no reading, such as "Token expired"; nil when it has one.
+    /// Why the account has no reading, such as Orca's "Sign in again to use this account."; nil
+    /// when it has one.
     public let problem: String?
-    /// A Claude token can be renewed with a print-mode usage call, without a model turn.
-    public let renewalArguments: [String]?
     /// Codex only; nil when the reader gave none.
     public var resetCredits: ResetCredits? = nil
     /// The plan, such as `max_20x` or `pro`; nil when the reader gave none.
@@ -242,8 +239,6 @@ public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
             name: first.account ?? first.label,
             windows: windows,
             problem: windows.isEmpty ? (group.compactMap(\.reason).first ?? otherLimit(group) ?? noReading) : nil,
-            renewalArguments: first.provider == "claude" && group.contains(where: { $0.reasonCode == "token_expired" })
-                ? ["run", "claude", "--account", first.account ?? first.label, "--", "-p", "/usage"] : nil,
             resetCredits: group.lazy.compactMap(\.resetCredits).first,
             plan: group.lazy.compactMap(\.plan).first,
             active: group.contains { $0.active == true },

@@ -83,7 +83,7 @@ pub enum ReasonCode {
     NoSource,
     ReadFailed,
     NoQuotaWindows,
-    /// Orca's own AGY usage read failed.
+    /// Orca's own usage read failed.
     OrcaRateLimitError,
 }
 
@@ -106,11 +106,11 @@ impl ReasonCode {
             ReasonCode::ReloginRequired => "Sign in again",
             ReasonCode::NoCredentials => "Account is signed out",
             ReasonCode::RefreshFailed => "Usage refresh failed; old reading",
-            ReasonCode::NoCachedUsage => "No cached usage",
+            ReasonCode::NoCachedUsage => "Not read yet",
             ReasonCode::NoSource => "No usage source",
             ReasonCode::ReadFailed => "Usage read failed",
-            ReasonCode::NoQuotaWindows => "No Codex quota windows",
-            ReasonCode::OrcaRateLimitError => "Orca could not read AGY usage",
+            ReasonCode::NoQuotaWindows => "No quota windows",
+            ReasonCode::OrcaRateLimitError => "Orca could not read usage",
         }
     }
 }

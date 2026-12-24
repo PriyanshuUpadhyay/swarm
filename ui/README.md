@@ -24,7 +24,8 @@ mascot top left with its credit on hover, then a block per provider with its own
 (ADR 0191): each row has the email in full, its plan, and per limit the percent USED, ten cells
 that light as it is used, and its reset time, a white "runs out" tag or an orange "back" tag. A lit
 square marks the account Orca uses next, one line at the top says how old the readings are, and
-the refresh key reads Orca again. A Codex account shows its usage limit resets under its email;
+the refresh key asks Orca to read every provider again (`swarm usage --refresh --json`). Every
+number is Orca's; an account Orca could not read shows Orca's reason on one line at the bottom. A Codex account shows its usage limit resets under its email;
 past the 660 pt cap the rows scroll. Numbers, headings and tags are set in Silkscreen, kept in the
 binary by `python3 -I Tools/embed-font.py <Silkscreen-Regular.ttf>`; `Fonts/OFL-Silkscreen.txt` is its
 licence, which `make package` appends to `libexec/NOTICE`. Swarm's own mascot, its

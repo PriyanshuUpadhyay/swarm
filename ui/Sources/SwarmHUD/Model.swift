@@ -42,10 +42,9 @@ final class UsageModel {
     var readError: String?
     /// A read of Orca is running; the refresh key turns while it does.
     private(set) var reading = false
-    /// Claude providers whose usage is fetched again after a token renewal.
-    var refreshing: Set<String> = []
-    var renewing: Set<String> = []
-    /// Why the fetch after a renewal failed; nil after a good one.
+    /// Orca is reading every provider's usage again for the refresh key.
+    private(set) var refreshing = false
+    /// Why the last refresh failed; nil after a good one.
     var refreshError: String?
 
     var isOpen = false
@@ -76,7 +75,6 @@ final class UsageModel {
     /// A change signal that came during a read; the read runs again after it, so the change is not
     /// left for the slow poll.
     private var workingQueued = false
-    private var refreshQueued: Set<String> = []
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment, historyURL: URL? = nil) {
         swarm = swarmPath(environment: environment)
@@ -172,49 +170,28 @@ final class UsageModel {
         duringFocus || isFullScreen?() == true
     }
 
-    /// Reads Orca again, with no provider call (ADR 0191): Orca refetches idle Codex accounts when
-    /// asked for its accounts (at most once a minute), and its active Claude and AGY accounts on its own. An expired
-    /// Claude token is renewed first, which then fetches that provider.
+    /// Asks Orca to read every provider's usage again (`swarm usage --refresh`, ADR 0191): Orca reads
+    /// each Claude and Codex account it manages and the active AGY account. A failed refresh says
+    /// why, then reads what Orca already has.
     func refresh() {
-        accounts.filter { $0.renewalArguments != nil }.forEach(renew)
+        guard !refreshing else { return }
+        refreshing = true
         refreshError = nil
-        read()
-    }
-
-    /// The provider fetch after a token renewal; one more runs after it if a renewal ends meanwhile.
-    private func fetch(provider: String) {
-        guard refreshing.insert(provider).inserted else { refreshQueued.insert(provider); return }
         let swarm = swarm
         Task {
-            let result = await offPool {
-                run(swarm, ["usage", "--refresh", "--provider", provider, "--json"], timeout: 30)
-            }
+            let result = await offPool { run(swarm, ["usage", "--refresh", "--json"], timeout: 30) }
+            refreshing = false
             switch result {
-            case .failure(let error): refreshError = "\(providerTitle(provider)): \(error.text)"
-            // A later good fetch clears the error of an earlier one, such as two renewals in a row.
-            case .success: refreshError = nil
+            case .success: apply(result)
+            case .failure(let error):
+                refreshError = error.text
+                read()
             }
-            refreshing.remove(provider)
-            read()
-            if refreshQueued.remove(provider) != nil { fetch(provider: provider) }
         }
     }
 
-    func renew(_ account: UsageAccount) {
-        guard let arguments = account.renewalArguments, renewing.insert(account.id).inserted else { return }
-        let swarm = swarm
-        Task {
-            await offPool { runRenewal(swarm, arguments) }
-            renewing.remove(account.id)
-            // If a fetch is already running, queue one after it so its pre-renewal result cannot
-            // hide success.
-            refreshError = nil
-            fetch(provider: account.provider)
-        }
-    }
-
-    /// A read costs one Orca call, so the key is ready whenever no read runs.
-    var canRefresh: Bool { !reading && refreshing.isEmpty }
+    /// The key is ready whenever no read or refresh runs.
+    var canRefresh: Bool { !reading && !refreshing }
 }
 
 /// `SWARM_BIN` (set by the LaunchAgent) else the usual install places, because launchd's PATH is bare.
@@ -232,25 +209,6 @@ struct RunError: Error {
 /// `run` blocks up to its deadline, so it waits on a GCD thread, not on the Swift concurrency pool.
 nonisolated func offPool<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     await withCheckedContinuation { done in DispatchQueue.global().async { done.resume(returning: work()) } }
-}
-
-/// Runs only the token renewal; usage is fetched by the model after this returns.
-nonisolated func runRenewal(_ executable: String?, _ arguments: [String], timeout: TimeInterval = 60) {
-    guard let executable else { return }
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = arguments
-    process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    process.standardInput = FileHandle.nullDevice
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
-    let exited = DispatchSemaphore(value: 0)
-    process.terminationHandler = { _ in exited.signal() }
-    do { try process.run() } catch { return }
-    guard exited.wait(timeout: .now() + timeout) == .timedOut, process.isRunning else { return }
-    process.terminate()
-    // A child that ignores SIGTERM must not outlive the spinner, or a second Renew starts a second run.
-    if exited.wait(timeout: .now() + 5) == .timedOut, process.isRunning { kill(process.processIdentifier, SIGKILL) }
 }
 
 /// Runs `swarm` with a deadline and returns its stdout. stderr names the failure.

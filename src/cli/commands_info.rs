@@ -162,7 +162,9 @@ pub(crate) fn working() -> CliResult {
     print_json(&swarm::orca::agents(native_read_deadline()))
 }
 
-pub(crate) fn usage(format: Option<&str>, provider: Option<Provider>) -> CliResult {
+/// `swarm usage --json`: Orca's usage as it has it. `--refresh` first asks Orca to read it again,
+/// for one `--provider` or every provider (ADR 0191).
+pub(crate) fn usage(format: Option<&str>, refresh: bool, provider: Option<Provider>) -> CliResult {
     let deadline = native_read_deadline();
     if let Some(format) = format {
         if format != "openusage" {
@@ -178,14 +180,10 @@ pub(crate) fn usage(format: Option<&str>, provider: Option<Provider>) -> CliResu
     }
     print_json(&Versioned {
         schema: swarm::usage::USAGE_SCHEMA,
-        body: &match provider {
-            None => swarm::usage::read(deadline)?,
-            Some(Provider::Codex) => swarm::usage::refresh_codex(deadline)?,
-            Some(Provider::Claude) => swarm::usage::refresh_claude(deadline)?,
-            Some(Provider::Agy) => swarm::usage::refresh_agy(deadline)?,
-            Some(Provider::Pi) => {
-                return Err("swarm: unknown usage provider".into());
-            }
+        body: &if refresh {
+            swarm::usage::refresh(provider, deadline)?
+        } else {
+            swarm::usage::read(deadline)?
         },
     })
 }

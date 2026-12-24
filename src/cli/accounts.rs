@@ -353,7 +353,6 @@ mod tests {
             summary: None,
             invalid_home: false,
             fable_spent: false,
-            renewable: false,
             login: None,
             plan: None,
             active: false,
