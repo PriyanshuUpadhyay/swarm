@@ -232,14 +232,15 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
     // `accounts login` and `accounts reset` check this revision of swarm's own registry.
     list.revision = crate::accounts::revision()?;
     list.source = Some("orca".into());
-    // The accounts are the ones Orca manages (ADR 0190). With no answer from Orca the read fails:
-    // a refresh then writes no cache, and the HUD keeps its last good rows with the error.
+
+    // The accounts are the ones Orca manages (ADR 0190). With no answer from Orca the read fails.
     let orca = crate::orca::accounts(&crate::orca::snapshot(deadline)?, provider);
     list.state = "ready".into();
     list.current_home = orca
         .iter()
         .find(|account| account.active)
         .map(|account| account.home.to_string_lossy().into_owned());
+
     // Each read starts the CLI, which takes about a second, so the homes are read at once: in a row,
     // every home after the first few would pass the shared deadline.
     let homes: Vec<_> = orca
@@ -260,6 +261,7 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
                 && !account.home.join("auth.json").is_file()
         })
         .collect();
+
     let identities: Vec<_> = std::thread::scope(|scope| {
         let reads: Vec<_> = homes
             .iter()
@@ -312,6 +314,7 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
             .map(|read| read.join().expect("an account read panicked"))
             .collect()
     });
+
     // One login signed in from two homes is one account. The CLI's own home, `system`, gives way to
     // an Orca account; else the first name stays.
     let login = |identity: &Result<Identity, NativeReadError>| match identity {
@@ -323,18 +326,23 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
         }) => Some((email.clone(), login.clone())),
         _ => None,
     };
+
     let alias = |name: &str| name == crate::orca::SYSTEM;
-    let keep: Vec<bool> = (0..homes.len())
+    let stays: Vec<usize> = (0..homes.len())
         .map(|i| {
-            let Some(own) = login(&identities[i]) else {
-                return true;
-            };
-            !(0..homes.len()).any(|j| {
-                j != i
-                    && login(&identities[j]).as_ref() == Some(&own)
-                    && (alias(&homes[j].0), j) < (alias(&homes[i].0), i)
-            })
+            let own = login(&identities[i]);
+            (0..homes.len())
+                .filter(|&j| j == i || (own.is_some() && login(&identities[j]) == own))
+                .min_by_key(|&j| (alias(&homes[j].0), j))
+                .unwrap_or(i)
         })
+        .collect();
+    let keep: Vec<bool> = stays.iter().enumerate().map(|(i, &j)| i == j).collect();
+    list.twins = stays
+        .iter()
+        .enumerate()
+        .filter(|&(i, &j)| i != j)
+        .map(|(i, &j)| (homes[i].0.clone(), homes[j].0.clone()))
         .collect();
 
     // Homes of one login share one plan. A known free claim wins over an older pro claim, so a
@@ -433,6 +441,7 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
             active,
         });
     }
+
     let meters = crate::usage::orca_meters(provider, &crate::orca::snapshot(deadline)?);
     super::apply_usage(&mut list, &meters);
     list.accounts

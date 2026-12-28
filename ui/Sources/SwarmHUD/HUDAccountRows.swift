@@ -18,7 +18,7 @@ struct BlockHead: View {
             .frame(width: Layout.markColumn + Layout.gap + nameColumn, alignment: .leading)
 
             ForEach(block.kinds, id: \.self) { kind in
-                Text(columnTitle(kind)).frame(maxWidth: .infinity, alignment: .leading)
+                Text(kind.title.uppercased()).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .font(Pixel.font(9))
@@ -29,14 +29,6 @@ struct BlockHead: View {
         .overlay(alignment: .bottom) { Palette.lit.opacity(0.55).frame(height: 1) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-    }
-}
-
-func columnTitle(_ kind: WindowKind) -> String {
-    switch kind {
-    case .session: return "5-HOUR"
-    case .week: return "WEEK"
-    case .fable: return "FABLE WEEK"
     }
 }
 
@@ -74,6 +66,7 @@ struct AccountRow: View {
                 }
             }
         }
+
         .padding(.horizontal, Layout.rowPadding)
         .frame(height: Layout.row)
         .accessibilityElement(children: .combine)
@@ -145,6 +138,7 @@ struct AccountName: View {
                         .overlay(Rectangle().strokeBorder(Palette.glassOff, lineWidth: 1))
                         .fixedSize()
                 }
+
                 if let credits = account.resetCredits, let short = credits.short() {
                     Text(short).font(.system(size: 10.5)).foregroundStyle(Palette.glassDim).lineLimit(1)
                         .help("\(credits.text() ?? short)\nRedeem one in ChatGPT settings.")
@@ -251,12 +245,12 @@ struct CellMeter: View {
     let usedPct: Int
 
     var body: some View {
-        let lit = usedPct <= 0 ? 0 : min(10, Int((Double(usedPct) / 10).rounded(.up)))
+        let cells = Layout.meterCells
+        let lit = min(max((usedPct * cells + 99) / 100, 0), cells)
 
         Canvas { context, size in
-            let cell = CGSize(width: 5, height: size.height)
-            for index in 0..<10 {
-                let rect = CGRect(x: CGFloat(index) * 7, y: 0, width: cell.width, height: cell.height)
+            for index in 0..<cells {
+                let rect = CGRect(x: CGFloat(index) * Layout.meterStep, y: 0, width: Layout.meterCell, height: size.height)
                 if index < lit {
                     context.fill(Path(rect), with: .color(usedPct >= 100 ? Palette.signal : Palette.lit))
                 } else {

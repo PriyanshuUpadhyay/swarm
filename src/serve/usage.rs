@@ -15,9 +15,7 @@ pub(super) async fn usage_refresh(
     body: Result<Json<UsageRefresh>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(body) = body.map_err(|e| error(e.status(), &e.body_text()))?;
-    let Some(provider @ (Provider::Claude | Provider::Codex | Provider::Agy)) =
-        body.provider.known()
-    else {
+    let Some(provider) = body.provider.known().filter(|one| one.has_usage()) else {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "Usage refresh supports claude, codex, or agy",

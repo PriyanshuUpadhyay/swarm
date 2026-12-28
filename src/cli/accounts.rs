@@ -231,7 +231,7 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
         "env": account.as_ref().map(|a| a.env.clone()).unwrap_or_default(),
         "clear": provider.account_env_keys(),
         "keychain_service": (provider == Provider::Claude).then(|| {
-            swarm::usage::claude_keychain_service(
+            swarm::providers::claude_keychain_service(
                 account
                     .as_ref()
                     .and_then(|a| a.env.get(swarm::providers::CLAUDE_STORAGE_ENV))

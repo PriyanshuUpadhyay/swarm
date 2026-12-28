@@ -221,6 +221,7 @@ fn roles_get_skips_exhausted_agy_gemini_without_blocking_claude() {
         })
     })
     .collect();
+
     let reply = serde_json::json!({"ok": true, "result": {"rateLimits": {"antigravityAccounts": [
         {"accountId": "a1", "email": "gil@example.com", "active": true,
          "rateLimits": {"status": "ok", "updatedAt": now * 1000, "buckets": buckets}}]}}});

@@ -53,3 +53,15 @@ import Testing
     #expect(pets.count == Guest.maxCodexPets)
     #expect(pets.first?.name == "p00" && pets.last?.name == "p15")
 }
+
+@MainActor @Test func theOpenCardFitsANarrowScreenAndTheEmailColumnGivesWayFirst() {
+    let wide = Layout.card(kinds: 3, nameColumn: 240, screen: 1512)
+    #expect(wide == (width: Layout.openWidth, nameColumn: 240))
+
+    // A 14-inch MacBook set to "Larger Text".
+    let narrow = Layout.card(kinds: 3, nameColumn: 240, screen: 1147)
+    #expect(narrow == (width: 1131, nameColumn: Layout.minNameColumn))
+
+    // A card that fits already keeps its columns.
+    #expect(Layout.card(kinds: 2, nameColumn: 240, screen: 1147).nameColumn == 240)
+}

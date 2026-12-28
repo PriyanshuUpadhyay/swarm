@@ -90,7 +90,7 @@ fn xml_escape(text: &str) -> String {
 
 /// The LaunchAgent. `SuccessfulExit = false` restarts a crash but keeps a Quit from the HUD menu;
 /// `ThrottleInterval` keeps a HUD app removed by `brew uninstall` from respawning every 10 s.
-/// `PATH` is the installer's, because launchd's bare one has no `codex` for a usage refresh.
+/// `PATH` is the installer's, because launchd's bare one may have no `orca`.
 pub fn plist(app: &Path, swarm_bin: &Path, path: &str) -> String {
     let program = xml_escape(&app.join("Contents/MacOS/SwarmHUD").to_string_lossy());
     let swarm_bin = xml_escape(&swarm_bin.to_string_lossy());

@@ -1,23 +1,18 @@
 use crate::profiles::{AccountList, ReasonCode, ResetCredits, Usage, UsageMeter};
 use crate::providers::Provider;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::time::Instant;
 
 pub const MAX_AGE_SECONDS: i64 = 300;
 /// The version of the printed usage format (`docs/usage-format.md`).
 pub const USAGE_SCHEMA: &str = "swarm.usage.v1";
-/// The last second of year 9999. A reset time in text has the same limit.
-const MAX_RESET_SECONDS: i64 = 253_402_300_799;
 
 mod agy;
-mod claude;
 mod openusage;
 mod orca_reads;
 
 pub use agy::AgyQuota;
 pub(crate) use agy::group_label as agy_group_label;
-pub use claude::claude_keychain_service;
 pub use openusage::openusage;
 
 pub fn now_seconds() -> i64 {
@@ -35,15 +30,17 @@ pub fn read(deadline: Instant) -> Result<Usage, String> {
 /// as Orca has it after the reads. Any refresh that fails makes the whole call fail, so a broken
 /// Orca socket shows; the plain `read` still works then.
 pub fn refresh(provider: Option<Provider>, deadline: Instant) -> Result<Usage, String> {
-    let providers = provider.map_or(
-        vec![Provider::Claude, Provider::Codex, Provider::Agy],
-        |one| vec![one],
-    );
+    let providers: Vec<_> = Provider::ALL
+        .into_iter()
+        .filter(|one| provider.map_or(one.has_usage(), |wanted| *one == wanted))
+        .collect();
+
     let failed = std::thread::scope(|scope| {
         let reads: Vec<_> = providers
             .iter()
             .map(|provider| scope.spawn(move || crate::orca::refresh(*provider, deadline)))
             .collect();
+
         reads
             .into_iter()
             .map(|read| {
@@ -61,23 +58,23 @@ pub fn refresh(provider: Option<Provider>, deadline: Instant) -> Result<Usage, S
     Ok(from_orca(&snapshot, provider))
 }
 
-/// The meters of `provider`'s Orca accounts in Orca's account list.
+/// The meters of each of `provider`'s Orca accounts, for the account list and its pick.
 pub(crate) fn orca_meters(provider: Provider, snapshot: &crate::orca::Snapshot) -> Vec<UsageMeter> {
     orca_reads::meters(provider, snapshot, now_seconds())
 }
 
 /// The meters for an automatic pick, read again through Orca first when an account's reading is
-/// old or missing. None when no read was needed or it failed; the pick then uses the meters it has.
+/// old or missing. A reading with no window stays so after a read, so it asks for none. None when no
+/// read was needed or it failed; the pick then uses the meters it has.
 pub fn refresh_if_old(
     provider: Provider,
     accounts: &AccountList,
     deadline: Instant,
 ) -> Option<Vec<UsageMeter>> {
-    let old = accounts
-        .meters
-        .iter()
-        .any(|meter| matches!(meter.state.as_str(), "stale" | "missing"));
-    if !old {
+    let old = |meter: &UsageMeter| {
+        meter.state == "stale" || meter.reason_code == Some(ReasonCode::NoCachedUsage)
+    };
+    if !accounts.meters.iter().any(old) {
         return None;
     }
     let snapshot = crate::orca::refresh(provider, deadline).ok()?;
@@ -91,7 +88,7 @@ fn from_orca(snapshot: &crate::orca::Snapshot, only: Option<Provider>) -> Usage 
     let mut meters = Vec::new();
     for provider in [Provider::Codex, Provider::Claude] {
         if wanted(provider) {
-            meters.extend(orca_reads::meters(provider, snapshot, now));
+            meters.extend(orca_reads::shown_meters(provider, snapshot, now));
         }
     }
     if wanted(Provider::Agy) {
@@ -105,15 +102,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keychain_service_matches_the_adopted_profile_vector() {
-        assert_eq!(claude_keychain_service(None), "Claude Code-credentials");
-        assert_eq!(
-            claude_keychain_service(Some("/Users/example/.claude-work")),
-            "Claude Code-credentials-dd1118a7"
-        );
-    }
-
-    #[test]
     fn openusage_export_keeps_only_known_windows_and_names_each_failed_account() {
         let meter = |provider: Provider,
                      account: Option<&str>,
@@ -121,43 +109,37 @@ mod tests {
                      minutes,
                      used,
                      state: &str| {
-            let mut meter = UsageMeter {
-                provider: provider.into(),
-                account: account.map(str::to_string),
-                label: account.unwrap_or(provider.id()).into(),
-                window: Some(window.into()),
-                window_minutes: Some(minutes),
-                used_pct: Some(used),
-                reset_time_seconds: Some(1_791_003_600),
-                state: state.into(),
-                source: None,
-                reason: None,
-                reason_code: None,
-                as_of_seconds: Some(1_791_000_000),
-                reset_credits: None,
-                plan: None,
-                email: None,
-                active: false,
-            };
+            let mut meter =
+                UsageMeter::unread(provider, account.unwrap_or(provider.id()), None, false);
+            meter.clear_reason();
+            meter.window = Some(window.into());
+            meter.window_minutes = Some(minutes);
+            meter.used_pct = Some(used);
+            meter.reset_time_seconds = Some(1_791_003_600);
+            meter.state = state.into();
+            meter.as_of_seconds = Some(1_791_000_000);
+
             if state == "stale" {
                 meter.set_reason(ReasonCode::RefreshFailed, None);
                 meter.as_of_seconds = Some(1_790_990_000);
             }
             meter
         };
-        let mut weekly = meter(Provider::Claude, Some("default"), "7d", 10080, 10, "fresh");
+
+        let mut weekly = meter(Provider::Claude, Some("own"), "7d", 10080, 10, "fresh");
         weekly.reset_time_seconds = Some(1_791_604_800);
         let mut fable = meter(Provider::Claude, Some("work"), "fb", 10080, 100, "stale");
         fable.reset_time_seconds = None;
         let mut codex = meter(
             Provider::Codex,
-            Some("default"),
+            Some("own"),
             "codex:primary",
             300,
             30,
             "fresh",
         );
         codex.as_of_seconds = Some(1_791_000_060);
+
         let status = |provider: Provider, account: Option<&str>, state: &str, code, text| {
             let mut meter = UsageMeter {
                 window: None,
@@ -170,9 +152,10 @@ mod tests {
             meter.set_reason(code, text);
             meter
         };
+
         let usage = Usage {
             meters: vec![
-                meter(Provider::Claude, Some("default"), "5h", 300, 42, "fresh"),
+                meter(Provider::Claude, Some("own"), "5h", 300, 42, "fresh"),
                 weekly,
                 meter(Provider::Claude, Some("work"), "5h", 300, 20, "stale"),
                 fable,
@@ -193,7 +176,7 @@ mod tests {
                 codex,
                 meter(
                     Provider::Codex,
-                    Some("default"),
+                    Some("own"),
                     "review:primary",
                     60,
                     80,
@@ -202,6 +185,7 @@ mod tests {
                 status(Provider::Agy, None, "no_source", ReasonCode::NoSource, None),
             ],
         };
+
         let resource = |used: i64, reset: Option<&str>| {
             let mut value = json!({
                 "kind": "consumption", "unit": "percent", "used": used, "limit": 100,
@@ -220,8 +204,8 @@ mod tests {
             "schema": "openusage.limits.v1",
             "generatedAt": "2026-10-03T04:01:40.000Z",
             "providers": {
-                "claude": {
-                    "displayName": "Claude",
+                "claude@own": {
+                    "displayName": "Claude (own)",
                     "fetchedAt": "2026-10-03T04:00:00.000Z",
                     "expiresAt": "2026-10-03T04:05:00.000Z",
                     "stale": false,
@@ -240,8 +224,8 @@ mod tests {
                         "fable": with_window(resource(100, None), 604800),
                     },
                 },
-                "codex": {
-                    "displayName": "Codex",
+                "codex@own": {
+                    "displayName": "Codex (own)",
                     "fetchedAt": "2026-10-03T04:01:00.000Z",
                     "expiresAt": "2026-10-03T04:06:00.000Z",
                     "stale": false,

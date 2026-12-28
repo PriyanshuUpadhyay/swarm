@@ -4,7 +4,7 @@ import SwiftUI
 
 // "headroom", the design pack in ~/design-packs/swarm-hud: a black shape that grows out of the
 // camera notch into a block per provider, a row per account. Lit means used: a meter's cells light
-// as an account spends its limit. Orange is only for 100% used, amber only for an old reading, and
+// as an account spends its limit. Orange is only for 100% used, amber for an old or failed reading, and
 // a white tag says when a limit will run out before its reset. The rows scroll past the height cap.
 
 extension Color {
@@ -21,7 +21,6 @@ enum Palette {
     static let sweat = Color(hex: 0x7FC4FF)
     /// The closed ring's empty track.
     static let ringTrack = Color.white.opacity(0.18)
-    static let chipBlocked = Color(hex: 0x2A1D0D)
 
     // The open card's glass (headroom pack, tokens.css).
     /// A used cell, and every word on the glass.
@@ -34,7 +33,7 @@ enum Palette {
     static let glassRule = Color(hex: 0x2A2A28)
     /// 100% used, and nothing else.
     static let signal = Color(hex: 0xFF5A1F)
-    /// A reading older than 5 minutes.
+    /// A reading older than 5 minutes, or a read that failed.
     static let stale = Color(hex: 0xD9A54A)
 
     /// The closed ring's colour for a severity: lit while calm, the severity colours past it.
@@ -95,12 +94,17 @@ enum Layout {
     static let maxNameColumn: CGFloat = 300
     /// Holds "100%" in the pixel face.
     static let valueColumn: CGFloat = 44
-    /// The 10-cell meter: 5 pt cells with 2 pt gaps.
-    static let meterWidth: CGFloat = 68
+    /// The meter: a cell per 10%, with a gap between cells.
+    static let meterCells = 10
+    static let meterCell: CGFloat = 5
+    static let meterStep: CGFloat = meterCell + 2
+    static let meterWidth: CGFloat = CGFloat(meterCells) * meterStep - (meterStep - meterCell)
     /// A limit column's width when the card is not at its widest: number, USED, meter and the note
     /// ("runs out Sat ~9 PM").
     static let idealCell: CGFloat = 300
     static let gap: CGFloat = 12
+    /// Kept free beside the open card on a screen it would fill.
+    static let screenMargin: CGFloat = 8
     /// An email in the row's face.
     static let nameFont: CGFloat = 13
 
@@ -111,11 +115,15 @@ enum Layout {
         return min(max(widest + 4, minNameColumn), maxNameColumn)
     }
 
-    /// Wide enough for `kinds` columns of `idealCell` beside the names, so a card of short emails
-    /// has no wide empty bar.
-    static func cardWidth(kinds: Int, nameColumn: CGFloat) -> CGFloat {
+    /// The open card's width and its email column. Wide enough for `kinds` columns of `idealCell`
+    /// beside the names, so a card of short emails has no wide empty bar. On a screen too narrow
+    /// for that, the email column gives way first, then the limit columns.
+    static func card(kinds: Int, nameColumn: CGFloat, screen: CGFloat) -> (width: CGFloat, nameColumn: CGFloat) {
         let table = markColumn + gap + nameColumn + gap + CGFloat(kinds) * idealCell + CGFloat(max(kinds - 1, 0)) * gap
-        return min(max(2 * inset + 2 * rowPadding + table, minOpenWidth), openWidth)
+        let ideal = min(max(2 * inset + 2 * rowPadding + table, minOpenWidth), openWidth)
+        let width = min(ideal, screen - 2 * screenMargin)
+
+        return (width, min(nameColumn, max(nameColumn - (ideal - width), minNameColumn)))
     }
 
     /// Between the items in a closed wing.
@@ -156,6 +164,11 @@ extension UsageModel {
     /// What the owner sees now: the open card or the closed wings.
     var shownSize: CGSize { isOpen ? openSize : closedSize }
 
+    /// The open card's width and email column on this screen.
+    func card(_ table: Ledger) -> (width: CGFloat, nameColumn: CGFloat) {
+        Layout.card(kinds: table.widest, nameColumn: nameColumn, screen: screenWidth)
+    }
+
     var openSize: CGSize {
         let table = ledger(accounts)
         var height = Layout.header(notch: notch) + Layout.belowStatus + Layout.bottom
@@ -164,8 +177,7 @@ extension UsageModel {
         }
         height += CGFloat(max(table.blocks.count - 1, 0)) * Layout.blockGap
         if !table.signedOut.isEmpty { height += Layout.needs }
-        let width = Layout.cardWidth(kinds: table.widest, nameColumn: nameColumn)
-        return CGSize(width: width, height: min(height, Layout.maxOpenHeight))
+        return CGSize(width: card(table).width, height: min(height, Layout.maxOpenHeight))
     }
 }
 

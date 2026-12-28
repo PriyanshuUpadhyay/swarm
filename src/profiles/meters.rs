@@ -10,12 +10,12 @@
 
 use super::*;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Usage {
     pub meters: Vec<UsageMeter>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UsageMeter {
     pub provider: crate::providers::StoredProvider,
     pub account: Option<String>,
@@ -30,24 +30,18 @@ pub struct UsageMeter {
     /// Set exactly when `reason` is; a reader matches this, never the text.
     pub reason_code: Option<ReasonCode>,
     pub as_of_seconds: Option<i64>,
-    /// Codex only: the account's usage limit resets, on each of its window meters. An older
-    /// cache has no field, which reads as none.
-    #[serde(default)]
+    /// Codex only: the account's usage limit resets, on each of its window meters.
     pub reset_credits: Option<ResetCredits>,
-    /// The plan: Orca's (`planType`, such as `max_20x` or `pro`), else for Claude the one the
-    /// sign-in names (`subscriptionType`), such as `max`.
-    #[serde(default)]
+    /// Orca's plan for the account (`planType`), such as `max_20x` or `pro`.
     pub plan: Option<String>,
-    /// The sign-in email Orca names for the account, shown in full. Set on each read, never cached.
-    #[serde(default, skip_deserializing)]
+    /// The sign-in email Orca names for the account, shown in full.
     pub email: Option<String>,
-    /// Orca starts the provider's next agent on this account. Set on each read, never cached.
-    #[serde(default, skip_deserializing)]
+    /// Orca starts the provider's next agent on this account.
     pub active: bool,
 }
 
 /// Usage limit resets that ChatGPT granted a Codex account (`docs/usage-format.md`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResetCredits {
     pub available: i64,
     /// One entry per listed credit, soonest first, a credit that never expires (null) last. Null
@@ -56,8 +50,42 @@ pub struct ResetCredits {
 }
 
 impl UsageMeter {
-    /// `text` names the cause in more detail than the code's own text; only `no_source`,
-    /// `read_failed` and `orca_rate_limit_error` take one.
+    /// A meter of an Orca account with no window and no numbers, as an invalid reading leaves it.
+    pub(crate) fn unread(
+        provider: crate::providers::Provider,
+        account: &str,
+        email: Option<String>,
+        active: bool,
+    ) -> Self {
+        let mut meter = Self {
+            provider: provider.into(),
+            account: Some(account.into()),
+            label: account.into(),
+            email,
+            active,
+            state: "failed".into(),
+            source: Some(crate::orca::RATE_LIMIT_SOURCE.into()),
+
+            window: None,
+            window_minutes: None,
+            used_pct: None,
+            reset_time_seconds: None,
+            as_of_seconds: None,
+            reason: None,
+            reason_code: None,
+            reset_credits: None,
+            plan: None,
+        };
+
+        meter.set_reason(
+            ReasonCode::ReadFailed,
+            Some("Orca's reading of this window is invalid"),
+        );
+        meter
+    }
+
+    /// `text` names the cause in more detail than the code's own text; only `read_failed` and
+    /// `orca_rate_limit_error` take one.
     pub(crate) fn set_reason(&mut self, code: ReasonCode, text: Option<&str>) {
         self.reason = Some(text.unwrap_or(code.text()).into());
         self.reason_code = Some(code);
@@ -71,7 +99,7 @@ impl UsageMeter {
 
 /// Why a meter has no current reading, with its text (`docs/usage-format.md`). New codes may
 /// appear; a reader shows `reason` for one it does not know.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasonCode {
     /// The CLI renews the token when a chat starts, so Auto may still pick the account.

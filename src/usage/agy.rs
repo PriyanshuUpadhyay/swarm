@@ -42,6 +42,7 @@ impl AgyQuota {
                     .map(|snapshot| crate::orca::agy_meters(&snapshot, now_seconds())),
             )
         });
+
         let current = |meter: &UsageMeter| {
             meter.state == "fresh"
                 && meter
@@ -103,17 +104,12 @@ mod tests {
         assert_eq!(AgyQuota::group("claude-sonnet"), Some(CLAUDE_GPT));
         assert_eq!(AgyQuota::group("other"), None);
 
-        let meter = |name: &str, active: bool| UsageMeter {
-            account: Some(name.into()),
-            active,
-            ..crate::orca::agy_usage(Err(&String::new()), 0).remove(0)
-        };
-        let both = vec![meter("a", false), meter("b", true)];
-        let names: Vec<_> = active(Ok(both))
+        let meter = |name: &str, active| UsageMeter::unread(Provider::Agy, name, None, active);
+        let names: Vec<_> = active(Ok(vec![meter("idle", false), meter("next", true)]))
             .into_iter()
-            .map(|meter| meter.account)
+            .map(|meter| meter.label)
             .collect();
-        assert_eq!(names, [Some("b".into())]);
-        assert_eq!(active(Ok(vec![meter("a", false)])).len(), 1);
+        assert_eq!(names, ["next"]);
+        assert_eq!(active(Ok(vec![meter("idle", false)])).len(), 1);
     }
 }

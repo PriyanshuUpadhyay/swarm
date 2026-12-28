@@ -110,7 +110,7 @@ public enum WindowKind: Int, CaseIterable, Hashable, Sendable {
         switch self {
         case .session: return "5-hour"
         case .week: return "Week"
-        case .fable: return "Fable"
+        case .fable: return "Fable week"
         }
     }
 

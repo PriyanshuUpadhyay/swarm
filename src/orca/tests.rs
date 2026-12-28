@@ -273,16 +273,6 @@ fn orca_not_running_fails_clean() {
     )
     .unwrap_err();
     assert!(error.contains("Orca did not answer"), "{error}");
-    let meters = agy_usage(Err(&error), 1);
-    assert_eq!(meters.len(), 1);
-    assert_eq!(
-        (
-            meters[0].state.as_str(),
-            meters[0].reason_code,
-            meters[0].account.as_deref()
-        ),
-        ("failed", Some(ReasonCode::ReadFailed), None)
-    );
     assert_eq!(working_snapshot(&Value::Null)["agents"], json!([]));
     assert_eq!(working_snapshot(&Value::Null)["working"], json!({}));
 }

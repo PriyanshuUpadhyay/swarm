@@ -269,8 +269,7 @@ pub(crate) fn load_accounts(
 }
 
 /// The accounts for a pick. An automatic pick ranks accounts by usage left, so it first refreshes
-/// usage if the cache is old or a signed-in account with a usage source has no reading.
-/// A named pick reads no usage.
+/// usage through Orca when a reading is old or missing. A named pick asks for no refresh.
 pub(crate) fn pick_accounts(
     provider: Provider,
     deadline: std::time::Instant,

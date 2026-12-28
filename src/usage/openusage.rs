@@ -3,7 +3,7 @@ use super::*;
 
 const OPENUSAGE_SCHEMA: &str = "openusage.limits.v1";
 
-/// `swarm usage --format openusage`: cached meters in the OpenUsage `openusage.limits.v1` shape.
+/// `swarm usage --format openusage`: Orca's meters in the OpenUsage `openusage.limits.v1` shape.
 /// The rules are in `docs/usage-format.md`. The output has no token, home path, or email.
 pub fn openusage(usage: &Usage, now: i64) -> Value {
     let mut accounts: Vec<(Provider, &str)> = Vec::new();
@@ -29,15 +29,8 @@ pub fn openusage(usage: &Usage, now: i64) -> Value {
             })
             .collect();
         // OpenUsage reads the provider family as the text before the first `@`.
-        // The CLI's own login keeps the bare provider key, as `default` did before Orca.
-        let (key, display) = if matches!(account, "default" | crate::orca::SYSTEM) {
-            (provider.to_string(), info.label.to_string())
-        } else {
-            (
-                format!("{provider}@{account}"),
-                format!("{} ({account})", info.label),
-            )
-        };
+        let key = format!("{provider}@{account}");
+        let display = format!("{} ({account})", info.label);
         if let Some(reason) = rows
             .iter()
             .find(|meter| meter.state == "failed")
@@ -115,8 +108,7 @@ fn openusage_resource(meter: &UsageMeter) -> Option<&'static str> {
 }
 
 /// `seconds` since 1970 as ISO 8601 in UTC with milliseconds, such as `2026-07-13T01:39:30.000Z`.
-/// The day count to a date is the civil-from-days method of H. Hinnant, the inverse of the one
-/// in `claude_reset_seconds`.
+/// The day count to a date is the civil-from-days method of H. Hinnant.
 pub(super) fn iso_time(seconds: i64) -> String {
     let (days, second) = (seconds.div_euclid(86400), seconds.rem_euclid(86400));
     let shifted = days + 719468;

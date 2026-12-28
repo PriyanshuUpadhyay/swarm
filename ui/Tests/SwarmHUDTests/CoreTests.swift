@@ -71,6 +71,7 @@ private let fixture = """
     let utc = TimeZone(identifier: "UTC")!
     let now = Date(timeIntervalSince1970: 100_000) // Fri Jan 2 1970, 03:46:40 UTC
     let at = { (hours: Double) in now.addingTimeInterval(hours * 3600) }
+
     #expect(clockText(at(2), now: now, timeZone: utc) == "Fri 5:46 AM")
     #expect(clockText(at(2), now: now, rounding: .hour, timeZone: utc) == "Fri ~6 AM")
     #expect(clockText(Date(timeIntervalSince1970: 172_800 + 21 * 3600), now: now, timeZone: utc) == "Sat 9 PM")
@@ -78,17 +79,23 @@ private let fixture = """
     // A time gone by, or under a minute away, is "now", never a weekday that reads as to come.
     #expect(clockText(at(-72), now: now, timeZone: utc) == "now")
     #expect(clockText(now.addingTimeInterval(30), now: now, timeZone: utc) == "now")
+
     // A pace never rounds back to an hour already gone: 3:46 AM + 10m rounds up to 4 AM.
     #expect(clockText(now.addingTimeInterval(600), now: now, rounding: .hour, timeZone: utc) == "Fri ~4 AM")
     // 3:20 AM at 3:10 AM is under the half hour, but 3 AM has gone by, so it still says 4 AM.
     let early = Date(timeIntervalSince1970: 86_400 + 3 * 3600 + 600) // Fri Jan 2 1970, 03:10 UTC
     #expect(clockText(early.addingTimeInterval(600), now: early, rounding: .hour, timeZone: utc) == "Fri ~4 AM")
     #expect(clockText(at(2), now: now, rounding: .spokenHour, timeZone: utc) == "Fri 6 AM")
+
     // A zone on the half hour rounds to its own hour: 5:46 AM UTC is 11:16 AM in +05:30.
     let kolkata = TimeZone(secondsFromGMT: 5 * 3600 + 1800)!
     #expect(clockText(at(2), now: now, rounding: .hour, timeZone: kolkata) == "Fri ~11 AM")
     #expect(clockText(at(2.5), now: now, rounding: .hour, timeZone: kolkata) == "Fri ~12 PM")
-    #expect(runsOutAt(.fillsIn(3600), now: now) == at(1))
+}
+
+@Test func onlyAPaceThatFillsBeforeTheResetRunsOut() {
+    let now = Date(timeIntervalSince1970: 100_000)
+    #expect(runsOutAt(.fillsIn(3600), now: now) == now.addingTimeInterval(3600))
     #expect(runsOutAt(.lasts, now: now) == nil && runsOutAt(.full, now: now) == nil && runsOutAt(nil, now: now) == nil)
 }
 

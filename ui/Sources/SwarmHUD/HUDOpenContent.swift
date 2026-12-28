@@ -10,16 +10,18 @@ struct OpenContent: View {
 
     var body: some View {
         let table = ledger(model.accounts)
-        let nameColumn = model.nameColumn
+        let nameColumn = model.card(table).nameColumn
 
         VStack(spacing: 0) {
             status.frame(height: Layout.header(notch: model.notch))
             Spacer().frame(height: Layout.belowStatus)
+
             if !table.blocks.isEmpty {
                 let blocks = VStack(spacing: Layout.blockGap) {
                     ForEach(table.blocks) { block in
                         VStack(spacing: 0) {
                             BlockHead(block: block, nameColumn: nameColumn)
+
                             // Account order is the reader's inside a provider, so a sign-in never moves a row.
                             ForEach(Array(block.rows.enumerated()), id: \.element.id) { index, account in
                                 let continues = block.continuesAbove(index)
@@ -33,6 +35,7 @@ struct OpenContent: View {
                         }
                     }
                 }
+
                 // The card stops at `maxOpenHeight`; past it the rows scroll. Only then, because
                 // `--snapshot`'s ImageRenderer draws a ScrollView empty.
                 ViewThatFits(in: .vertical) {
@@ -40,6 +43,7 @@ struct OpenContent: View {
                     ScrollView { blocks }
                 }
             }
+
             if !table.signedOut.isEmpty {
                 SignedOutLine(accounts: table.signedOut)
             }
@@ -69,6 +73,7 @@ struct OpenContent: View {
         return HStack(spacing: 0) {
             HStack(spacing: 10) {
                 mascot
+
                 VStack(alignment: .leading, spacing: 4) {
                     if let best {
                         // The email has the first line to itself; only a card too narrow for it cuts
@@ -103,18 +108,21 @@ struct OpenContent: View {
                 }
             }
             .frame(width: wing, alignment: .leading)
+
             Spacer(minLength: 0)
+
             HStack(spacing: 6) {
                 if let refreshError = model.refreshError {
                     Text(refreshError).foregroundStyle(Palette.stale).lineLimit(1).truncationMode(.tail)
                 } else {
                     Text(age).monospacedDigit()
                 }
-                // One line for every old reading, so the rows need no Reading column.
+                // How many accounts have an old reading, and how old it is.
                 if let old = oldText {
                     Text("·").accessibilityHidden(true)
                     Text(old).foregroundStyle(Palette.stale).monospacedDigit().lineLimit(1)
                 }
+
                 Button { model.refresh() } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 11, weight: .semibold))

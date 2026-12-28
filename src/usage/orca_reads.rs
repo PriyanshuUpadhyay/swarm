@@ -11,34 +11,49 @@ const RESET_SLACK_SECONDS: i64 = 60;
 const CODEX_MONTH_MINUTES: i64 = 30 * 24 * 60;
 
 /// The meters of every Orca account of `provider`, in Orca's order: a meter per window Orca read,
-/// else one meter that says why there is none. Two accounts with one email show once.
+/// else one meter that says why there is none. The account pick reads these, so it sees every one.
 pub(crate) fn meters(provider: Provider, snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
-    let accounts: Vec<OrcaAccount> = crate::orca::accounts(snapshot, provider)
-        .into_iter()
-        .filter(|account| !account.system)
-        .collect();
-    let meters = accounts
+    accounts(provider, snapshot)
         .iter()
         .flat_map(|account| {
             let reading = reading(snapshot.rate_limits(), provider, account);
             account_meters(provider, account, reading, now)
         })
-        .collect();
-    fold_twins(&accounts, meters)
+        .collect()
+}
+
+/// `meters` to show a person: two accounts with one email show once.
+pub(crate) fn shown_meters(provider: Provider, snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
+    fold_twins(
+        &accounts(provider, snapshot),
+        meters(provider, snapshot, now),
+    )
+}
+
+fn accounts(provider: Provider, snapshot: &Snapshot) -> Vec<OrcaAccount> {
+    crate::orca::accounts(snapshot, provider)
+        .into_iter()
+        .filter(|account| !account.system)
+        .collect()
 }
 
 /// The account's reading in Orca's rate limits: the active account's at the top when Orca names
-/// it as the account it read (`usageMetadata.readingAccount`), else the one in
-/// `inactive<Provider>Accounts` under its Orca id. Right after a switch the top reading can still
-/// be the account read before it.
+/// it as the account it read, else the one in `inactive<Provider>Accounts` under its Orca id. Right
+/// after a switch the top reading can still be the account read before it. Orca names the account
+/// of its last good read (`readingAccount`), else the one it tried and could not read
+/// (`attemptedAccount`).
 fn reading<'a>(limits: &'a Value, provider: Provider, account: &OrcaAccount) -> Option<&'a Value> {
     let (top, list) = match provider {
         Provider::Claude => ("claude", "inactiveClaudeAccounts"),
         Provider::Codex => ("codex", "inactiveCodexAccounts"),
         Provider::Agy | Provider::Pi => return None,
     };
+
     let read_for = |value: &Value| {
-        value["usageMetadata"]["readingAccount"]["accountId"].as_str() == Some(account.id.as_str())
+        let named = &value["usageMetadata"];
+        let read = Some(&named["readingAccount"]).filter(|read| read.is_object());
+        read.unwrap_or(&named["attemptedAccount"])["accountId"].as_str()
+            == Some(account.id.as_str())
     };
     let idle = || {
         limits[list]
@@ -53,84 +68,71 @@ fn reading<'a>(limits: &'a Value, provider: Provider, account: &OrcaAccount) -> 
         .or_else(idle)
 }
 
-/// One account's meters from its reading: a meter per window, `fresh` for `MAX_AGE_SECONDS` after
-/// Orca took it. No reading, an Orca error, or a reading with no window gives one meter that says so.
+/// One account's meters from its reading: a meter per window. When Orca's last read failed, the
+/// windows it kept stay as `stale` with Orca's error; Orca keeps none for a signed-out account. No
+/// reading, an error with no window, or a reading with no window gives one meter that says so.
 fn account_meters(
     provider: Provider,
     account: &OrcaAccount,
     reading: Option<&Value>,
     now: i64,
 ) -> Vec<UsageMeter> {
-    let Some(reading) = reading else {
-        let text = "Orca has not read this account yet";
-        return vec![status(
+    let unread = || {
+        UsageMeter::unread(
             provider,
-            account,
-            "missing",
-            ReasonCode::NoCachedUsage,
-            text,
-        )];
+            &account.name,
+            account.email.clone(),
+            account.active,
+        )
     };
-    if reading["status"] != "ok" {
-        let error = crate::orca::text(&reading["error"]);
-        let text = error
-            .as_deref()
-            .unwrap_or("Orca could not read this account");
-        return vec![status(
-            provider,
-            account,
-            "failed",
-            ReasonCode::OrcaRateLimitError,
-            text,
-        )];
-    }
+    let missing = |code: ReasonCode| {
+        let mut meter = unread();
+        meter.state = "missing".into();
+        meter.set_reason(code, None);
+        meter
+    };
 
-    let at = reading["updatedAt"].as_i64().map(|ms| (ms / 1000).min(now));
+    let Some(reading) = reading else {
+        return vec![missing(ReasonCode::NoCachedUsage)];
+    };
+
+    let error = (reading["status"] != "ok").then(|| {
+        crate::orca::text(&reading["error"])
+            .unwrap_or_else(|| ReasonCode::OrcaRateLimitError.text().into())
+    });
     let plan = plan_word(&reading["planType"]);
-    let credits = (provider == Provider::Codex)
-        .then(|| reset_credits(&reading["rateLimitResetCredits"]))
-        .flatten();
-    let mut meters = Vec::new();
-    for (window, minutes, value) in windows(provider, reading, plan.as_deref()) {
-        let mut meter = status(
-            provider,
-            account,
-            "failed",
-            ReasonCode::ReadFailed,
-            "Orca's reading of this window is invalid",
-        );
-        meter.window = Some(window);
-        meter.window_minutes = Some(minutes);
-        meter.plan = plan.clone();
-        let read = at.and_then(|at| Some((at, window_reading(value, minutes, at)?)));
-        if let Some((at, (used, reset))) = read {
-            meter.used_pct = Some(used);
-            meter.reset_time_seconds = reset;
-            meter.as_of_seconds = Some(at);
-            meter.state = if now - at <= MAX_AGE_SECONDS {
-                "fresh"
-            } else {
-                "stale"
-            }
-            .into();
-            meter.reset_credits = credits.clone();
-            meter.clear_reason();
+    let windows = windows(provider, reading, plan.as_deref());
+    if windows.is_empty() {
+        let mut meter = missing(ReasonCode::NoQuotaWindows);
+        if let Some(error) = &error {
+            meter.state = "failed".into();
+            meter.set_reason(ReasonCode::OrcaRateLimitError, Some(error));
         }
-        meters.push(meter);
+        meter.plan = plan;
+        return vec![meter];
     }
 
-    if meters.is_empty() {
-        let mut meter = status(
-            provider,
-            account,
-            "missing",
-            ReasonCode::NoQuotaWindows,
-            "Orca's reading has no usage window",
-        );
-        meter.plan = plan;
-        meters.push(meter);
-    }
-    meters
+    let at = crate::orca::read_at(reading, now);
+    let credits = (provider == Provider::Codex)
+        .then(|| reset_credits(&reading["rateLimitResetCredits"], now))
+        .flatten();
+    windows
+        .into_iter()
+        .map(|(window, minutes, value)| {
+            let mut meter = unread();
+            meter.window = Some(window);
+            meter.window_minutes = Some(minutes);
+            meter.plan = plan.clone();
+
+            let read = crate::orca::window_reading(value)
+                .filter(|(_, reset)| at.is_some_and(|at| resets_in_time(*reset, minutes, at)));
+            if let Some(read) = read {
+                crate::orca::set_reading(&mut meter, read, at, now, error.as_deref());
+                meter.reset_credits = credits.clone();
+            }
+            meter
+        })
+        .collect()
 }
 
 /// The windows Orca read, as swarm's window ids and lengths: Claude's `5h`, `7d` and `fb`, Codex's
@@ -142,6 +144,7 @@ fn windows<'a>(
     plan: Option<&str>,
 ) -> Vec<(String, i64, &'a Value)> {
     let present = |name: &str| Some(&reading[name]).filter(|value| value.is_object());
+
     match provider {
         Provider::Claude => [
             ("5h", 300, "session"),
@@ -151,10 +154,13 @@ fn windows<'a>(
         .into_iter()
         .filter_map(|(window, minutes, name)| Some((window.to_string(), minutes, present(name)?)))
         .collect(),
+
+        // Orca gives each Codex window a length, and `monthly` only when it has neither other one.
         Provider::Codex => ["session", "weekly", "monthly"]
             .into_iter()
             .filter_map(|name| {
                 let value = present(name)?;
+
                 let month = plan == Some("free") && name == "session";
                 let minutes = if month {
                     CODEX_MONTH_MINUTES
@@ -172,24 +178,10 @@ fn windows<'a>(
     }
 }
 
-/// A window's percent used and its reset in seconds (None when Orca has no reset time), or None
-/// when either is out of range or the reset is later than the window's length after the reading.
-fn window_reading(value: &Value, minutes: i64, at: i64) -> Option<(i64, Option<i64>)> {
-    let used = value["usedPercent"]
-        .as_f64()
-        .filter(|used| used.is_finite() && (0.0..=100.0).contains(used))?;
-    let reset = match &value["resetsAt"] {
-        Value::Null => None,
-        ms => Some(
-            ms.as_i64()
-                .map(|ms| ms / 1000)
-                .filter(|reset| (1..=MAX_RESET_SECONDS).contains(reset))?,
-        ),
-    };
-    if reset.is_some_and(|reset| reset > at + minutes * 60 + RESET_SLACK_SECONDS) {
-        return None;
-    }
-    Some((used.round() as i64, reset))
+/// A window cannot reset later than its own length after the reading; one that says so has a wrong
+/// length or time.
+fn resets_in_time(reset: Option<i64>, minutes: i64, at: i64) -> bool {
+    reset.is_none_or(|reset| reset <= at + minutes * 60 + RESET_SLACK_SECONDS)
 }
 
 /// A plan name, such as `max`, `max_20x` or `pro`. It is shown as a tag, so only a short
@@ -205,60 +197,38 @@ fn plan_word(value: &Value) -> Option<String> {
 }
 
 /// `rateLimitResetCredits` of a Codex reading: the count, and the expiry of each listed credit
-/// that is still available (Orca gives times in milliseconds). None when there is no count.
-fn reset_credits(value: &Value) -> Option<ResetCredits> {
-    let available = value["availableCount"].as_i64()?.max(0);
-
-    let expiry_time_seconds = value["credits"].as_array().map(|list| {
-        let mut expiries: Vec<Option<i64>> = list
-            .iter()
-            .filter(|credit| credit["status"] == "available")
-            .filter_map(|credit| match &credit["expiresAt"] {
-                Value::Null => Some(None),
-                at => at
-                    .as_i64()
-                    .map(|ms| ms / 1000)
-                    .filter(|at| (0..=MAX_RESET_SECONDS).contains(at))
-                    .map(Some),
-            })
-            .collect();
-        expiries.sort_by_key(|at| at.unwrap_or(i64::MAX));
-        expiries
-    });
-    Some(ResetCredits {
-        available,
-        expiry_time_seconds,
-    })
-}
-
-/// A meter of `account` with no window: `state`, with `code` and `text` as its reason.
-fn status(
-    provider: Provider,
-    account: &OrcaAccount,
-    state: &str,
-    code: ReasonCode,
-    text: &str,
-) -> UsageMeter {
-    let mut meter = UsageMeter {
-        provider: provider.into(),
-        account: Some(account.name.clone()),
-        label: account.name.clone(),
-        window: None,
-        window_minutes: None,
-        used_pct: None,
-        reset_time_seconds: None,
-        state: state.into(),
-        source: Some(crate::orca::RATE_LIMIT_SOURCE.into()),
-        reason: None,
-        reason_code: None,
-        as_of_seconds: None,
-        reset_credits: None,
-        plan: None,
-        email: account.email.clone(),
-        active: account.active,
+/// that is still available (Orca gives times in milliseconds). A credit that expired since the
+/// reading is gone, and the count drops with it. None when there is no count.
+fn reset_credits(value: &Value, now: i64) -> Option<ResetCredits> {
+    let count = value["availableCount"].as_i64()?;
+    let Some(list) = value["credits"].as_array() else {
+        return Some(ResetCredits {
+            available: count.max(0),
+            expiry_time_seconds: None,
+        });
     };
-    meter.set_reason(code, Some(text));
-    meter
+
+    let mut expiries: Vec<Option<i64>> = list
+        .iter()
+        .filter(|credit| credit["status"] == "available")
+        .filter_map(|credit| match &credit["expiresAt"] {
+            Value::Null => Some(None),
+            at => at
+                .as_i64()
+                .map(|ms| ms / 1000)
+                .filter(|at| (0..=crate::orca::MAX_RESET_SECONDS).contains(at))
+                .map(Some),
+        })
+        .collect();
+    let listed = expiries.len();
+    expiries.retain(|at| at.is_none_or(|at| at > now));
+    let expired = (listed - expiries.len()) as i64;
+
+    expiries.sort_by_key(|at| at.unwrap_or(i64::MAX));
+    Some(ResetCredits {
+        available: (count - expired).max(0),
+        expiry_time_seconds: Some(expiries),
+    })
 }
 
 /// Two Orca accounts with one sign-in email are one account, so the meters show it once: the one
@@ -273,6 +243,7 @@ fn fold_twins(accounts: &[OrcaAccount], meters: Vec<UsageMeter>) -> Vec<UsageMet
                 && (!fresh || meter.state == "fresh")
         })
     };
+
     let mut dropped = Vec::new();
     for account in accounts {
         let Some(own) = email(account) else {
@@ -282,6 +253,7 @@ fn fold_twins(accounts: &[OrcaAccount], meters: Vec<UsageMeter>) -> Vec<UsageMet
             .iter()
             .filter(|other| email(other).as_ref() == Some(&own))
             .collect();
+
         let keep = twins
             .iter()
             .find(|twin| twin.active)
@@ -357,6 +329,7 @@ mod tests {
                 )
             })
             .collect();
+
         assert_eq!(
             windows,
             [
@@ -364,6 +337,7 @@ mod tests {
                 (Some("fb"), Some(7), "fresh")
             ]
         );
+
         assert!(mine.iter().all(|meter| meter.active
             && meter.plan.as_deref() == Some("max_20x")
             && meter.email.as_deref() == Some("bo@example.com")
@@ -375,17 +349,23 @@ mod tests {
     fn an_account_orca_has_not_read_or_could_not_read_says_why() {
         // The top reading is another account's, and Orca has no idle reading of this one.
         let other = top("c1aaaaaa-0000-4000-8000-000000000001", week(7));
-        let meters = meters(Provider::Claude, &snapshot(other), NOW);
-        let mine = of(&meters, "bo.example.com");
+        let unread = meters(Provider::Claude, &snapshot(other), NOW);
+        let mine = of(&unread, "bo.example.com");
         assert_eq!(
-            (mine.len(), mine[0].state.as_str(), mine[0].reason_code),
-            (1, "missing", Some(ReasonCode::NoCachedUsage))
+            (
+                mine.len(),
+                mine[0].state.as_str(),
+                mine[0].reason.as_deref()
+            ),
+            (1, "missing", Some("Not read yet"))
         );
 
-        let error = json!({"inactiveCodexAccounts": [{"accountId": IDLE_CODEX,
-            "rateLimits": {"status": "error", "error": "Sign in again to use this account."}}]});
-        let meters = super::meters(Provider::Codex, &snapshot(error), NOW);
-        let mine = of(&meters, "devwork.example.com");
+        // Orca names an active account it could not read only as the one it tried.
+        let error = json!({"claude": {"status": "error", "error": "Sign in again to use this account.",
+            "session": null, "weekly": null, "updatedAt": AT,
+            "usageMetadata": {"attemptedAccount": {"accountId": ACTIVE_CLAUDE}}}});
+        let failed = meters(Provider::Claude, &snapshot(error), NOW);
+        let mine = of(&failed, "bo.example.com");
         assert_eq!(
             (mine[0].state.as_str(), mine[0].reason.as_deref()),
             ("failed", Some("Sign in again to use this account."))
@@ -393,11 +373,27 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_codex_reading_gives_its_windows_credits_and_age() {
+    fn a_failed_read_keeps_the_windows_orca_kept_as_stale_with_its_error() {
+        let mut limits = top(ACTIVE_CLAUDE, week(7));
+        limits["claude"]["status"] = json!("error");
+        limits["claude"]["error"] = json!("Claude usage is rate limited.");
+
+        let meters = meters(Provider::Claude, &snapshot(limits), NOW);
+        let week = of(&meters, "bo.example.com")[0];
+        assert_eq!((week.used_pct, week.state.as_str()), (Some(19), "stale"));
+        assert_eq!(
+            week.reason.as_deref(),
+            Some("Claude usage is rate limited.")
+        );
+    }
+
+    #[test]
+    fn an_idle_codex_reading_gives_its_windows_age_and_the_credits_that_have_not_expired() {
+        let credit =
+            |seconds: i64| json!({"status": "available", "expiresAt": (NOW + seconds) * 1000});
         let reading = json!({"status": "ok", "updatedAt": AT - 600_000, "planType": "pro",
             "weekly": week(80),
-            "rateLimitResetCredits": {"availableCount": 1,
-                "credits": [{"status": "available", "expiresAt": AT + 1000}]}});
+            "rateLimitResetCredits": {"availableCount": 2, "credits": [credit(3600), credit(-1)]}});
         let limits =
             json!({"inactiveCodexAccounts": [{"accountId": IDLE_CODEX, "rateLimits": reading}]});
 
@@ -412,10 +408,11 @@ mod tests {
             (Some("codex:primary"), Some(80), "stale")
         );
         assert_eq!(meter.reset_time_seconds, Some(AT / 1000 + 86_400));
+
         let credits = meter.reset_credits.as_ref().unwrap();
         assert_eq!(
-            credits.expiry_time_seconds,
-            Some(vec![Some((AT + 1000) / 1000)])
+            (credits.available, credits.expiry_time_seconds.as_deref()),
+            (1, Some(&[Some(NOW + 3600)][..]))
         );
     }
 
@@ -459,8 +456,13 @@ mod tests {
         let limits = json!({"inactiveClaudeAccounts": [
             {"accountId": "c3cccccc-0000-4000-8000-000000000003", "rateLimits": fresh}]});
 
-        let meters = meters(Provider::Claude, &snapshot(limits), NOW);
-        assert!(of(&meters, "ana.example.com").is_empty());
-        assert_eq!(of(&meters, "ana.example.com-c3cc")[0].used_pct, Some(3));
+        let snapshot = snapshot(limits);
+        let shown = shown_meters(Provider::Claude, &snapshot, NOW);
+        assert!(of(&shown, "ana.example.com").is_empty());
+        assert_eq!(of(&shown, "ana.example.com-c3cc")[0].used_pct, Some(3));
+
+        // The account pick keeps both, since it knows logins and an email is not one.
+        let every = meters(Provider::Claude, &snapshot, NOW);
+        assert_eq!(of(&every, "ana.example.com")[0].state, "missing");
     }
 }

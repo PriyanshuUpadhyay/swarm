@@ -25,15 +25,18 @@ any reading, then the first. AGY has a row per Orca AGY account and quota group.
 
 The active Claude or Codex account takes Orca's top reading only when Orca names it as the account
 read; each other account takes its reading in Orca's list of idle accounts. An account Orca has not
-read yet has one `missing` meter (`no_cached_usage`). An account Orca could not read has one
-`failed` meter with Orca's error as `reason` (`orca_rate_limit_error`). A window that resets later
+read yet has one `missing` meter (`no_cached_usage`). When Orca could not read an account, `reason`
+is Orca's error (`orca_rate_limit_error`): on each window Orca kept from an earlier read, which is
+then `stale`, else on one `failed` meter. Orca keeps no window of a signed-out account. A window that resets later
 than its own length after the reading is `failed`. Orca names a free Codex account's 30-day window
 `session` with a 300-minute length, so for a `free` plan that window has `window_minutes` 43200.
 
 `swarm usage --json` prints what Orca has. `--refresh` first asks Orca to read again, through Orca's
 local socket, since its CLI has no refresh: with `--provider`, that provider, and its meters only;
 without it, Claude, Codex and AGY at once. Orca then reads every Claude and Codex account it
-manages, but only the active AGY account. A refresh that fails makes the command fail.
+manages and the active AGY account. It answers after about 10 seconds even when an idle Claude
+account is not read yet, and does not wait for an idle AGY account. When Orca does not answer, both
+commands fail and print no meters.
 
 Known limit: Orca's live reading of the active Claude account can carry its Fable week over from
 an earlier fetch under a new `updatedAt`, so that window's `as_of_seconds` may be newer than the
@@ -42,7 +45,7 @@ number is.
 | Field | Type | Meaning |
 |---|---|---|
 | `provider` | string | `claude`, `codex`, or `agy` |
-| `account` | string or null | The account name. For AGY, the account name, `-`, and the quota group (`gemini` or `claude-gpt`), so each group is its own row. Null for a provider row with no account, such as an `agy` row when Orca did not answer |
+| `account` | string or null | The account name. For AGY, the account name, `-`, and the quota group (`gemini` or `claude-gpt`), so each group is its own row. An older swarm also wrote null, for a provider row with no account |
 | `email` | string or null | The sign-in email that Orca names for the account, to show in full. Null when Orca names none, such as a signed-out CLI home. Added in `v1`; an older swarm leaves it out |
 | `label` | string | The name to show: the account name, the AGY quota group (`Gemini`, `Claude & GPT`), else the provider |
 | `active` | boolean | Orca starts the provider's next agent on this account. When two accounts with one email fold into one, the active one is the row that stays. Added in `v1`; an older swarm leaves it out, which reads as false |
@@ -70,7 +73,7 @@ A meter `state` is one of five values:
 | State | Meaning |
 |---|---|
 | `fresh` | Orca took the reading in the last 300 seconds |
-| `stale` | Orca took the reading earlier |
+| `stale` | Orca took the reading earlier, or kept it after a failed read |
 | `missing` | Orca has no reading of the account yet, or its reading has no window |
 | `failed` | Orca could not read the account, or its reading of the window is invalid |
 | `no_source` | An older swarm: no usage source for the account or provider |
@@ -100,7 +103,7 @@ the next change.
 
 A reader matches `reason_code` and never the `reason` text, because the text can change (RFC 9457,
 section 3.1.4). The list can grow. For a code that a reader does not know, it shows `reason` as
-plain text. `no_source`, `read_failed` and `orca_rate_limit_error` have more than one text, and each text names the cause.
+plain text. `read_failed` and `orca_rate_limit_error` have more than one text, and each text names the cause.
 Swarm now writes only `no_cached_usage`, `no_quota_windows`, `read_failed` and
 `orca_rate_limit_error`; the others come from an older swarm.
 
@@ -112,7 +115,7 @@ Swarm now writes only `no_cached_usage`, `no_quota_windows`, `read_failed` and
 | `refresh_failed` | Usage refresh failed; old reading | A refresh failed, and the meter keeps the old reading (`stale`) |
 | `no_cached_usage` | Not read yet | Orca has no reading of the account yet; a refresh can fix it |
 | `no_source` | No usage source | Swarm has no usage source, such as an API-key account |
-| `read_failed` | Usage read failed | The reading of a window is invalid, or Orca did not answer (`failed`) |
+| `read_failed` | Usage read failed | Orca's reading of a window is invalid (`failed`) |
 | `no_quota_windows` | No quota windows | Orca's reading has no usage window; a refresh does not fix it |
 | `orca_rate_limit_error` | Orca could not read usage | Orca's own usage read failed; `reason` is Orca's error text, such as "Sign in again to use this account." |
 
@@ -124,10 +127,10 @@ Swarm now writes only `no_cached_usage`, `no_quota_windows`, `read_failed` and
 `swarm usage --format openusage` does the same read of Orca as `swarm usage --json`, with no
 refresh, and prints an `openusage.limits.v1` object: `schema`, `generatedAt`, `providers`, `errors`.
 
-- The provider key is `<provider>` for the CLI's own login (`system`; `default` in an older swarm),
-  else `<provider>@<account>`.
+- The provider key is `<provider>@<account>`. The CLI's own login has no meters, so there is no bare
+  `<provider>` key; an older swarm wrote one for it.
   OpenUsage reads the provider family as the text before the first `@`.
-- `displayName` is the provider name, with the account name in parentheses when it is not the CLI's own login.
+- `displayName` is the provider name, with the account name in parentheses.
 - `fetchedAt` is the newest `as_of_seconds` of the account, and `expiresAt` is 300 seconds later.
 - `stale` is true when a meter of the account is `stale`. OpenUsage itself means "`expiresAt` has
   passed"; a `stale` meter in swarm is older than 300 seconds, so the two agree.

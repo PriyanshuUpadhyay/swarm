@@ -24,7 +24,8 @@ fn refresh_name(provider: Provider) -> Option<&'static str> {
 }
 
 /// Asks Orca to read `provider`'s usage again, and returns Orca's account list after that read.
-/// For Claude and Codex Orca reads every account it manages; for AGY only the active one.
+/// For Claude and Codex Orca reads every account it manages, though its reply waits only so long
+/// for the idle Claude ones; for AGY it waits for the active account alone.
 pub fn refresh(provider: Provider, deadline: Instant) -> Result<Snapshot, String> {
     let name = refresh_name(provider).ok_or("Orca keeps no usage for this provider")?;
     call(
@@ -39,24 +40,28 @@ pub fn current(deadline: Instant) -> Result<Snapshot, String> {
     call(&user_data(), json!({"refreshUsage": false}), deadline)
 }
 
+/// Orca's runtime file. Orca writes it for its user only; one that others can change could name
+/// their socket.
+fn runtime(user_data: &Path) -> Result<Value, String> {
+    let path = user_data.join(RUNTIME_FILE);
+    let mode = std::fs::metadata(&path)
+        .map_err(|_| "Orca is not running; it has no runtime file")?
+        .permissions()
+        .mode();
+    if mode & 0o022 != 0 {
+        return Err("Orca's runtime file is writable by other users".into());
+    }
+
+    std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| "Orca's runtime file is not JSON".into())
+}
+
 /// One `accounts.list` call on Orca's socket: a JSON line with the token, then lines until the
 /// reply with this request's id. Orca sends `_keepalive` lines while it works.
 fn call(user_data: &Path, params: Value, deadline: Instant) -> Result<Snapshot, String> {
-    let path = user_data.join(RUNTIME_FILE);
-    // Orca writes the file for its user only; one others can change could name their socket.
-    let private = std::fs::metadata(&path)
-        .map_err(|_| "Orca is not running; it has no runtime file")?
-        .permissions()
-        .mode()
-        & 0o022
-        == 0;
-    if !private {
-        return Err("Orca's runtime file is writable by other users".into());
-    }
-    let runtime: Value = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .ok_or("Orca's runtime file is not JSON")?;
+    let runtime = runtime(user_data)?;
     let endpoint = runtime["transports"]
         .as_array()
         .into_iter()
@@ -73,6 +78,7 @@ fn call(user_data: &Path, params: Value, deadline: Instant) -> Result<Snapshot, 
             .filter(|left| !left.is_zero())
             .ok_or_else(|| "Orca did not finish the usage refresh in time".to_string())
     };
+
     stream.set_write_timeout(Some(left()?)).ok();
     let id = uuid::Uuid::now_v7().to_string();
     let request =
@@ -91,34 +97,41 @@ fn call(user_data: &Path, params: Value, deadline: Instant) -> Result<Snapshot, 
         if read == 0 {
             return Err("Orca closed its socket before it answered".into());
         }
+
         if line.trim().is_empty() {
             continue;
         }
         let frame: Value =
             serde_json::from_str(line.trim()).map_err(|_| "Orca's reply is not JSON")?;
-        if frame.get("_keepalive").is_some() {
-            continue;
+        if frame.get("_keepalive").is_none() {
+            return answer(&frame, &id, &runtime["runtimeId"]);
         }
-        if frame["id"].as_str() != Some(id.as_str()) {
-            return Err("Orca's reply is for another request".into());
-        }
-        if frame["_meta"]["runtimeId"]
-            .as_str()
-            .is_some_and(|served| Some(served) != runtime["runtimeId"].as_str())
-        {
-            return Err("Orca restarted during the usage refresh".into());
-        }
-        if frame["ok"] != true || !frame["result"].is_object() {
-            let error = text(&frame["error"]["message"]).unwrap_or_else(|| "no reason".into());
-            return Err(format!("Orca refused the usage refresh: {error}"));
-        }
-        return Ok(Snapshot(json!({"ok": true, "result": frame["result"]})));
     }
+}
+
+/// The account list in Orca's reply `frame` to request `id`, or why it is not one.
+fn answer(frame: &Value, id: &str, runtime_id: &Value) -> Result<Snapshot, String> {
+    if frame["id"].as_str() != Some(id) {
+        return Err("Orca's reply is for another request".into());
+    }
+    if frame["_meta"]["runtimeId"]
+        .as_str()
+        .is_some_and(|served| Some(served) != runtime_id.as_str())
+    {
+        return Err("Orca restarted during the usage refresh".into());
+    }
+
+    if frame["ok"] != true || !frame["result"].is_object() {
+        let error = text(&frame["error"]["message"]).unwrap_or_else(|| "no reason".into());
+        return Err(format!("Orca refused the usage refresh: {error}"));
+    }
+    Ok(Snapshot(json!({"ok": true, "result": frame["result"]})))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profiles::native::deadline;
     use std::os::unix::net::UnixListener;
 
     /// A stand-in Orca in a new folder: its runtime file, and a socket that answers one request
@@ -150,10 +163,6 @@ mod tests {
         (dir, server)
     }
 
-    fn soon() -> Instant {
-        Instant::now() + std::time::Duration::from_secs(10)
-    }
-
     #[test]
     fn a_refresh_sends_the_token_and_provider_and_takes_the_reply_after_a_keepalive() {
         let (dir, server) = orca("ok", |request| {
@@ -164,7 +173,7 @@ mod tests {
         let snapshot = call(
             &dir,
             json!({"refreshUsage": false, "refreshProvider": "claude"}),
-            soon(),
+            deadline(10),
         )
         .unwrap();
         let request = server.join().unwrap();
@@ -182,16 +191,16 @@ mod tests {
             "no",
             |request| json!({"id": request["id"], "ok": false, "error": {"message": "not allowed"}}),
         );
-        let error = call(&dir, json!({}), soon()).unwrap_err();
-        server.join().unwrap();
+        let error = call(&dir, json!({}), deadline(10)).unwrap_err();
         assert_eq!(error, "Orca refused the usage refresh: not allowed");
+        server.join().unwrap();
 
         let (dir, server) = orca(
             "r2",
             |request| json!({"id": request["id"], "ok": true, "_meta": {"runtimeId": "r2"}, "result": {}}),
         );
-        let error = call(&dir, json!({}), soon()).unwrap_err();
-        server.join().unwrap();
+        let error = call(&dir, json!({}), deadline(10)).unwrap_err();
         assert_eq!(error, "Orca restarted during the usage refresh");
+        server.join().unwrap();
     }
 }

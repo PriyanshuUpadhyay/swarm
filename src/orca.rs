@@ -16,7 +16,7 @@ pub const RATE_LIMIT_SOURCE: &str = "orca_rate_limits";
 /// The name of a provider CLI's own home, which Orca calls the system default.
 pub const SYSTEM: &str = "system";
 /// The last second of year 9999, as for every other reset time.
-const MAX_RESET_SECONDS: i64 = 253_402_300_799;
+pub(crate) const MAX_RESET_SECONDS: i64 = 253_402_300_799;
 
 /// The Orca CLI: `SWARM_ORCA_CMD` (tests), the one Orca names for its own terminals, `orca` on
 /// PATH, else the copy inside the app.
@@ -232,27 +232,48 @@ fn account_name(email: Option<&str>, id: &str, taken: &mut BTreeSet<String>) -> 
     name
 }
 
-fn agy_meter(name: &str, active: bool) -> UsageMeter {
-    let mut meter = UsageMeter {
-        provider: Provider::Agy.into(),
-        account: Some(name.into()),
-        label: name.into(),
-        window: None,
-        window_minutes: None,
-        used_pct: None,
-        reset_time_seconds: None,
-        state: "failed".into(),
-        source: Some(RATE_LIMIT_SOURCE.into()),
-        reason: None,
-        reason_code: None,
-        as_of_seconds: None,
-        reset_credits: None,
-        plan: None,
-        email: None,
-        active,
+/// When Orca took a reading (`updatedAt`), in seconds. A time ahead of this clock counts as now.
+pub(crate) fn read_at(limits: &Value, now: i64) -> Option<i64> {
+    limits["updatedAt"].as_i64().map(|ms| (ms / 1000).min(now))
+}
+
+/// A window's percent used and its reset in seconds (None when Orca has no reset time), or None
+/// when either is out of range.
+pub(crate) fn window_reading(value: &Value) -> Option<(i64, Option<i64>)> {
+    let used = value["usedPercent"]
+        .as_f64()
+        .filter(|used| (0.0..=100.0).contains(used))?;
+    let reset = match &value["resetsAt"] {
+        Value::Null => None,
+        ms => Some(
+            ms.as_i64()
+                .map(|ms| ms / 1000)
+                .filter(|reset| (1..=MAX_RESET_SECONDS).contains(reset))?,
+        ),
     };
-    meter.set_reason(ReasonCode::ReadFailed, Some("AGY usage window is invalid"));
-    meter
+    Some((used.round() as i64, reset))
+}
+
+/// Puts a window's numbers, read `at`, on its meter: `fresh` for `MAX_AGE_SECONDS` after Orca took
+/// them, else `stale`. When Orca's last read failed with `error`, it kept these from the read
+/// before, so they are `stale` with that error.
+pub(crate) fn set_reading(
+    meter: &mut UsageMeter,
+    (used, reset): (i64, Option<i64>),
+    at: Option<i64>,
+    now: i64,
+    error: Option<&str>,
+) {
+    let fresh = at.is_some_and(|at| now - at <= crate::usage::MAX_AGE_SECONDS) && error.is_none();
+    meter.used_pct = Some(used);
+    meter.reset_time_seconds = reset;
+    meter.as_of_seconds = at;
+    meter.state = if fresh { "fresh" } else { "stale" }.into();
+
+    meter.clear_reason();
+    if let Some(error) = error {
+        meter.set_reason(ReasonCode::OrcaRateLimitError, Some(error));
+    }
 }
 
 /// AGY usage, one meter per Orca AGY account and limit (`rateLimits.antigravityAccounts`). A
@@ -271,6 +292,7 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
         let buckets = limits["buckets"]
             .as_array()
             .filter(|buckets| !buckets.is_empty());
+
         let failure = text(&limits["error"])
             .or_else(|| (limits["status"] != "ok").then(|| "Orca could not read AGY usage".into()))
             .or_else(|| {
@@ -279,24 +301,20 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
                     .then(|| "Orca has no AGY usage window".into())
             });
         // With no buckets the account gets one failed meter; with buckets, Orca's error marks
-        // their numbers stale, as a failed Claude or Codex read keeps its last numbers.
+        // their numbers stale.
         if let (Some(error), None) = (&failure, buckets) {
-            let mut meter = agy_meter(&name, active);
-            meter.email = email.clone();
+            let mut meter = UsageMeter::unread(Provider::Agy, &name, email.clone(), active);
             meter.set_reason(ReasonCode::OrcaRateLimitError, Some(error));
             meters.push(meter);
             continue;
         }
-        let as_of = limits["updatedAt"].as_i64().map(|ms| ms / 1000);
-        let fresh = as_of.is_some_and(|at| at <= now && now - at <= crate::usage::MAX_AGE_SECONDS);
+
+        let at = read_at(limits, now);
         for bucket in buckets.into_iter().flatten() {
-            let mut meter = agy_meter(&name, active);
-            meter.email = email.clone();
-            meter.label =
-                crate::usage::agy_group_label(&text(&bucket["group"]).unwrap_or_default());
+            let label = crate::usage::agy_group_label(&text(&bucket["group"]).unwrap_or_default());
             // One row per account and quota group, so the HUD and the OpenUsage export keep the
             // Gemini and the Claude & GPT limits apart.
-            let group: String = match meter.label.as_str() {
+            let group: String = match label.as_str() {
                 "Gemini" => "gemini".into(),
                 "Claude & GPT" => "claude-gpt".into(),
                 other => other
@@ -305,52 +323,22 @@ pub fn agy_meters(snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
                     .filter(char::is_ascii_alphanumeric)
                     .collect(),
             };
-            meter.account = Some(format!("{name}-{group}"));
+
+            let account = format!("{name}-{group}");
+            let mut meter = UsageMeter::unread(Provider::Agy, &account, email.clone(), active);
+            meter.label = label;
             meter.window = text(&bucket["id"]);
             meter.window_minutes = bucket["windowMinutes"]
                 .as_i64()
                 .filter(|minutes| *minutes > 0);
-            let used = bucket["usedPercent"]
-                .as_f64()
-                .filter(|used| used.is_finite() && (0.0..=100.0).contains(used))
-                .map(|used| used.round() as i64);
-            let reset = match &bucket["resetsAt"] {
-                Value::Null => Some(None),
-                value => value
-                    .as_i64()
-                    .map(|ms| ms / 1000)
-                    .filter(|seconds| (1..=MAX_RESET_SECONDS).contains(seconds))
-                    .map(Some),
-            };
-            if let (Some(used), Some(reset), Some(_)) = (used, reset, &meter.window) {
-                meter.used_pct = Some(used);
-                meter.reset_time_seconds = reset;
-                meter.as_of_seconds = as_of;
-                meter.state = if fresh { "fresh" } else { "stale" }.into();
-                meter.clear_reason();
-                if let Some(error) = &failure {
-                    meter.state = "stale".into();
-                    meter.set_reason(ReasonCode::OrcaRateLimitError, Some(error));
-                }
+            if let (Some(reading), Some(_)) = (window_reading(bucket), &meter.window) {
+                set_reading(&mut meter, reading, at, now, failure.as_deref());
             }
             meters.push(meter);
         }
     }
-    meters
-}
 
-/// AGY usage from a snapshot read, or one `failed` meter when Orca did not answer.
-pub fn agy_usage(snapshot: Result<&Snapshot, &String>, now: i64) -> Vec<UsageMeter> {
-    match snapshot {
-        Ok(snapshot) => agy_meters(snapshot, now),
-        Err(error) => {
-            let mut meter = agy_meter("agy", false);
-            meter.account = None;
-            meter.label = Provider::Agy.to_string();
-            meter.set_reason(ReasonCode::ReadFailed, Some(error));
-            vec![meter]
-        }
-    }
+    meters
 }
 
 /// `swarm working --json` (`swarm.working.v2`) from `orca worktree ps --json`; an empty snapshot

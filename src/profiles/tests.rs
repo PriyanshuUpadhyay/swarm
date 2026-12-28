@@ -255,3 +255,34 @@ fn auto_never_picks_a_free_plan_account() {
         Ok(None)
     );
 }
+
+#[test]
+fn an_account_with_no_reading_takes_the_one_of_the_twin_it_replaced() {
+    let mut list = empty_accounts(Provider::Claude);
+    list.accounts
+        .push(account("ana", AuthState::SignedIn, "missing", None));
+    list.twins.insert("ana-2".into(), "ana".into());
+    let meter = |name: &str, used: Option<i64>| {
+        let mut meter = UsageMeter::unread(Provider::Claude, name, None, false);
+        if used.is_some() {
+            (meter.used_pct, meter.state) = (used, "fresh".into());
+        }
+        meter
+    };
+
+    apply_usage(&mut list, &[meter("ana", None), meter("ana-2", Some(3))]);
+    assert_eq!(
+        (
+            list.accounts[0].usage_state.as_str(),
+            list.accounts[0].remaining_pct
+        ),
+        ("fresh", Some(97))
+    );
+
+    // Its own reading wins.
+    apply_usage(
+        &mut list,
+        &[meter("ana", Some(40)), meter("ana-2", Some(3))],
+    );
+    assert_eq!(list.accounts[0].remaining_pct, Some(60));
+}

@@ -148,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func reposition() {
         // No screen at all (lid closed, no display): keep the old frame until one returns.
         guard let screen = notchScreen() else { return }
+        model.screenWidth = screen.frame.width
         let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
         if screen.safeAreaInsets.top > 0 {
             let left = screen.auxiliaryTopLeftArea?.width ?? 0

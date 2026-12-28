@@ -222,6 +222,11 @@ impl Provider {
         !matches!(self, Provider::Agy | Provider::Pi)
     }
 
+    /// Orca reads the usage of every provider here but pi (ADR 0191).
+    pub fn has_usage(self) -> bool {
+        !matches!(self, Provider::Pi)
+    }
+
     /// The CLI whose accounts a launch on `model` uses. pi's claude-bridge starts `claude` with
     /// pi's environment, so a Claude account applies to it. pi's openai-codex reads the Codex
     /// account that `PI_CODEX_HOME` names (`pi_codex_env`).
@@ -392,32 +397,6 @@ impl Provider {
     }
 }
 
-/// The default uses the native Keychain item; existing named homes keep their legacy item.
-pub fn secure_storage_dir(home: &str, name: &str) -> Option<String> {
-    // The CLI's own home keeps its login under the plain Keychain service.
-    if matches!(name, "default" | crate::orca::SYSTEM) {
-        return None;
-    }
-    // An Orca Claude account is its own home: Keychain service `Claude Code-credentials-` and the
-    // first 8 hex digits of the home's SHA-256.
-    if name == "current"
-        || std::path::Path::new(home).starts_with(crate::orca::user_data().join("claude-profiles"))
-        || crate::paths::root_dir().is_ok_and(|root| {
-            let root = std::fs::canonicalize(&root).unwrap_or(root);
-            std::path::Path::new(home)
-                .starts_with(crate::accounts::accounts_dir(&root, Provider::Claude))
-        })
-    {
-        return Some(home.into());
-    }
-    Some(
-        std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-            .join(format!(".claude-{name}"))
-            .to_string_lossy()
-            .into_owned(),
-    )
-}
-
 pub fn info_list() -> InfoList {
     InfoList {
         providers: Provider::ALL.into_iter().map(Provider::info).collect(),
@@ -582,5 +561,7 @@ fn pi_models(output: &str) -> Vec<Model> {
         .collect()
 }
 
+mod claude_storage;
+pub use claude_storage::{claude_keychain_service, secure_storage_dir};
 #[cfg(test)]
 mod tests;

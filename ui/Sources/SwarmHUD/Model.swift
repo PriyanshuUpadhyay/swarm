@@ -12,7 +12,7 @@ final class UsageModel {
             updateWings()
         }
     }
-    /// The open card's email column, as wide as the longest email.
+    /// As wide as the longest email; `card` narrows it on a small screen.
     private(set) var nameColumn = Layout.minNameColumn
     var history: [HistorySample] = [] { didSet { updateWings() } }
     /// Orca's working and waiting agents per provider, from `swarm working --json` (ADR 0190);
@@ -53,6 +53,8 @@ final class UsageModel {
     /// A fixed mascot turn for `--snapshot`; nil takes turns every 10 minutes.
     var fixedMascot: Int?
     var notch = CGSize(width: 200, height: Layout.minNotch)
+    /// The width of the screen the HUD is on, which the open card must fit.
+    var screenWidth = CGFloat.infinity
     /// Set by the app delegate: opens the card for the keyboard or a VoiceOver action.
     @ObservationIgnored var toggleFromKeyboard: (() -> Void)?
     /// Set by the app delegate: closes the card at once, after a click.
@@ -92,8 +94,8 @@ final class UsageModel {
         wingsChanged?()
     }
 
-    /// The cached read, which also takes Orca's newer readings (`docs/usage-format.md`): no provider
-    /// call, so it may run as often as the HUD likes.
+    /// Reads what Orca has (`docs/usage-format.md`), with no refresh, so it may run as often as the
+    /// HUD likes.
     func read() {
         guard !reading else { readQueued = true; return }
         reading = true
@@ -177,6 +179,7 @@ final class UsageModel {
         guard !refreshing else { return }
         refreshing = true
         refreshError = nil
+
         let swarm = swarm
         Task {
             let result = await offPool { run(swarm, ["usage", "--refresh", "--json"], timeout: 30) }

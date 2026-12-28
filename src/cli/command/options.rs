@@ -484,7 +484,8 @@ pub(super) fn parse_account_provider(name: &str) -> std::result::Result<Provider
 
 pub(super) fn parse_usage_provider(name: &str) -> std::result::Result<Provider, String> {
     let provider = name.parse::<Provider>()?;
-    matches!(provider, Provider::Claude | Provider::Codex | Provider::Agy)
+    provider
+        .has_usage()
         .then_some(provider)
         .ok_or_else(|| "requires claude, codex, or agy".into())
 }

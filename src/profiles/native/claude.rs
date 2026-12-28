@@ -19,7 +19,7 @@ pub(super) fn claude_identity(
         Some(false) => AuthState::SignedOut,
         None => return Err("Claude identity is unavailable".into()),
     };
-    let service = crate::usage::claude_keychain_service(
+    let service = crate::providers::claude_keychain_service(
         crate::providers::secure_storage_dir(home, name).as_deref(),
     );
     let security = std::env::var("SWARM_SECURITY_CMD").unwrap_or_else(|_| "security".into());
