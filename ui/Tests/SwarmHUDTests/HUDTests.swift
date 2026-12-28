@@ -54,14 +54,18 @@ import Testing
     #expect(pets.first?.name == "p00" && pets.last?.name == "p15")
 }
 
-@MainActor @Test func theOpenCardFitsANarrowScreenAndTheEmailColumnGivesWayFirst() {
-    let wide = Layout.card(kinds: 3, nameColumn: 240, screen: 1512)
-    #expect(wide == (width: Layout.openWidth, nameColumn: 240))
+@MainActor @Test func theOpenCardShowsEmailsInFullUntilTheScreenRunsOut() {
+    func card(_ kinds: Int, _ name: CGFloat, screen: CGFloat) -> (width: CGFloat, nameColumn: CGFloat) {
+        Layout.card(kinds: kinds, nameColumn: name, notch: 200, screen: screen)
+    }
+    // A 41-character email in a three-column card, on a 14-inch MacBook.
+    #expect(card(3, 314, screen: 1512).nameColumn == 314)
 
-    // A 14-inch MacBook set to "Larger Text".
-    let narrow = Layout.card(kinds: 3, nameColumn: 240, screen: 1147)
-    #expect(narrow == (width: 1131, nameColumn: Layout.minNameColumn))
+    // The header holds the same email left of the camera.
+    let small = card(2, 230, screen: 1512)
+    #expect((small.width - 200) / 2 - Layout.inset >= Layout.answerLead + 230)
 
-    // A card that fits already keeps its columns.
-    #expect(Layout.card(kinds: 2, nameColumn: 240, screen: 1147).nameColumn == 240)
+    // Set to "Larger Text", the card fits the screen and the email column gives way.
+    let narrow = card(3, 314, screen: 1147)
+    #expect(narrow.width == 1147 - 2 * Layout.screenMargin && narrow.nameColumn < 314)
 }

@@ -115,7 +115,7 @@ impl Account {
     }
 }
 
-fn is_free(plan: Option<&str>) -> bool {
+pub(crate) fn is_free(plan: Option<&str>) -> bool {
     plan == Some("free")
 }
 
@@ -204,6 +204,7 @@ fn apply_usage_for_model(list: &mut AccountList, meters: &[UsageMeter], model: O
         if account.usage_state == "no_source" {
             continue;
         }
+
         let rows_of = |name: &str| -> Vec<&UsageMeter> {
             meters
                 .iter()

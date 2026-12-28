@@ -346,7 +346,7 @@ pub(crate) struct AccountPickArgs {
 pub(crate) struct UsageArgs {
     #[arg(long, required_unless_present = "format", conflicts_with = "format")]
     json: bool,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "format")]
     pub(super) refresh: bool,
     #[arg(long, requires = "refresh", value_parser = parse_usage_provider)]
     pub(super) provider: Option<Provider>,

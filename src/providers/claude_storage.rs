@@ -23,6 +23,7 @@ pub fn secure_storage_dir(home: &str, name: &str) -> Option<String> {
     if matches!(name, "default" | crate::orca::SYSTEM) {
         return None;
     }
+
     // An Orca Claude account is its own home: Keychain service `Claude Code-credentials-` and the
     // first 8 hex digits of the home's SHA-256.
     if name == "current"
@@ -35,6 +36,7 @@ pub fn secure_storage_dir(home: &str, name: &str) -> Option<String> {
     {
         return Some(home.into());
     }
+
     Some(
         std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
             .join(format!(".claude-{name}"))

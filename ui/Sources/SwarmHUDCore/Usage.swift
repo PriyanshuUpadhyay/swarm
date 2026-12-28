@@ -160,6 +160,8 @@ public struct UsageAccount: Equatable, Identifiable, Sendable {
     /// Why the account has no reading, such as Orca's "Sign in again to use this account."; nil
     /// when it has one.
     public let problem: String?
+    /// Why Orca could not read it again, when its windows are from an earlier read.
+    public var readError: String? = nil
     /// Codex only; nil when the reader gave none.
     public var resetCredits: ResetCredits? = nil
     /// The plan, such as `max_20x` or `pro`; nil when the reader gave none.
@@ -186,6 +188,9 @@ public struct UsageAccount: Equatable, Identifiable, Sendable {
     }
 }
 
+/// The providers the HUD can draw, in the card's order.
+let knownProviders = ["claude", "codex", "agy"]
+
 /// The problem of an account with no reading.
 public let noReading = "No reading"
 
@@ -202,13 +207,15 @@ public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
     var order: [String] = []
     var grouped: [String: [UsageMeter]] = [:]
     // Only the providers the HUD can draw; a new provider shows once it has a mark.
-    for meter in meters where meter.state != "no_source" && ["claude", "codex", "agy"].contains(meter.provider) {
+    for meter in meters where meter.state != "no_source" && knownProviders.contains(meter.provider) {
         let key = "\(meter.provider)/\(meter.account ?? meter.label)"
         if grouped[key] == nil { order.append(key) }
         grouped[key, default: []].append(meter)
     }
+
     return order.map { key in
         let group = grouped[key]!
+
         var byKind: [WindowKind: UsageWindow] = [:]
         for meter in group {
             guard let window = meter.window, let pct = meter.usedPct,
@@ -223,13 +230,17 @@ public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
             // Two Codex limits of one length share a column; the fuller one is the one to watch.
             if reading.usedPct > byKind[kind]?.usedPct ?? -1 { byKind[kind] = reading }
         }
+
         let windows = byKind.values.sorted { $0.kind.order < $1.kind.order }
         let first = group[0]
+        let reason = group.compactMap(\.reason).first
+
         return UsageAccount(
             provider: first.provider,
             name: first.account ?? first.label,
             windows: windows,
-            problem: windows.isEmpty ? (group.compactMap(\.reason).first ?? otherLimit(group) ?? noReading) : nil,
+            problem: windows.isEmpty ? (reason ?? otherLimit(group) ?? noReading) : nil,
+            readError: windows.isEmpty ? nil : reason,
             resetCredits: group.lazy.compactMap(\.resetCredits).first,
             plan: group.lazy.compactMap(\.plan).first,
             active: group.contains { $0.active == true },
@@ -271,7 +282,7 @@ public struct Ledger: Equatable, Sendable {
 }
 
 public func ledger(_ accounts: [UsageAccount]) -> Ledger {
-    var providers = ["claude", "codex", "agy"]
+    var providers = knownProviders
     for account in accounts where !providers.contains(account.provider) { providers.append(account.provider) }
     let blocks = providers.compactMap { provider -> LedgerBlock? in
         let rows = accounts.filter { $0.provider == provider && !$0.windows.isEmpty }

@@ -8,7 +8,7 @@ use crate::providers::Provider;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 /// The `source` of a meter read from Orca's rate limits (`docs/usage-format.md`).
@@ -83,15 +83,25 @@ impl Snapshot {
 #[cfg(test)]
 pub(crate) const ACCOUNTS_FIXTURE: &str = include_str!("../tests/fixtures/orca/accounts.json");
 
-/// The account list, read once per process: a usage read needs it for Claude, Codex and AGY,
-/// and Orca can take seconds to answer while its app starts.
+/// How long one answer of Orca serves a process: one command reads it several times, and `swarm
+/// serve` runs for days.
+const SNAPSHOT_SECONDS: u64 = 10;
+
+/// The account list, read again when the last answer, or the last failure, is over
+/// `SNAPSHOT_SECONDS` old. Orca can take seconds to answer while its app starts.
 pub fn snapshot(deadline: Instant) -> Result<Snapshot, String> {
-    static SNAPSHOT: OnceLock<Result<Snapshot, String>> = OnceLock::new();
-    SNAPSHOT
-        .get_or_init(|| {
-            read_json(&orca_bin(), &["account", "list", "--json"], deadline).map(Snapshot)
-        })
-        .clone()
+    type Answer = (Instant, Result<Snapshot, String>);
+    static LAST: Mutex<Option<Answer>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, answer)) = &*last
+        && at.elapsed().as_secs() < SNAPSHOT_SECONDS
+    {
+        return answer.clone();
+    }
+
+    let answer = read_json(&orca_bin(), &["account", "list", "--json"], deadline).map(Snapshot);
+    *last = Some((Instant::now(), answer.clone()));
+    answer
 }
 
 /// One Claude or Codex account Orca manages, or the CLI's own home (`system`).
@@ -101,6 +111,8 @@ pub struct OrcaAccount {
     pub id: String,
     pub name: String,
     pub email: Option<String>,
+    /// The Claude organization or the ChatGPT workspace: with the email, it names one login.
+    pub organization: Option<String>,
     pub home: PathBuf,
     /// Orca starts this provider's next agent on this account.
     pub active: bool,
@@ -134,33 +146,42 @@ fn accounts_in(
             let system = text(&section["systemDefaultEmail"]).map(|email| {
                 let path = text(&section["systemDefaultHome"])
                     .map_or_else(|| home.join(".claude"), PathBuf::from);
-                (Some(email), path)
+                (
+                    Some(email),
+                    text(&section["systemDefaultOrganizationUuid"]),
+                    path,
+                )
             });
             (section, system)
         }
         Provider::Codex => {
             let section = &snapshot.result()["codex"];
             let default = &section["systemDefault"];
-            let system = (default["hasAuth"] == true)
-                .then(|| (text(&default["email"]), home.join(".codex")));
+            let system = (default["hasAuth"] == true).then(|| {
+                let workspace = text(&default["providerAccountId"]);
+                (text(&default["email"]), workspace, home.join(".codex"))
+            });
             (section, system)
         }
         Provider::Agy | Provider::Pi => return Vec::new(),
     };
+
     let active = text(&section["activeAccountId"]);
     let mut taken = BTreeSet::from([SYSTEM.to_string()]);
     let mut list = Vec::new();
-    if let Some((email, path)) = system {
+    if let Some((email, organization, path)) = system {
         list.push(OrcaAccount {
             provider,
             id: SYSTEM.into(),
             name: SYSTEM.into(),
             email,
+            organization,
             home: path,
             active: active.is_none(),
             system: true,
         });
     }
+
     for entry in section["accounts"].as_array().into_iter().flatten() {
         let Some(id) = text(&entry["id"]) else {
             continue;
@@ -176,6 +197,7 @@ fn accounts_in(
         let Some(path) = path else {
             continue;
         };
+
         let email = text(&entry["email"]);
         list.push(OrcaAccount {
             provider,
@@ -183,6 +205,8 @@ fn accounts_in(
             active: active.as_deref() == Some(id.as_str()),
             id,
             email,
+            organization: text(&entry["organizationUuid"])
+                .or_else(|| text(&entry["providerAccountId"])),
             home: path,
             system: false,
         });

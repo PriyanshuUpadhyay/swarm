@@ -27,7 +27,7 @@ square marks the account Orca uses next, one line at the top says how old the re
 the refresh key asks Orca to read every provider again (`swarm usage --refresh --json`). Every
 number is Orca's; an account Orca could not read shows Orca's reason on one line at the bottom. A Codex account shows its usage limit resets under its email;
 past the 660 pt cap the rows scroll. Numbers, headings and tags are set in Silkscreen, kept in the
-binary by `python3 -I Tools/embed-font.py <Silkscreen-Regular.ttf>`; `Fonts/OFL-Silkscreen.txt` is its
+binary by SwiftPM (`embedInCode` in `Package.swift`); `Fonts/OFL-Silkscreen.txt` is its
 licence, which `make package` appends to `libexec/NOTICE`. Swarm's own mascot, its
 bee, 17 open-licence guests and any pets installed for Codex (`$CODEX_HOME/pets`, by default
 `~/.codex/pets`, read once at launch) take turns every 10 minutes. `python3 -I Tools/mascots.py`

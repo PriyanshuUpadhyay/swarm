@@ -222,9 +222,18 @@ impl Provider {
         !matches!(self, Provider::Agy | Provider::Pi)
     }
 
-    /// Orca reads the usage of every provider here but pi (ADR 0191).
+    /// Orca's name for the provider in a usage refresh (ADR 0191); None when it reads no usage of it.
+    pub fn orca_usage_name(self) -> Option<&'static str> {
+        match self {
+            Provider::Claude => Some("claude"),
+            Provider::Codex => Some("codex"),
+            Provider::Agy => Some("antigravity"),
+            Provider::Pi => None,
+        }
+    }
+
     pub fn has_usage(self) -> bool {
-        !matches!(self, Provider::Pi)
+        self.orca_usage_name().is_some()
     }
 
     /// The CLI whose accounts a launch on `model` uses. pi's claude-bridge starts `claude` with

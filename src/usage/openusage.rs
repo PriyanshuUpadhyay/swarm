@@ -91,13 +91,11 @@ fn openusage_resource(meter: &UsageMeter) -> Option<&'static str> {
         (Provider::Claude, "7d") => Some("weekly"),
         (Provider::Claude, "fb") => Some("fable"),
         // Only the main Codex limit; another limit id, such as `review`, has no OpenUsage key.
-        (Provider::Codex, "primary" | "secondary" | "codex:primary" | "codex:secondary") => {
-            match meter.window_minutes? {
-                300 => Some("session"),
-                10080 => Some("weekly"),
-                _ => None,
-            }
-        }
+        (Provider::Codex, "codex:primary" | "codex:secondary") => match meter.window_minutes? {
+            300 => Some("session"),
+            10080 => Some("weekly"),
+            _ => None,
+        },
         (Provider::Agy, _) => match meter.window_minutes? {
             300 => Some("session"),
             10080 => Some("weekly"),

@@ -102,7 +102,7 @@ impl UsageMeter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasonCode {
-    /// The CLI renews the token when a chat starts, so Auto may still pick the account.
+    /// This one, the next three and `NoSource` come from an older swarm; `v1` keeps its codes.
     TokenExpired,
     ReloginRequired,
     NoCredentials,

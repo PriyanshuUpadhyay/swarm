@@ -36,19 +36,9 @@ impl AgyQuota {
     /// With no current reading of that group, Orca reads the account again once.
     pub fn limiting_window(&mut self, model: &str, deadline: Instant) -> Option<&UsageMeter> {
         let group = Self::group(model)?;
-        let meters = self.meters.get_or_insert_with(|| {
-            active(
-                crate::orca::snapshot(deadline)
-                    .map(|snapshot| crate::orca::agy_meters(&snapshot, now_seconds())),
-            )
-        });
-
-        let current = |meter: &UsageMeter| {
-            meter.state == "fresh"
-                && meter
-                    .reset_time_seconds
-                    .is_none_or(|reset| reset > now_seconds())
-        };
+        let meters = self
+            .meters
+            .get_or_insert_with(|| active(meters_of(crate::orca::snapshot(deadline))));
 
         let mut windows = meters
             .iter()
@@ -59,11 +49,10 @@ impl AgyQuota {
             && (windows.peek().is_none() || windows.any(|meter| !current(meter)))
         {
             self.refreshed = true;
-            let read = crate::orca::refresh(Provider::Agy, deadline)
-                .map(|snapshot| crate::orca::agy_meters(&snapshot, now_seconds()));
-            if read.as_ref().is_ok_and(|read| read.iter().any(current)) {
-                *meters = active(read);
-            }
+            take_current(
+                meters,
+                meters_of(crate::orca::refresh(Provider::Agy, deadline)),
+            );
         }
 
         meters
@@ -73,9 +62,32 @@ impl AgyQuota {
     }
 }
 
+fn meters_of(snapshot: Result<crate::orca::Snapshot, String>) -> Vec<UsageMeter> {
+    snapshot.map_or_else(
+        |_| Vec::new(),
+        |snapshot| crate::orca::agy_meters(&snapshot, now_seconds()),
+    )
+}
+
+/// A fresh reading of a window that has not reset since.
+fn current(meter: &UsageMeter) -> bool {
+    meter.state == "fresh"
+        && meter
+            .reset_time_seconds
+            .is_none_or(|reset| reset > now_seconds())
+}
+
+/// Replaces `meters` with the active account's in `read` when one of those is current, so a failed
+/// refresh of that account keeps the limits it already has.
+fn take_current(meters: &mut Vec<UsageMeter>, read: Vec<UsageMeter>) {
+    let read = active(read);
+    if read.iter().any(current) {
+        *meters = read;
+    }
+}
+
 /// The meters of the AGY account Orca uses next, else every account's when Orca marks none.
-fn active(read: Result<Vec<UsageMeter>, String>) -> Vec<UsageMeter> {
-    let meters = read.unwrap_or_default();
+fn active(meters: Vec<UsageMeter>) -> Vec<UsageMeter> {
     if meters.iter().any(|meter| meter.active) {
         meters.into_iter().filter(|meter| meter.active).collect()
     } else {
@@ -105,11 +117,30 @@ mod tests {
         assert_eq!(AgyQuota::group("other"), None);
 
         let meter = |name: &str, active| UsageMeter::unread(Provider::Agy, name, None, active);
-        let names: Vec<_> = active(Ok(vec![meter("idle", false), meter("next", true)]))
+        let names: Vec<_> = active(vec![meter("idle", false), meter("next", true)])
             .into_iter()
             .map(|meter| meter.label)
             .collect();
         assert_eq!(names, ["next"]);
-        assert_eq!(active(Ok(vec![meter("idle", false)])).len(), 1);
+        assert_eq!(active(vec![meter("idle", false)]).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_refresh_of_the_active_account_keeps_its_limit_whatever_an_idle_one_reads() {
+        let meter = |name: &str, active, used, state: &str| UsageMeter {
+            used_pct: Some(used),
+            state: state.into(),
+            ..UsageMeter::unread(Provider::Agy, name, None, active)
+        };
+        let mut meters = vec![meter("next", true, 100, "fresh")];
+
+        take_current(
+            &mut meters,
+            vec![
+                meter("next", true, 100, "stale"),
+                meter("idle", false, 5, "fresh"),
+            ],
+        );
+        assert_eq!((meters.len(), meters[0].state.as_str()), (1, "fresh"));
     }
 }

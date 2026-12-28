@@ -10,6 +10,7 @@ pub const USAGE_SCHEMA: &str = "swarm.usage.v1";
 mod agy;
 mod openusage;
 mod orca_reads;
+mod twins;
 
 pub use agy::AgyQuota;
 pub(crate) use agy::group_label as agy_group_label;
@@ -88,7 +89,7 @@ fn from_orca(snapshot: &crate::orca::Snapshot, only: Option<Provider>) -> Usage 
     let mut meters = Vec::new();
     for provider in [Provider::Codex, Provider::Claude] {
         if wanted(provider) {
-            meters.extend(orca_reads::shown_meters(provider, snapshot, now));
+            meters.extend(twins::shown_meters(provider, snapshot, now));
         }
     }
     if wanted(Provider::Agy) {
@@ -126,13 +127,13 @@ mod tests {
             meter
         };
 
-        let mut weekly = meter(Provider::Claude, Some("own"), "7d", 10080, 10, "fresh");
+        let mut weekly = meter(Provider::Claude, Some("system"), "7d", 10080, 10, "fresh");
         weekly.reset_time_seconds = Some(1_791_604_800);
         let mut fable = meter(Provider::Claude, Some("work"), "fb", 10080, 100, "stale");
         fable.reset_time_seconds = None;
         let mut codex = meter(
             Provider::Codex,
-            Some("own"),
+            Some("system"),
             "codex:primary",
             300,
             30,
@@ -155,7 +156,7 @@ mod tests {
 
         let usage = Usage {
             meters: vec![
-                meter(Provider::Claude, Some("own"), "5h", 300, 42, "fresh"),
+                meter(Provider::Claude, Some("system"), "5h", 300, 42, "fresh"),
                 weekly,
                 meter(Provider::Claude, Some("work"), "5h", 300, 20, "stale"),
                 fable,
@@ -176,7 +177,7 @@ mod tests {
                 codex,
                 meter(
                     Provider::Codex,
-                    Some("own"),
+                    Some("system"),
                     "review:primary",
                     60,
                     80,
@@ -204,8 +205,8 @@ mod tests {
             "schema": "openusage.limits.v1",
             "generatedAt": "2026-10-03T04:01:40.000Z",
             "providers": {
-                "claude@own": {
-                    "displayName": "Claude (own)",
+                "claude@system": {
+                    "displayName": "Claude (system)",
                     "fetchedAt": "2026-10-03T04:00:00.000Z",
                     "expiresAt": "2026-10-03T04:05:00.000Z",
                     "stale": false,
@@ -224,8 +225,8 @@ mod tests {
                         "fable": with_window(resource(100, None), 604800),
                     },
                 },
-                "codex@own": {
-                    "displayName": "Codex (own)",
+                "codex@system": {
+                    "displayName": "Codex (system)",
                     "fetchedAt": "2026-10-03T04:01:00.000Z",
                     "expiresAt": "2026-10-03T04:06:00.000Z",
                     "stale": false,

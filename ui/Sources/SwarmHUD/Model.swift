@@ -184,12 +184,10 @@ final class UsageModel {
         Task {
             let result = await offPool { run(swarm, ["usage", "--refresh", "--json"], timeout: 30) }
             refreshing = false
-            switch result {
-            case .success: apply(result)
-            case .failure(let error):
-                refreshError = error.text
-                read()
-            }
+            if case .failure(let error) = result { refreshError = error.text }
+            // Not the refresh's own reply: a plain read that began before it ended could still put
+            // older numbers over it. This read runs after that one.
+            read()
         }
     }
 

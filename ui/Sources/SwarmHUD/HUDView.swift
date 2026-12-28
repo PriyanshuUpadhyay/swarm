@@ -66,7 +66,7 @@ enum Layout {
     /// The closed shape's concave top corners.
     static let closedEar: CGFloat = 6
     /// The widest open card; fewer limit kinds and shorter emails make it narrower.
-    static let openWidth: CGFloat = 1240
+    static let openWidth: CGFloat = 1400
     /// The narrowest: the header's two sides still fit beside the camera.
     static let minOpenWidth: CGFloat = 820
     /// About 12 accounts in three blocks fit, then the rows scroll; the panel adds room for the shadow.
@@ -89,9 +89,8 @@ enum Layout {
     static let bottom: CGFloat = 10
     /// The next-pick square.
     static let markColumn: CGFloat = 12
-    /// The email column is as wide as the longest email, between these.
+    /// The email column is as wide as the longest email, and at least this.
     static let minNameColumn: CGFloat = 170
-    static let maxNameColumn: CGFloat = 300
     /// Holds "100%" in the pixel face.
     static let valueColumn: CGFloat = 44
     /// The meter: a cell per 10%, with a gap between cells.
@@ -102,28 +101,36 @@ enum Layout {
     /// A limit column's width when the card is not at its widest: number, USED, meter and the note
     /// ("runs out Sat ~9 PM").
     static let idealCell: CGFloat = 300
+    /// The narrowest that still holds a "back Sun 11:13 AM" tag.
+    static let minCell: CGFloat = 270
     static let gap: CGFloat = 12
     /// Kept free beside the open card on a screen it would fill.
     static let screenMargin: CGFloat = 8
     /// An email in the row's face.
     static let nameFont: CGFloat = 13
 
-    /// Wide enough for the longest shown name up to `maxNameColumn`; a longer email is cut in the
-    /// middle and its tooltip shows it whole.
+    /// Wide enough for the longest shown name. `card` narrows it on a screen with no room, where a
+    /// long email is cut in the middle and its tooltip shows it whole.
     static func nameColumn(_ accounts: [UsageAccount]) -> CGFloat {
         let widest = accounts.map { textWidth($0.shownName, size: nameFont, digits: false, weight: .medium) }.max() ?? 0
-        return min(max(widest + 4, minNameColumn), maxNameColumn)
+        return max(widest + 4, minNameColumn)
     }
 
-    /// The open card's width and its email column. Wide enough for `kinds` columns of `idealCell`
-    /// beside the names, so a card of short emails has no wide empty bar. On a screen too narrow
-    /// for that, the email column gives way first, then the limit columns.
-    static func card(kinds: Int, nameColumn: CGFloat, screen: CGFloat) -> (width: CGFloat, nameColumn: CGFloat) {
-        let table = markColumn + gap + nameColumn + gap + CGFloat(kinds) * idealCell + CGFloat(max(kinds - 1, 0)) * gap
-        let ideal = min(max(2 * inset + 2 * rowPadding + table, minOpenWidth), openWidth)
-        let width = min(ideal, screen - 2 * screenMargin)
+    /// The header's mascot, "USE NEXT" and provider mark, before the email, and its gap to the camera.
+    static let answerLead: CGFloat = 1.6 * openMascot + 100
 
-        return (width, min(nameColumn, max(nameColumn - (ideal - width), minNameColumn)))
+    /// The open card's width and its email column. Wide enough for `kinds` columns of `idealCell`
+    /// beside the names, and for the longest email in the header left of the camera, so a card of
+    /// short emails has no wide empty bar. With less room the limit columns give way to `minCell`,
+    /// then the email column.
+    static func card(kinds: Int, nameColumn: CGFloat, notch: CGFloat, screen: CGFloat) -> (width: CGFloat, nameColumn: CGFloat) {
+        let columns = CGFloat(kinds)
+        let edges = 2 * inset + 2 * rowPadding + markColumn + gap + columns * gap
+        let table = edges + nameColumn + columns * idealCell
+        let header = 2 * (inset + answerLead + nameColumn) + notch
+        let width = min(max(table, header, minOpenWidth), openWidth, screen - 2 * screenMargin)
+
+        return (width, min(nameColumn, max(width - edges - columns * minCell, minNameColumn)))
     }
 
     /// Between the items in a closed wing.
@@ -166,7 +173,7 @@ extension UsageModel {
 
     /// The open card's width and email column on this screen.
     func card(_ table: Ledger) -> (width: CGFloat, nameColumn: CGFloat) {
-        Layout.card(kinds: table.widest, nameColumn: nameColumn, screen: screenWidth)
+        Layout.card(kinds: table.widest, nameColumn: nameColumn, notch: notch.width, screen: screenWidth)
     }
 
     var openSize: CGSize {

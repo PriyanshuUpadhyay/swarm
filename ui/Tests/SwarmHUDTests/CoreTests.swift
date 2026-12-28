@@ -35,10 +35,10 @@ private let fixture = """
     }
 }
 
-@Test func anAccountWithNoReadingShowsOrcasReason() throws {
-    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"work","label":"work","state":"failed","reason":"Sign in again to use this account.","reason_code":"orca_rate_limit_error"}]}"#
+@Test func anAccountWithOldNumbersKeepsWhyOrcaCouldNotReadItAgain() throws {
+    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"work","label":"work","window":"7d","window_minutes":10080,"used_pct":2,"state":"stale","reason":"Claude usage is rate limited right now."}]}"#
     let list = accounts(from: try UsageSnapshot.decode(Data(json.utf8)).meters)
-    #expect(list[0].windows.isEmpty && list[0].problem == "Sign in again to use this account.")
+    #expect(list[0].problem == nil && list[0].readError == "Claude usage is rate limited right now.")
 }
 
 @Test func codexSlotsTakeTheirKindFromTheWindowLength() {

@@ -30,12 +30,13 @@ Orca's.
 - **Data.** Usage comes from Orca's own reads only (`source` `orca_rate_limits`). Swarm no longer
   calls the Claude usage API, the Codex app-server or `agy usage`, and keeps no usage file. The
   accounts are Orca's; the CLI's own home (`system`) has no usage row, though `swarm run --account
-  system` still works. The active account takes Orca's top reading only when Orca names it as the
-  account read. An account Orca has not read says "Not read yet". After a failed read, the windows
-  Orca kept stay as old readings, so one failed read does not take an account out of the automatic
-  pick; with none kept, as for a signed-out account, the account shows Orca's error. Each
-  meter carries `email` and `plan` (Orca's `planType`), additive `swarm.usage.v1` fields. Orca names a free Codex account's 30-day window `session`, so for a
-  `free` plan it is the month, and the card says "30-day limit only".
+  system` still works. An account takes Orca's top reading only when Orca names it as the account
+  read. Accounts of one login (email and organization) show once. An account Orca has not read says
+  "Not read yet". After a failed read, the windows Orca kept stay as old readings, so one failed
+  read does not take an account out of the automatic pick; with none kept, as for a signed-out
+  account, the account shows Orca's error. Each meter carries `email` and `plan` (Orca's
+  `planType`), additive `swarm.usage.v1` fields. Orca names a free Codex account's 30-day window
+  `session`, so for a `free` plan it is the month, and the card says "30-day limit only".
 - **Refresh.** `swarm usage --refresh` asks Orca to read again. Orca's CLI has no refresh, so
   swarm sends `accounts.list` with `refreshProvider` on Orca's local socket, with the token from
   `orca-runtime.json`, as Orca's own app does. This amends ADR 0190's rule that swarm reads Orca

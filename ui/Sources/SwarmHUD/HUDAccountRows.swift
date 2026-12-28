@@ -54,7 +54,7 @@ struct AccountRow: View {
             ForEach(kinds, id: \.self) { kind in
                 if let window = account.windows.first(where: { $0.kind == kind }) {
                     WindowCell(window: window, pace: pace(account: account, window: window, history: history, now: now),
-                               old: oldAge(window), now: now)
+                               old: oldAge(window), readError: account.readError, now: now)
                 } else {
                     // The column is the provider's, so this account may have no such limit.
                     let noLimit = kind == .session && account.hasNoSessionLimit
@@ -122,7 +122,7 @@ struct AccountName: View {
                 Text(account.shownName)
                     .font(.system(size: Layout.nameFont, weight: .medium))
                     .foregroundStyle(Palette.lit)
-                    // The column fits the longest email; only a narrow screen cuts one, in the middle.
+                    // The column fits the longest email; only a card out of room cuts one, in the middle.
                     .lineLimit(1).truncationMode(.middle)
                     .help(account.shownName)
             }
@@ -164,6 +164,8 @@ struct WindowCell: View {
     let pace: Pace?
     /// The reading's age when it is older than 5 minutes.
     let old: String?
+    /// Why Orca could not read it again.
+    let readError: String?
     let now: Date
 
     private var full: Bool { window.usedPct >= 100 }
@@ -178,17 +180,21 @@ struct WindowCell: View {
                 .frame(width: Layout.valueColumn, alignment: .trailing)
             Text("USED").font(Pixel.font(7)).foregroundStyle(Palette.glassDim).fixedSize()
             CellMeter(usedPct: window.usedPct)
-            note
 
             if let old {
-                // The age keeps its number in a narrow cell; the reset time gives way first.
+                // The age loses its words before the note loses its time.
                 ViewThatFits(in: .horizontal) {
-                    ageLabel("read \(old) ago")
-                    ageLabel("\(old) ago")
-                    ageLabel(old)
+                    ForEach(["read \(old) ago", "\(old) ago", old], id: \.self) { age in
+                        HStack(spacing: 6) {
+                            note
+                            ageLabel(age)
+                        }
+                    }
                 }
-                .layoutPriority(1)
+            } else {
+                note
             }
+
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,6 +204,7 @@ struct WindowCell: View {
 
     private func ageLabel(_ text: String) -> some View {
         Text(text).font(.system(size: 11)).foregroundStyle(Palette.stale).lineLimit(1).fixedSize()
+            .help(readError ?? "Orca has not read it again since")
     }
 
     @ViewBuilder private var note: some View {
@@ -235,6 +242,7 @@ struct WindowCell: View {
             parts.append("resets \(clockText(reset, now: now))")
         }
         if let old { parts.append("read \(old) ago") }
+        if let readError { parts.append(readError) }
         return parts.joined(separator: ", ")
     }
 }
@@ -246,7 +254,7 @@ struct CellMeter: View {
 
     var body: some View {
         let cells = Layout.meterCells
-        let lit = min(max((usedPct * cells + 99) / 100, 0), cells)
+        let lit = (usedPct * cells + 99) / 100
 
         Canvas { context, size in
             for index in 0..<cells {

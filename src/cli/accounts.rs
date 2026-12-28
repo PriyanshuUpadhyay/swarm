@@ -449,6 +449,27 @@ mod tests {
     }
 
     #[test]
+    fn routing_ignores_the_unknown_usage_of_the_own_login_beside_an_orca_account() {
+        let left = |list: &AccountList, only: Option<&str>| {
+            super::super::roles::account_states(list, only, None)
+                .unwrap()
+                .iter()
+                .map(|state| state.remaining_pct)
+                .collect::<Vec<_>>()
+        };
+        let mut list = swarm::profiles::empty_accounts(Provider::Claude);
+        list.accounts = vec![
+            account("system", None, AuthState::SignedIn),
+            account("work", Some(1), AuthState::SignedIn),
+        ];
+
+        assert_eq!(left(&list, None), [Some(1)]);
+        assert_eq!(left(&list, Some("system")), [None]);
+        list.accounts.pop();
+        assert_eq!(left(&list, None), [None]);
+    }
+
+    #[test]
     fn auto_refuses_a_free_own_login_and_routing_ignores_free_usage() {
         let mut list = swarm::profiles::empty_accounts(Provider::Codex);
         list.accounts = vec![account("merlin-in", Some(100), AuthState::SignedIn)];

@@ -89,15 +89,7 @@ struct OpenContent: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(best.spoken(now: now))
 
-                        HStack(spacing: 0) {
-                            Text(best.paceText(now: now)).fixedSize()
-                                .foregroundStyle(best.fullest >= 100 ? Palette.signal : Palette.lit)
-                                // The line above already says it to VoiceOver.
-                                .accessibilityHidden(true)
-                            Text(" · " + roomText(best)).foregroundStyle(Palette.glassDim).lineLimit(1).truncationMode(.tail)
-                        }
-                        .font(.system(size: 11.5))
-                        .help(roomText(best))
+                        paceLine(best)
                     } else {
                         // The cause names the fix (for example "swarm not found; set SWARM_BIN").
                         Text(model.readError.map { "\($0) · retries each minute" } ?? "No usage reading")
@@ -123,24 +115,41 @@ struct OpenContent: View {
                     Text(old).foregroundStyle(Palette.stale).monospacedDigit().lineLimit(1)
                 }
 
-                Button { model.refresh() } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        // A quarter turn in one step while Orca is read, as the pack's knob.
-                        .rotationEffect(.degrees(model.canRefresh ? 0 : 90))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(model.canRefresh ? Palette.lit : Palette.glassOff)
-                .disabled(!model.canRefresh)
-                .help(model.refreshError ?? (model.canRefresh ? "Ask Orca to read usage again" : "Orca is reading usage…"))
-                .accessibilityLabel("Refresh usage")
+                refreshKey
             }
             .foregroundStyle(Palette.glassDim)
             .frame(width: wing, alignment: .trailing)
         }
         .font(.system(size: 12, weight: .medium))
+    }
+
+    /// How much the best account has used and when it runs out, then the next choice.
+    private func paceLine(_ best: BestAccount) -> some View {
+        HStack(spacing: 0) {
+            Text(best.paceText(now: now)).fixedSize()
+                .foregroundStyle(best.fullest >= 100 ? Palette.signal : Palette.lit)
+                // The line above already says it to VoiceOver.
+                .accessibilityHidden(true)
+            Text(" · " + roomText(best)).foregroundStyle(Palette.glassDim).lineLimit(1).truncationMode(.tail)
+        }
+        .font(.system(size: 11.5))
+        .help(roomText(best))
+    }
+
+    private var refreshKey: some View {
+        Button { model.refresh() } label: {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 11, weight: .semibold))
+                // A quarter turn in one step while Orca is read, as the pack's knob.
+                .rotationEffect(.degrees(model.canRefresh ? 0 : 90))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(model.canRefresh ? Palette.lit : Palette.glassOff)
+        .disabled(!model.canRefresh)
+        .help(model.refreshError ?? (model.canRefresh ? "Ask Orca to read usage again" : "Orca is reading usage…"))
+        .accessibilityLabel("Refresh usage")
     }
 
     /// The other provider's best account, since a limit on one provider leaves the other free.

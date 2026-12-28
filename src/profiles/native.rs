@@ -234,7 +234,8 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
     list.source = Some("orca".into());
 
     // The accounts are the ones Orca manages (ADR 0190). With no answer from Orca the read fails.
-    let orca = crate::orca::accounts(&crate::orca::snapshot(deadline)?, provider);
+    let snapshot = crate::orca::snapshot(deadline)?;
+    let orca = crate::orca::accounts(&snapshot, provider);
     list.state = "ready".into();
     list.current_home = orca
         .iter()
@@ -337,6 +338,7 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
                 .unwrap_or(i)
         })
         .collect();
+
     let keep: Vec<bool> = stays.iter().enumerate().map(|(i, &j)| i == j).collect();
     list.twins = stays
         .iter()
@@ -442,7 +444,7 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
         });
     }
 
-    let meters = crate::usage::orca_meters(provider, &crate::orca::snapshot(deadline)?);
+    let meters = crate::usage::orca_meters(provider, &snapshot);
     super::apply_usage(&mut list, &meters);
     list.accounts
         .sort_by(|left, right| left.name.cmp(&right.name));

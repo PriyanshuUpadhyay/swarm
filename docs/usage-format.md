@@ -18,18 +18,20 @@ no provider for usage and keeps no usage file.
 
 The accounts are the ones Orca manages (ADR 0190). The CLI's own home (`system`) has no meters. An
 Orca account's name comes from its email: lowercase, `@` becomes `.`, and only `a-z`, `0-9`, `.`,
-`_` and `-` stay; a name that two accounts would share gets `-` and the first characters of the
-Orca account id. Two Orca accounts of one provider with the same email are one account, so only one
-of them has meters: the account Orca uses next, then the one with a fresh reading, then one with
-any reading, then the first. AGY has a row per Orca AGY account and quota group.
+`_` and `-` stay; a name that two accounts would share gets `-` and the first characters of the Orca
+account id. Orca accounts of one provider with the same email and the same organization (for Codex,
+ChatGPT workspace) are one login, so they show once: under the first one's name, as in the account
+list, with the best reading of them, and `active` when Orca uses any of them, or the CLI's own home
+with that login, next. AGY has a row per Orca AGY account and quota group.
 
-The active Claude or Codex account takes Orca's top reading only when Orca names it as the account
-read; each other account takes its reading in Orca's list of idle accounts. An account Orca has not
-read yet has one `missing` meter (`no_cached_usage`). When Orca could not read an account, `reason`
-is Orca's error (`orca_rate_limit_error`): on each window Orca kept from an earlier read, which is
-then `stale`, else on one `failed` meter. Orca keeps no window of a signed-out account. A window that resets later
-than its own length after the reading is `failed`. Orca names a free Codex account's 30-day window
-`session` with a 300-minute length, so for a `free` plan that window has `window_minutes` 43200.
+A Claude or Codex account takes Orca's top reading when Orca names it as the account read, or its
+reading in Orca's list of idle accounts, whichever is newer. An account Orca has not read yet has
+one `missing` meter (`no_cached_usage`). When Orca could not read an account, `reason` is Orca's
+error (`orca_rate_limit_error`): on each window Orca kept from an earlier read, which is then
+`stale`, else on one `failed` meter. Orca keeps no window of a signed-out account. A window that
+resets later than its own length after the reading is `failed`. Orca names a free Codex account's
+30-day window `session` with a 300-minute length, so for a `free` plan that window has
+`window_minutes` 43200.
 
 `swarm usage --json` prints what Orca has. `--refresh` first asks Orca to read again, through Orca's
 local socket, since its CLI has no refresh: with `--provider`, that provider, and its meters only;
@@ -48,7 +50,7 @@ number is.
 | `account` | string or null | The account name. For AGY, the account name, `-`, and the quota group (`gemini` or `claude-gpt`), so each group is its own row. An older swarm also wrote null, for a provider row with no account |
 | `email` | string or null | The sign-in email that Orca names for the account, to show in full. Null when Orca names none, such as a signed-out CLI home. Added in `v1`; an older swarm leaves it out |
 | `label` | string | The name to show: the account name, the AGY quota group (`Gemini`, `Claude & GPT`), else the provider |
-| `active` | boolean | Orca starts the provider's next agent on this account. When two accounts with one email fold into one, the active one is the row that stays. Added in `v1`; an older swarm leaves it out, which reads as false |
+| `active` | boolean | Orca starts the provider's next agent on this account. Added in `v1`; an older swarm leaves it out, which reads as false |
 | `window` | string or null | The window id: `5h`, `7d`, `fb` (Fable week) for Claude; `codex:primary` then `codex:secondary` for Codex, in Orca's order (an older swarm also wrote other limit ids before `:`); bucket id (such as `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) for AGY |
 | `window_minutes` | integer or null | The window length in minutes |
 | `used_pct` | integer or null | Percent used, 0 to 100. Null when there is no reading; never a zero in its place |
@@ -133,7 +135,8 @@ refresh, and prints an `openusage.limits.v1` object: `schema`, `generatedAt`, `p
 - `displayName` is the provider name, with the account name in parentheses.
 - `fetchedAt` is the newest `as_of_seconds` of the account, and `expiresAt` is 300 seconds later.
 - `stale` is true when a meter of the account is `stale`. OpenUsage itself means "`expiresAt` has
-  passed"; a `stale` meter in swarm is older than 300 seconds, so the two agree.
+  passed". After a failed read swarm's `stale` can come sooner, since the numbers are from the read
+  before.
 - Claude `5h` is `session`, `7d` is `weekly`, `fb` is `fable`. The main Codex limit's 300-minute
   window is `session` and its 10080-minute window is `weekly`. AGY's 300-minute window is `session`
   and its 10080-minute window is `weekly`. Another window is left out.
@@ -145,7 +148,7 @@ refresh, and prints an `openusage.limits.v1` object: `schema`, `generatedAt`, `p
 
 | Swarm field | OpenUsage name |
 |---|---|
-| `provider` and `account` | provider key `<provider>` or `<provider>@<account>` |
+| `provider` and `account` | provider key `<provider>@<account>` |
 | `window` | resource key (`session`, `weekly`, `fable`) |
 | `used_pct` | `used`; also `remaining` = 100 - used, `utilization` = used / 100 |
 | `reset_time_seconds` | `resetsAt` |
@@ -156,5 +159,5 @@ refresh, and prints an `openusage.limits.v1` object: `schema`, `generatedAt`, `p
 
 ## Left out
 
-Both formats leave out tokens. The export also leaves out the plan, the home path, the email,
-`env`, the state of each meter, and the reason codes.
+Both formats leave out tokens. The export also leaves out the plan, the home path, the
+email field (a provider key holds the account name, which comes from the email), `env`, the state of each meter, and the reason codes.

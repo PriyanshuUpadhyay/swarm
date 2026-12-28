@@ -6,28 +6,19 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 
 /// Orca's runtime file in its data folder: the socket path, the token and the runtime id.
 const RUNTIME_FILE: &str = "orca-runtime.json";
 /// An account list is tens of kilobytes; more than this is not one.
 const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Orca's name for a provider in `refreshProvider`.
-fn refresh_name(provider: Provider) -> Option<&'static str> {
-    match provider {
-        Provider::Claude => Some("claude"),
-        Provider::Codex => Some("codex"),
-        Provider::Agy => Some("antigravity"),
-        Provider::Pi => None,
-    }
-}
-
 /// Asks Orca to read `provider`'s usage again, and returns Orca's account list after that read.
 /// For Claude and Codex Orca reads every account it manages, though its reply waits only so long
 /// for the idle Claude ones; for AGY it waits for the active account alone.
 pub fn refresh(provider: Provider, deadline: Instant) -> Result<Snapshot, String> {
-    let name = refresh_name(provider).ok_or("Orca keeps no usage for this provider")?;
+    let name = provider
+        .orca_usage_name()
+        .ok_or("Orca keeps no usage for this provider")?;
     call(
         &user_data(),
         json!({"refreshUsage": false, "refreshProvider": name}),
@@ -71,25 +62,17 @@ fn call(user_data: &Path, params: Value, deadline: Instant) -> Result<Snapshot, 
         .ok_or("Orca's runtime has no local socket")?;
     let token = text(&runtime["authToken"]).ok_or("Orca's runtime has no token")?;
 
-    let stream = UnixStream::connect(endpoint).map_err(|_| "Orca did not answer on its socket")?;
-    let left = || {
-        deadline
-            .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())
-            .ok_or_else(|| "Orca did not finish the usage refresh in time".to_string())
-    };
-
-    stream.set_write_timeout(Some(left()?)).ok();
+    let mut stream = crate::bounded::Stream::connect(Path::new(endpoint), deadline)
+        .map_err(|_| "Orca did not answer on its socket")?;
     let id = uuid::Uuid::now_v7().to_string();
     let request =
         json!({"id": id, "authToken": token, "method": "accounts.list", "params": params});
-    (&stream)
+    stream
         .write_all(format!("{request}\n").as_bytes())
         .map_err(|_| "Orca did not take the usage refresh")?;
 
-    let mut reply = BufReader::new((&stream).take(MAX_REPLY_BYTES));
+    let mut reply = BufReader::new(stream.take(MAX_REPLY_BYTES));
     loop {
-        stream.set_read_timeout(Some(left()?)).ok();
         let mut line = String::new();
         let read = reply
             .read_line(&mut line)
