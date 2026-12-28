@@ -1,4 +1,5 @@
-//! A nonblocking host connection with one deadline, including every read behind `read_line`.
+//! A nonblocking Unix socket connection with one deadline for all of it, including every read
+//! behind `read_line`: the pty host's and Orca's (`orca::refresh`).
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -7,13 +8,13 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub(super) struct Stream {
+pub struct Stream {
     socket: UnixStream,
     deadline: Instant,
 }
 
 impl Stream {
-    pub(super) fn connect(path: &Path, deadline: Instant) -> io::Result<Self> {
+    pub fn connect(path: &Path, deadline: Instant) -> io::Result<Self> {
         let stream = Self {
             socket: nonblocking_socket()?,
             deadline,

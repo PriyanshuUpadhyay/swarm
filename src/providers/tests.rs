@@ -168,3 +168,12 @@ fn a_pi_launch_on_claude_bridge_uses_claude_accounts() {
     );
     assert_eq!(Provider::Agy.account_provider("gemini"), None);
 }
+
+#[test]
+fn keychain_service_matches_the_adopted_profile_vector() {
+    assert_eq!(claude_keychain_service(None), "Claude Code-credentials");
+    assert_eq!(
+        claude_keychain_service(Some("/Users/example/.claude-work")),
+        "Claude Code-credentials-dd1118a7"
+    );
+}

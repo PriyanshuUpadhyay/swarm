@@ -3,10 +3,9 @@
 import { CircleCheckIcon, CircleIcon } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { App } from "../core/app";
-import type { Load } from "../core/changes";
 import { recentWork, workspaceRow } from "../core/nav";
-import { hudCard } from "../core/settings";
-import { USAGE_PROVIDERS, type Usage } from "../core/settings-types";
+import { hudCard, signedIn } from "../core/settings";
+import { USAGE_PROVIDERS } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import type { Ask } from "../core/app-types";
@@ -25,15 +24,21 @@ export function Home({ app }: { app: App }) {
   const doctor = useSyncExternalStore(app.settings.subscribe, () => app.settings.state.doctor);
   const setupDone = doctor.state === "ready" && doctor.data.items.every((item) => item.state === "ok");
   useEffect(() => { void app.settings.loadSetup(); }, [app]);
-  const hasAccount = useSyncExternalStore(app.settings.subscribe, () => signedIn(app.settings.state.usage));
+  const hasAccount = useSyncExternalStore(app.settings.subscribe, () => signedIn(app.settings.state.accounts));
   const hud = useSyncExternalStore(app.settings.subscribe, () => app.settings.state.hud);
   const hudPending = useSyncExternalStore(app.settings.subscribe, () => app.settings.state.hudPending);
   // Fire-and-forget is safe: loadHud catches its own errors into the hud state.
   useEffect(() => void app.settings.loadHud(), [app]);
-  // loadUsage keeps its errors in state.usage, so nothing waits for it.
+
+  const getStarted = !hasProject || !hasChat || !setupDone;
+  const known = (view.tree !== null || Boolean(view.error)) && (doctor.state === "ready" || doctor.state === "error");
+  // Only the "Get started" step needs the accounts, and reading them asks Orca.
+  // loadAccounts keeps its errors in state.accounts, so nothing waits for it.
   useEffect(() => {
-    if (app.settings.state.usage.state === "idle") void app.settings.loadUsage();
-  }, [app]);
+    if (!known || !getStarted) return;
+    for (const p of USAGE_PROVIDERS) if (!(p in app.settings.state.accounts)) void app.settings.loadAccounts(p);
+  }, [app, known, getStarted]);
+
   const card = hudCard(hud, view.tree !== null, view.tree?.prefs.usageHUDAsked);
   const answer = (add: boolean) => {
     if (hudPending) return;
@@ -81,7 +86,7 @@ export function Home({ app }: { app: App }) {
           </section>
         )}
         {view.error && <p className="text-sm text-failed select-text">Chats unavailable: {view.error}</p>}
-        {(!hasProject || !hasChat || !setupDone) && (
+        {getStarted && (
           <section className="grid gap-3" aria-label="Get started">
             <h2 className="text-lg font-semibold">Get started</h2>
             <Step done={setupDone} title="Set up this Mac" run={() => app.settings.show("setup")} />
@@ -118,11 +123,6 @@ export function Home({ app }: { app: App }) {
 }
 
 /** A first-run step: its action, or the phase that brings it. */
-/** A Claude or Codex account with a sign-in, from the cached meters the sidebar footer reads. */
-function signedIn(usage: Load<Usage>): boolean {
-  return usage.state === "ready" && usage.data.meters.some((m) => USAGE_PROVIDERS.includes(m.provider) && m.state !== "no_source" && m.reason_code !== "no_credentials");
-}
-
 function Step({ done, title, run }: { done: boolean; title: string; run?: () => void }) {
   return (
     <div className="flex items-center gap-3">

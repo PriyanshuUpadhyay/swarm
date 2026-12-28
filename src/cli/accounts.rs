@@ -231,7 +231,7 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
         "env": account.as_ref().map(|a| a.env.clone()).unwrap_or_default(),
         "clear": provider.account_env_keys(),
         "keychain_service": (provider == Provider::Claude).then(|| {
-            swarm::usage::claude_keychain_service(
+            swarm::providers::claude_keychain_service(
                 account
                     .as_ref()
                     .and_then(|a| a.env.get(swarm::providers::CLAUDE_STORAGE_ENV))
@@ -353,7 +353,6 @@ mod tests {
             summary: None,
             invalid_home: false,
             fable_spent: false,
-            renewable: false,
             login: None,
             plan: None,
             active: false,
@@ -409,6 +408,7 @@ mod tests {
                 as_of_seconds: None,
                 reset_credits: None,
                 plan: None,
+                email: None,
                 active: false,
             });
         }
@@ -446,6 +446,27 @@ mod tests {
         assert_eq!(named(&list), Err(refusal.into()));
         list.accounts[0].plan = None;
         assert_eq!(named(&list), Ok(Some("merlin-in".into())));
+    }
+
+    #[test]
+    fn routing_ignores_the_unknown_usage_of_the_own_login_beside_an_orca_account() {
+        let left = |list: &AccountList, only: Option<&str>| {
+            super::super::roles::account_states(list, only, None)
+                .unwrap()
+                .iter()
+                .map(|state| state.remaining_pct)
+                .collect::<Vec<_>>()
+        };
+        let mut list = swarm::profiles::empty_accounts(Provider::Claude);
+        list.accounts = vec![
+            account("system", None, AuthState::SignedIn),
+            account("work", Some(1), AuthState::SignedIn),
+        ];
+
+        assert_eq!(left(&list, None), [Some(1)]);
+        assert_eq!(left(&list, Some("system")), [None]);
+        list.accounts.pop();
+        assert_eq!(left(&list, None), [None]);
     }
 
     #[test]

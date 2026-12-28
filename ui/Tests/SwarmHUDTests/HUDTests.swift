@@ -3,30 +3,6 @@ import Testing
 @testable import SwarmHUD
 @testable import SwarmHUDCore
 
-@Test func renewalUsesHomeNullStreamsAndSeparateArguments() throws {
-    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let script = directory.appending(path: "swarm")
-    // The log path is an argument so even spaces and shell syntax stay literal.
-    try Data(#"""
-    #!/bin/sh
-    log="$1"
-    shift
-    printf '%s\n' "$PWD" "$@" > "$log"
-    if read line; then printf 'unexpected stdin\n' >> "$log"; fi
-    for stream in 0 1 2; do /usr/sbin/lsof -a -p $$ -d "$stream" -Fn >> "$log"; done
-    """#.utf8).write(to: script)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-    let log = directory.appending(path: "log")
-    runRenewal(script.path, [log.path, "run", "claude", "--account", "a space; $(echo no)", "--", "-p", "/usage"])
-    let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
-    #expect(Array(lines.prefix(8)) == [FileManager.default.homeDirectoryForCurrentUser.path,
-                                     "run", "claude", "--account", "a space; $(echo no)", "--", "-p", "/usage"])
-    #expect(!lines.contains("unexpected stdin"))
-    #expect(lines.filter { $0 == "n/dev/null" }.count == 3)
-}
-
 @Test func codexPetsLoadFromTheirFoldersAndABadOneIsLeftOut() throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: home) }
@@ -76,4 +52,23 @@ import Testing
     let pets = Guest.codexPets(home: home)
     #expect(pets.count == Guest.maxCodexPets)
     #expect(pets.first?.name == "p00" && pets.last?.name == "p15")
+}
+
+@MainActor @Test func theOpenCardShowsEmailsInFullUntilTheScreenRunsOut() {
+    func card(_ kinds: Int, _ name: CGFloat, screen: CGFloat) -> (width: CGFloat, nameColumn: CGFloat) {
+        Layout.card(kinds: kinds, nameColumn: name, notch: 200, screen: screen)
+    }
+    // A 41-character email in a three-column card, on a 14-inch MacBook.
+    #expect(card(3, 314, screen: 1512).nameColumn == 314)
+
+    // The header holds the same email left of the camera.
+    let small = card(2, 230, screen: 1512)
+    #expect((small.width - 200) / 2 - Layout.inset >= Layout.answerLead + 230)
+
+    // A 68-character email fits on a larger screen.
+    #expect(card(3, 520, screen: 1728).nameColumn == 520)
+
+    // Set to "Larger Text", the card fits the screen and the email column gives way.
+    let narrow = card(3, 314, screen: 1147)
+    #expect(narrow.width == 1147 - 2 * Layout.screenMargin && narrow.nameColumn < 314)
 }

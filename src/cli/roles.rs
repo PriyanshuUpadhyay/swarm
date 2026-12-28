@@ -148,9 +148,19 @@ pub(crate) fn account_states(
     only: Option<&str>,
     model: Option<&str>,
 ) -> Option<Vec<swarm::config::AccountState>> {
+    // The CLI's own login has no usage reading, and an automatic pick prefers a signed-in Orca
+    // account. Counted beside one, its unknown usage would hide that they are all spent.
+    let own = |account: &swarm::profiles::Account| account.name == swarm::orca::SYSTEM;
+    let orca_signed_in = list.accounts.iter().any(|account| {
+        !own(account)
+            && account.auth_state == swarm::profiles::AuthState::SignedIn
+            && !account.is_free_plan()
+    });
+
     let rows: Vec<_> = list
         .accounts
         .iter()
+        .filter(|account| only.is_some() || !orca_signed_in || !own(account))
         .filter(|account| !account.invalid_home())
         .filter(|account| only.is_none_or(|name| account.name == name))
         // A free account is never picked, so its usage left cannot keep this runner.
@@ -269,8 +279,7 @@ pub(crate) fn load_accounts(
 }
 
 /// The accounts for a pick. An automatic pick ranks accounts by usage left, so it first refreshes
-/// usage if the cache is old or a signed-in account with a usage source has no reading.
-/// A named pick reads no usage.
+/// usage through Orca when a reading is old or missing. A named pick asks for no refresh.
 pub(crate) fn pick_accounts(
     provider: Provider,
     deadline: std::time::Instant,

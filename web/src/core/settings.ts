@@ -79,6 +79,11 @@ export function hudCard(hud: Load<Hud>, treeLoaded: boolean, asked: boolean | un
   return hud.state === "ready" && hud.data.app !== null && !hud.data.installed ? "show" : "none";
 }
 
+/** A Claude or Codex account, or that CLI's own login, is signed in, so a chat can start. */
+export function signedIn(accounts: SettingsState["accounts"]): boolean {
+  return Object.values(accounts).some((list) => list.state === "ready" && list.data.accounts.some((a) => a.auth_state === "signed_in"));
+}
+
 export class Settings {
   private readonly store = createStore<SettingsState>({
     open: false,
@@ -139,7 +144,7 @@ export class Settings {
 
   // ---- usage ----
 
-  /** The cached meters. No usage call goes out, but the account list may ask `claude auth status`. */
+  /** The meters as Orca last read them, with no refresh. */
   async loadUsage() {
     if (this.state.usage.state === "idle") this.set({ usage: { state: "loading" } });
     try {

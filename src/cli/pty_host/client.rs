@@ -1,7 +1,5 @@
 //! `swarm pty <verb>`, the client half that the tmux-swarm adapter runs for a `pty:` pane.
 
-mod bounded;
-
 use super::acp::{AcpSpawnConfig, AcpWireStatus};
 use super::{REQUEST_TIMEOUT, Request, SPAWN_ACP_TIMEOUT, TerminalSize, socket_dir, socket_of};
 use std::collections::HashMap;
@@ -9,6 +7,7 @@ use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 use swarm::agent_state::AgentState;
+use swarm::bounded;
 use swarm::screen::Prompt;
 
 /// One request to the host behind `socket`, and its `out`.

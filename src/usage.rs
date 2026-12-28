@@ -1,212 +1,177 @@
-use crate::process::read_stdout;
-use crate::profiles::native::{AppServer, read_json};
-use crate::profiles::{
-    Account, AccountList, AuthState, ReasonCode, ResetCredits, Usage, UsageMeter,
-};
+use crate::profiles::{AccountList, ReasonCode, ResetCredits, Usage, UsageMeter};
 use crate::providers::Provider;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::time::Instant;
 
 pub const MAX_AGE_SECONDS: i64 = 300;
+/// How long automatic picks ask Orca for no new read after one failed.
+const RETRY_SECONDS: i64 = 300;
 /// The version of the printed usage format (`docs/usage-format.md`).
 pub const USAGE_SCHEMA: &str = "swarm.usage.v1";
-/// The last second of year 9999. A reset time in text has the same limit.
-const MAX_RESET_SECONDS: i64 = 253_402_300_799;
-
-#[derive(Serialize, Deserialize, Default)]
-struct Cache {
-    accounts: Vec<CachedAccount>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct CachedAccount {
-    home: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    identity: Option<String>,
-    meters: Vec<UsageMeter>,
-}
 
 mod agy;
-mod cache;
-mod claude;
-mod codex;
 mod openusage;
+mod orca_reads;
+mod twins;
 
+pub use agy::AgyQuota;
 pub(crate) use agy::group_label as agy_group_label;
-pub use agy::{AgyQuota, refresh_agy};
-pub use cache::*;
-pub use claude::claude_keychain_service;
-use claude::fresh_claude;
-use codex::fresh_codex;
 pub use openusage::openusage;
+pub(crate) use twins::kept;
+
+pub fn now_seconds() -> i64 {
+    crate::now() as i64
+}
+
+/// Every provider's usage as Orca last read it (`orca account list --json`, ADR 0191): Claude and
+/// Codex per Orca account, then AGY. Swarm calls no provider and keeps no usage cache.
+pub fn read(deadline: Instant) -> Result<Usage, String> {
+    let snapshot = crate::orca::snapshot(deadline)?;
+    Ok(from_orca(&snapshot, None))
+}
+
+/// Asks Orca to read `provider`'s usage again, or every provider's at once, and returns that usage
+/// as Orca has it after the reads. Any refresh that fails makes the whole call fail, so a broken
+/// Orca socket shows; the plain `read` still works then.
+pub fn refresh(provider: Option<Provider>, deadline: Instant) -> Result<Usage, String> {
+    let providers: Vec<_> = Provider::ALL
+        .into_iter()
+        .filter(|one| provider.map_or(one.has_usage(), |wanted| *one == wanted))
+        .collect();
+
+    let failed = std::thread::scope(|scope| {
+        let reads: Vec<_> = providers
+            .iter()
+            .map(|provider| scope.spawn(move || crate::orca::refresh(*provider, deadline)))
+            .collect();
+
+        reads
+            .into_iter()
+            .map(|read| {
+                read.join()
+                    .unwrap_or_else(|_| Err("Orca usage refresh stopped".into()))
+            })
+            .find_map(Result::err)
+    });
+    if let Some(error) = failed {
+        return Err(error);
+    }
+
+    // Each refresh replies with Orca's list after its own read; this one comes after all of them.
+    let snapshot = crate::orca::current(deadline)?;
+    Ok(from_orca(&snapshot, provider))
+}
+
+/// The meters of each of `provider`'s Orca accounts, for the account list and its pick.
+pub(crate) fn orca_meters(provider: Provider, snapshot: &crate::orca::Snapshot) -> Vec<UsageMeter> {
+    twins::meters(provider, snapshot, now_seconds())
+}
+
+/// The meters for an automatic pick, read again through Orca first when an account's reading is
+/// old or missing. A reading with no window stays so after a read, so it asks for none. None when no
+/// read was needed, one failed a short time ago, or this one failed; the pick then uses the meters
+/// it has.
+pub fn refresh_if_old(
+    provider: Provider,
+    accounts: &AccountList,
+    deadline: Instant,
+) -> Option<Vec<UsageMeter>> {
+    let old = |meters: &[UsageMeter]| {
+        meters.iter().any(|meter| {
+            meter.state == "stale" || meter.reason_code == Some(ReasonCode::NoCachedUsage)
+        })
+    };
+    if !old(&accounts.meters) {
+        return None;
+    }
+    refresh_for_pick(
+        provider,
+        || {
+            let snapshot = crate::orca::refresh(provider, deadline).ok()?;
+            Some(orca_meters(provider, &snapshot))
+        },
+        |meters| old(meters),
+    )
+}
+
+/// One refresh for an automatic pick. When it fails, or leaves a reading old, later picks ask for
+/// none for `RETRY_SECONDS`: each request makes Orca read the provider at once, whatever wait Orca
+/// had set itself, so many launches could keep a rate limited account limited. The note in swarm's
+/// folder holds only the time.
+fn refresh_for_pick(
+    provider: Provider,
+    refresh: impl FnOnce() -> Option<Vec<UsageMeter>>,
+    old: impl Fn(&[UsageMeter]) -> bool,
+) -> Option<Vec<UsageMeter>> {
+    let file = format!("usage-refresh-failed-{}", provider.id());
+    let note = crate::paths::root_dir().ok().map(|root| root.join(file));
+    with_retry_wait(note.as_deref(), now_seconds(), refresh, old)
+}
+
+fn with_retry_wait(
+    note: Option<&Path>,
+    now: i64,
+    refresh: impl FnOnce() -> Option<Vec<UsageMeter>>,
+    old: impl Fn(&[UsageMeter]) -> bool,
+) -> Option<Vec<UsageMeter>> {
+    let failed_at = note
+        .and_then(|note| std::fs::read_to_string(note).ok())
+        .and_then(|text| text.trim().parse::<i64>().ok());
+    if failed_at.is_some_and(|at| (0..RETRY_SECONDS).contains(&now.saturating_sub(at))) {
+        return None;
+    }
+
+    let read = refresh();
+    if read.as_deref().is_none_or(old)
+        && let Some(note) = note
+    {
+        // With no note the next pick only asks again.
+        let _ = crate::paths::write_atomic(note, &now.to_string());
+    }
+    read
+}
+
+/// Claude, Codex and AGY usage from one Orca account list, or only `only`'s.
+fn from_orca(snapshot: &crate::orca::Snapshot, only: Option<Provider>) -> Usage {
+    let now = now_seconds();
+    let wanted = |provider| only.is_none_or(|only| only == provider);
+    let mut meters = Vec::new();
+    for provider in [Provider::Codex, Provider::Claude] {
+        if wanted(provider) {
+            meters.extend(twins::shown_meters(provider, snapshot, now));
+        }
+    }
+    if wanted(Provider::Agy) {
+        meters.extend(crate::orca::agy_meters(snapshot, now));
+    }
+    Usage { meters }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::cache::fold_twins;
-    use super::claude::{claude_keychain_service, claude_reset_seconds, claude_windows};
-    use super::codex::normalize_limits;
     use super::*;
 
     #[test]
-    fn keychain_service_matches_the_adopted_profile_vector() {
-        assert_eq!(claude_keychain_service(None), "Claude Code-credentials");
-        assert_eq!(
-            claude_keychain_service(Some("/Users/example/.claude-work")),
-            "Claude Code-credentials-dd1118a7"
-        );
-    }
-
-    #[test]
-    fn claude_windows_keep_failed_values_and_accept_the_api_aliases() {
-        let mut account = work();
-        account.name = "personal".into();
-        let meters = claude_windows(
-            &account,
-            &json!({
-                "fiveHour":{"used_percent":"12.6","reset_at":"2026-10-12T01:02:03.123Z"},
-                "sevenDay":{"percent":101},
-                "seven_day_fable":{"utilization":90}
-            }),
-            1000,
-        )
-        .unwrap();
-        assert_eq!(meters[0].window.as_deref(), Some("5h"));
-        assert_eq!(meters[0].used_pct, Some(13));
-        assert_eq!(meters[0].reset_time_seconds, Some(1791766923));
-        assert_eq!(meters[0].as_of_seconds, Some(1000));
-        assert_eq!(meters[1].state, "failed");
-        assert_eq!(meters[1].used_pct, None);
-        assert_eq!(meters[2].window.as_deref(), Some("fb"));
-        assert_eq!(meters[2].window_minutes, Some(10080));
-        assert!(claude_windows(&account, &json!({}), 1000).is_err());
-        for payload in [
-            json!({"seven_day":{"utilization":40,"resets_at":"2026-10-12T01:02:03Z"}}),
-            json!({"five_hour":null,"seven_day":{"utilization":40,"resets_at":"2026-10-12T01:02:03Z"}}),
-        ] {
-            let meters = claude_windows(&account, &payload, 1000).unwrap();
-            assert_eq!(meters.len(), 1, "{payload}");
-            assert_eq!(meters[0].window.as_deref(), Some("7d"));
-            assert_eq!(meters[0].state, "fresh");
-            assert_eq!(meters[0].used_pct, Some(40));
-        }
-        // A time in milliseconds is not a time in seconds. The limit is the end of year 9999,
-        // as for a time in text.
-        assert_eq!(
-            claude_reset_seconds(&json!(253402300799_i64)),
-            Some(253402300799)
-        );
-        for value in [
-            json!(1791766923000_i64),
-            json!("1791766923000"),
-            json!(-1),
-            json!("2026-02-29T01:02:03Z"),
-            json!("2026-10-12T24:02:03Z"),
-            json!("2026-10-12T01:02:03.éZ"),
-            json!("２０２６-10-12T01:02:03Z"),
-        ] {
-            assert_eq!(claude_reset_seconds(&value), None);
-        }
-        assert_eq!(
-            claude_reset_seconds(&json!("2024-02-29T00:00:00Z")),
-            Some(1709164800)
-        );
-    }
-
-    fn work() -> Account {
-        Account {
-            name: "work".into(),
-            email: None,
-            home: "/tmp/demo/.codex-work".into(),
-            env: BTreeMap::new(),
-            auth_state: AuthState::SignedIn,
-            remaining_pct: None,
-            usage_state: "missing".into(),
-            usage_source: Some("codex_app_server".into()),
-            summary: None,
-            invalid_home: false,
-            fable_spent: false,
-            renewable: false,
-            login: None,
-            plan: None,
-            active: false,
-        }
-    }
-
-    #[test]
-    fn accounts_with_one_email_show_once_and_the_one_with_a_reading_wins() {
-        let meter = |account: &str, used: Option<i64>| UsageMeter {
-            account: Some(account.into()),
-            used_pct: used,
-            ..status_meter(
-                Provider::Claude,
-                None,
-                "missing",
-                ReasonCode::NoCachedUsage,
-                None,
-            )
+    fn a_failed_refresh_for_a_pick_is_not_asked_again_for_five_minutes() {
+        let note = crate::paths::scratch("usage-retry").unwrap().join("note");
+        let stale = |meters: &[UsageMeter]| meters.iter().any(|meter| meter.state == "stale");
+        let asked = |now: i64, reply: Option<&str>| {
+            let mut asked = false;
+            let refresh = || {
+                asked = true;
+                let mut meter = UsageMeter::unread(Provider::Claude, "ana", None, true);
+                meter.state = reply?.into();
+                Some(vec![meter])
+            };
+            with_retry_wait(Some(&note), now, refresh, stale);
+            asked
         };
-        let emails = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-            pairs
-                .iter()
-                .map(|(n, e)| (n.to_string(), e.to_string()))
-                .collect()
-        };
-        let names = |meters: Vec<UsageMeter>| -> Vec<String> {
-            meters
-                .into_iter()
-                .filter_map(|meter| meter.account)
-                .collect()
-        };
-        let same = emails(&[
-            ("system", "login-one"),
-            ("me", "login-one"),
-            ("team", "login-team"),
-        ]);
-        let read = vec![
-            meter("system", Some(3)),
-            meter("me", None),
-            meter("team", Some(9)),
-        ];
-        assert_eq!(names(fold_twins(&same, read)), ["system", "team"]);
-        let mut stale = meter("system", Some(40));
-        stale.state = "stale".into();
-        let mut fresh = meter("me", Some(5));
-        fresh.state = "fresh".into();
-        assert_eq!(names(fold_twins(&same, vec![stale, fresh])), ["me"]);
-        let unread = vec![meter("system", None), meter("me", None)];
-        assert_eq!(names(fold_twins(&same, unread)), ["me"]);
-        let distinct = emails(&[("system", "login-a"), ("me", "login-b")]);
-        let both = vec![meter("system", None), meter("me", None)];
-        assert_eq!(names(fold_twins(&distinct, both)), ["system", "me"]);
-    }
 
-    #[test]
-    fn cache_age_boundary_future_time_and_bad_states_stay_explicit() {
-        let account = work();
-        let mut meter = normalize_limits(
-            &account,
-            &json!({"rateLimits":{"primary":{"usedPercent":0}}}),
-            1000,
-        )
-        .unwrap()
-        .remove(0);
-        assert_eq!(normalize_meter(&meter, 1300).state, "fresh");
-        assert_eq!(normalize_meter(&meter, 1301).state, "stale");
-        assert_eq!(normalize_meter(&meter, 999).state, "stale");
-        meter.as_of_seconds = Some(i64::MIN);
-        assert_eq!(normalize_meter(&meter, 1000).state, "stale");
-        meter.state = "new-provider-state".into();
-        meter.reason = Some("private server diagnostics".into());
-        let unknown = normalize_meter(&meter, 1000);
-        assert_eq!(unknown.state, "failed");
-        assert_eq!(unknown.used_pct, None);
-        assert!(!unknown.reason.unwrap().contains("private"));
-        assert_eq!(unknown.reason_code, Some(ReasonCode::ReadFailed));
+        // A good read asks for no wait.
+        assert!(asked(1000, Some("fresh")) && asked(1001, Some("stale")));
+        // One that left a reading old, or that Orca did not answer, does.
+        assert!(!asked(1300, None) && asked(1301, None) && !asked(1302, None));
     }
 
     #[test]
@@ -217,62 +182,66 @@ mod tests {
                      minutes,
                      used,
                      state: &str| {
-            let mut meter = UsageMeter {
-                provider: provider.into(),
-                account: account.map(str::to_string),
-                label: account.unwrap_or(provider.id()).into(),
-                window: Some(window.into()),
-                window_minutes: Some(minutes),
-                used_pct: Some(used),
-                reset_time_seconds: Some(1_791_003_600),
-                state: state.into(),
-                source: None,
-                reason: None,
-                reason_code: None,
-                as_of_seconds: Some(1_791_000_000),
-                reset_credits: None,
-                plan: None,
-                active: false,
-            };
+            let mut meter =
+                UsageMeter::unread(provider, account.unwrap_or(provider.id()), None, false);
+            meter.clear_reason();
+            meter.window = Some(window.into());
+            meter.window_minutes = Some(minutes);
+            meter.used_pct = Some(used);
+            meter.reset_time_seconds = Some(1_791_003_600);
+            meter.state = state.into();
+            meter.as_of_seconds = Some(1_791_000_000);
+
             if state == "stale" {
                 meter.set_reason(ReasonCode::RefreshFailed, None);
                 meter.as_of_seconds = Some(1_790_990_000);
             }
             meter
         };
-        let mut weekly = meter(Provider::Claude, Some("default"), "7d", 10080, 10, "fresh");
+
+        let mut weekly = meter(Provider::Claude, Some("system"), "7d", 10080, 10, "fresh");
         weekly.reset_time_seconds = Some(1_791_604_800);
         let mut fable = meter(Provider::Claude, Some("work"), "fb", 10080, 100, "stale");
         fable.reset_time_seconds = None;
         let mut codex = meter(
             Provider::Codex,
-            Some("default"),
+            Some("system"),
             "codex:primary",
             300,
             30,
             "fresh",
         );
         codex.as_of_seconds = Some(1_791_000_060);
-        let account = |name: &str| Account {
-            name: name.into(),
-            ..work()
+
+        let status = |provider: Provider, account: Option<&str>, state: &str, code, text| {
+            let mut meter = UsageMeter {
+                window: None,
+                window_minutes: None,
+                used_pct: None,
+                reset_time_seconds: None,
+                as_of_seconds: None,
+                ..meter(provider, account, "", 0, 0, state)
+            };
+            meter.set_reason(code, text);
+            meter
         };
+
         let usage = Usage {
             meters: vec![
-                meter(Provider::Claude, Some("default"), "5h", 300, 42, "fresh"),
+                meter(Provider::Claude, Some("system"), "5h", 300, 42, "fresh"),
                 weekly,
                 meter(Provider::Claude, Some("work"), "5h", 300, 20, "stale"),
                 fable,
-                status_meter(
+                status(
                     Provider::Claude,
-                    Some(&account("broken")),
+                    Some("broken"),
                     "failed",
                     ReasonCode::ReadFailed,
                     Some("Claude usage read failed"),
                 ),
-                status_meter(
+                status(
                     Provider::Claude,
-                    Some(&account("spare")),
+                    Some("spare"),
                     "missing",
                     ReasonCode::NoCachedUsage,
                     None,
@@ -280,15 +249,16 @@ mod tests {
                 codex,
                 meter(
                     Provider::Codex,
-                    Some("default"),
+                    Some("system"),
                     "review:primary",
                     60,
                     80,
                     "fresh",
                 ),
-                status_meter(Provider::Agy, None, "no_source", ReasonCode::NoSource, None),
+                status(Provider::Agy, None, "no_source", ReasonCode::NoSource, None),
             ],
         };
+
         let resource = |used: i64, reset: Option<&str>| {
             let mut value = json!({
                 "kind": "consumption", "unit": "percent", "used": used, "limit": 100,
@@ -307,8 +277,8 @@ mod tests {
             "schema": "openusage.limits.v1",
             "generatedAt": "2026-10-03T04:01:40.000Z",
             "providers": {
-                "claude": {
-                    "displayName": "Claude",
+                "claude@system": {
+                    "displayName": "Claude (system)",
                     "fetchedAt": "2026-10-03T04:00:00.000Z",
                     "expiresAt": "2026-10-03T04:05:00.000Z",
                     "stale": false,
@@ -327,8 +297,8 @@ mod tests {
                         "fable": with_window(resource(100, None), 604800),
                     },
                 },
-                "codex": {
-                    "displayName": "Codex",
+                "codex@system": {
+                    "displayName": "Codex (system)",
                     "fetchedAt": "2026-10-03T04:01:00.000Z",
                     "expiresAt": "2026-10-03T04:06:00.000Z",
                     "stale": false,
@@ -343,103 +313,5 @@ mod tests {
             serde_json::to_string(&openusage(&usage, 1_791_000_100)).unwrap(),
             serde_json::to_string(&expected).unwrap()
         );
-    }
-
-    #[test]
-    fn a_reset_time_past_year_9999_is_invalid_from_codex_and_from_the_cache() {
-        // The Claude path rejects the same value (see claude_reset_seconds).
-        let reply = json!({"rateLimits":{"primary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1791766923000_i64}}});
-        assert_eq!(
-            normalize_limits(&work(), &reply, 1000).unwrap_err(),
-            "Invalid Codex usage window"
-        );
-        let bound =
-            json!({"rateLimits":{"primary":{"usedPercent":5,"resetsAt":MAX_RESET_SECONDS}}});
-        let mut meter = normalize_limits(&work(), &bound, 1000).unwrap().remove(0);
-        assert_eq!(meter.reset_time_seconds, Some(MAX_RESET_SECONDS));
-        assert_eq!(normalize_meter(&meter, 1000).state, "fresh");
-        meter.reset_time_seconds = Some(MAX_RESET_SECONDS + 1);
-        let cached = normalize_meter(&meter, 1000);
-        assert_eq!(
-            (cached.state.as_str(), cached.reset_time_seconds),
-            ("failed", None)
-        );
-    }
-
-    #[test]
-    fn a_codex_reply_with_no_window_and_a_cached_read_keep_their_codes() {
-        let empty = normalize_limits(&work(), &json!({"rateLimits":{}}), 1000).unwrap();
-        assert_eq!(
-            (empty[0].reason_code, empty[0].reason.as_deref()),
-            (
-                Some(ReasonCode::NoQuotaWindows),
-                Some("No Codex quota windows")
-            )
-        );
-        for (state, code) in [
-            ("missing", ReasonCode::NoCredentials),
-            ("missing", ReasonCode::NoQuotaWindows),
-            ("failed", ReasonCode::ReloginRequired),
-            ("failed", ReasonCode::TokenExpired),
-        ] {
-            let stored = status_meter(Provider::Claude, Some(&work()), state, code, None);
-            let cached = normalize_meter(&stored, 1000);
-            assert_eq!(cached.reason_code, Some(code));
-            assert_eq!(cached.reason.as_deref(), Some(code.text()));
-        }
-    }
-    #[test]
-    fn codex_reset_credits_ride_on_each_window_and_expired_ones_drop_on_read() {
-        let reply = json!({
-            "rateLimits": {"primary": {"usedPercent": 5}, "secondary": {"usedPercent": 9}},
-            "rateLimitResetCredits": {"availableCount": 3, "credits": [
-                {"status": "available", "expiresAt": null},
-                {"status": "available", "expiresAt": 2000},
-                {"status": "redeemed", "expiresAt": 1500},
-                {"status": "available", "expiresAt": 1200},
-            ]},
-        });
-        let meters = normalize_limits(&work(), &reply, 1000).unwrap();
-        let credits = ResetCredits {
-            available: 3,
-            expiry_time_seconds: Some(vec![Some(1200), Some(2000), None]),
-        };
-        assert!(
-            meters
-                .iter()
-                .all(|meter| meter.reset_credits == Some(credits.clone()))
-        );
-        // One credit expired after the read: the count drops with it.
-        assert_eq!(
-            normalize_meter(&meters[0], 1300).reset_credits,
-            Some(ResetCredits {
-                available: 2,
-                expiry_time_seconds: Some(vec![Some(2000), None]),
-            })
-        );
-        // A count with no list keeps the count; no field at all is no credits object.
-        let count_only = json!({"rateLimits": {"primary": {"usedPercent": 5}},
-                                "rateLimitResetCredits": {"availableCount": 1, "credits": null}});
-        assert_eq!(
-            normalize_limits(&work(), &count_only, 1000).unwrap()[0].reset_credits,
-            Some(ResetCredits {
-                available: 1,
-                expiry_time_seconds: None
-            })
-        );
-        let none = json!({"rateLimits": {"primary": {"usedPercent": 5}}});
-        assert_eq!(
-            normalize_limits(&work(), &none, 1000).unwrap()[0].reset_credits,
-            None
-        );
-        // A failed cached meter has no reading, so it carries no credits.
-        let mut broken = meters[0].clone();
-        broken.used_pct = Some(101);
-        assert_eq!(normalize_meter(&broken, 1000).reset_credits, None);
-        // An old cache line has no field and still reads.
-        let old: UsageMeter = serde_json::from_value(json!({"provider":"codex","account":"w","label":"w",
-            "window":"primary","window_minutes":300,"used_pct":5,"reset_time_seconds":null,"state":"fresh",
-            "source":null,"reason":null,"reason_code":null,"as_of_seconds":1000})).unwrap();
-        assert_eq!(old.reset_credits, None);
     }
 }

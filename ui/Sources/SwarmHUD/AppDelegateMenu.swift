@@ -12,17 +12,6 @@ extension AppDelegate {
         refresh.isEnabled = model.canRefresh
         menu.addItem(refresh)
         menu.addItem(.separator())
-        let theme = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
-        let themes = NSMenu()
-        for (title, phase) in [("Follow the clock", nil)] + DayPhase.allCases.map({ ($0.title, Optional($0)) }) {
-            let item = NSMenuItem(title: title, action: #selector(pickTheme(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = phase?.rawValue
-            item.state = model.pinnedPhase == phase ? .on : .off
-            themes.addItem(item)
-        }
-        theme.submenu = themes
-        menu.addItem(theme)
         let mute = NSMenuItem(title: "Mute sound", action: #selector(toggleMute), keyEquivalent: "")
         mute.target = self
         mute.state = model.muted ? .on : .off
@@ -35,10 +24,6 @@ extension AppDelegate {
     }
 
     @objc func refreshUsage() { model.refresh() }
-
-    @objc func pickTheme(_ item: NSMenuItem) {
-        model.pinnedPhase = (item.representedObject as? String).flatMap(DayPhase.init(rawValue:))
-    }
 
     @objc func toggleMute() { model.muted.toggle() }
 

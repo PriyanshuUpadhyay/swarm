@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Live check (ADR 0190): what the HUD reads from swarm must match what Orca says right now.
-# It reads the real Orca and the real logins, writes only swarm's usage cache, and changes nothing
-# in Orca. Usage: scripts/verify-orca.sh [path/to/swarm]   (default: target/debug/swarm)
+# It reads the real Orca and the real logins, and asks Orca to read usage again (ADR 0191); it
+# changes no account. Usage: scripts/verify-orca.sh [path/to/swarm]   (default: target/debug/swarm)
 # Prints one line per check (ok, warn, FAIL) and exits 1 when a check fails.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,7 +24,7 @@ for provider in claude codex; do
   run "$tmp/$provider-accounts.json" "$swarm" accounts --provider "$provider" --json
   run "$tmp/$provider-refresh.json" "$swarm" usage --refresh --provider "$provider" --json
 done
-# The HUD reads the cached view; it is read after the refreshes, so it holds their readings.
+# The HUD's plain read, after the refreshes, so it holds their readings.
 run "$tmp/usage.json" "$swarm" usage --json || exit 1
 
 for provider in claude codex; do
@@ -44,22 +44,25 @@ for provider in claude codex; do
   have_active=$(jq -r '[.accounts[] | select(.active) | (.email // .name | ascii_downcase)] | join(",") | if . == "" then "none" else . end' "$tmp/$provider-accounts.json")
   [ "$want_active" = "$have_active" ] && say ok "$provider active" "matches Orca" \
     || say FAIL "$provider active" "Orca: $want_active, swarm: ${have_active:-none}"
-  # The HUD's dot: the active meters of the cached view belong to the active account only.
-  active_name=$(jq -r '[.accounts[] | select(.active) | .name] | join(",")' "$tmp/$provider-accounts.json")
+  # The HUD's dot: the active meters belong to the active account only. The CLI's own login
+  # (`system`) has no meter, so no dot shows while it is the active one.
+  active_name=$(jq -r '[.accounts[] | select(.active and .name != "system") | .name] | join(",")' "$tmp/$provider-accounts.json")
   dot=$(q "$provider dot" -r --arg p "$provider" '[.meters[] | select(.provider == $p and .active == true) | .account] | unique | join(",")' "$tmp/usage.json") &&
     { [ "$dot" = "$active_name" ] && say ok "$provider dot" "on the active account" \
       || say FAIL "$provider dot" "dot on '${dot:-none}', active is '${active_name:-none}'"; }
-  # Each signed-in account has a fresh reading in the cached view; one with no meter folded into
-  # a twin with the same email.
+  # Each signed-in Orca account has a reading, fresh unless Orca's own is old. One with no meter shares its login with
+  # another account, and its home is signed in though Orca could not read it yet.
   rows=$(q "$provider usage" -r --arg p "$provider" --slurpfile acc "$tmp/$provider-accounts.json" '
-    . as $u | $acc[0].accounts[] | .name as $n | .auth_state as $auth
+    . as $u | $acc[0].accounts[] | select(.name != "system") | .name as $n | .auth_state as $auth
     | ($u.meters | map(select(.provider == $p and .account == $n))) as $m
     | "\($n)\t\($auth)\t\($m | length)\t\($m | map(select(.state == "fresh")) | length)\t\([$m[] | select(.state != "fresh") | .reason_code // .state] | unique | join(","))"' \
     "$tmp/usage.json") || continue
   while IFS=$'\t' read -r name auth total fresh why; do
     [ -n "$name" ] || continue
-    if [ "$total" = 0 ]; then say warn "$provider usage $name" "no meter (folded into a twin with the same email)"
+    if [ "$total" = 0 ]; then say warn "$provider usage $name" "no meter (its login shows under another account)"
     elif [ "$auth" != signed_in ]; then say warn "$provider usage $name" "$auth"
+    elif [ "$why" = orca_rate_limit_error ]; then say warn "$provider usage $name" "Orca could not read it"
+    elif [ "$why" = stale ]; then say warn "$provider usage $name" "Orca's own reading is over 5 minutes old"
     elif [ "$fresh" = 0 ]; then say FAIL "$provider usage $name" "signed in, no fresh reading: $why"
     else say ok "$provider usage $name" "$fresh of $total fresh"; fi
   done <<<"$rows"

@@ -8,8 +8,9 @@ import SwiftUI
 // from mouse-move monitors; a global monitor of mouse events needs no input-monitoring permission.
 // ⌃⌥⇧⌘U (a Carbon hot key, also with no permission) opens it for the keyboard and VoiceOver.
 
-/// The panel never resizes; it is the most room the open HUD may take, plus room for its shadow.
-let panelSize = NSSize(width: Layout.openWidth + 40, height: Layout.maxOpenHeight + 24)
+/// The panel is as wide as its screen and never resizes on it: the most room the open HUD may
+/// take, plus room for its shadow.
+let panelHeight = Layout.maxOpenHeight + 24
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -53,7 +54,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var shouldHideHUD: Bool {
         model.shouldHideHUD(duringFocus: focusActive)
     }
-    private var phaseTimer: Timer?
     private var clickThrough: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -69,7 +69,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         readTimer?.tolerance = 10
         startChatReads()
-        schedulePhaseChange()
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil
         )
@@ -77,13 +76,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(unlocked), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil
         )
-        // A new time zone or a clock change moves the next theme boundary. Foundation may post these
-        // off the main thread, so they are delivered on the main queue.
-        for name in [Notification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { self.schedulePhaseChange() }
-            }
-        }
         presentationObserver = NSApp.observe(\.currentSystemPresentationOptions) { [weak self] _, _ in
             Task { @MainActor in self?.syncHUDVisibility() }
         }
@@ -92,23 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerHotKey()
     }
 
-    // MARK: Theme by the clock
-
-    private func schedulePhaseChange() {
-        model.updatePhase()
-        phaseTimer?.invalidate()
-        let timer = Timer(fire: DayPhase.nextChange(after: Date()), interval: 0, repeats: false) { _ in
-            MainActor.assumeIsolated { self.schedulePhaseChange() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        phaseTimer = timer
-    }
-
     // MARK: Panel
 
     func buildPanel() {
         panel = HUDPanel(
-            contentRect: NSRect(origin: .zero, size: panelSize),
+            contentRect: NSRect(x: 0, y: 0, width: Layout.minOpenWidth, height: panelHeight),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -169,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func reposition() {
         // No screen at all (lid closed, no display): keep the old frame until one returns.
         guard let screen = notchScreen() else { return }
+        model.screenWidth = screen.frame.width
         let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
         if screen.safeAreaInsets.top > 0 {
             let left = screen.auxiliaryTopLeftArea?.width ?? 0
@@ -178,8 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // No notch: a pill as tall as the menu bar, so it reads as part of it.
             model.notch = CGSize(width: 0, height: max(menuBar, 24))
         }
-        panel.setFrame(NSRect(x: screen.frame.midX - panelSize.width / 2, y: screen.frame.maxY - panelSize.height,
-                              width: panelSize.width, height: panelSize.height), display: false)
+        panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.maxY - panelHeight,
+                              width: screen.frame.width, height: panelHeight), display: false)
     }
 
     /// The shape the owner sees, in screen coordinates: the closed wings or the open card.

@@ -222,19 +222,9 @@ pub fn launch_env(provider: Provider, name: &str) -> Result<BTreeMap<String, Str
         .ok_or_else(|| format!("unknown {} account {name}", provider.id()))
 }
 
+/// The provider's accounts (Orca's), each with its sign-in read from its home and its usage from
+/// Orca's reads, and the automatic pick.
 pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String> {
-    load_inner(provider, deadline, true)
-}
-
-pub(crate) fn identities(provider: Provider, deadline: Instant) -> Result<AccountList, String> {
-    load_inner(provider, deadline, false)
-}
-
-fn load_inner(
-    provider: Provider,
-    deadline: Instant,
-    include_usage: bool,
-) -> Result<AccountList, String> {
     let mut list = super::empty_accounts(provider);
     if !provider.has_accounts() {
         return Ok(list);
@@ -242,14 +232,16 @@ fn load_inner(
     // `accounts login` and `accounts reset` check this revision of swarm's own registry.
     list.revision = crate::accounts::revision()?;
     list.source = Some("orca".into());
-    // The accounts are the ones Orca manages (ADR 0190). With no answer from Orca the read fails:
-    // a refresh then writes no cache, and the HUD keeps its last good rows with the error.
-    let orca = crate::orca::accounts(&crate::orca::snapshot(deadline)?, provider);
+
+    // The accounts are the ones Orca manages (ADR 0190). With no answer from Orca the read fails.
+    let snapshot = crate::orca::snapshot(deadline)?;
+    let orca = crate::orca::accounts(&snapshot, provider);
     list.state = "ready".into();
     list.current_home = orca
         .iter()
         .find(|account| account.active)
         .map(|account| account.home.to_string_lossy().into_owned());
+
     // Each read starts the CLI, which takes about a second, so the homes are read at once: in a row,
     // every home after the first few would pass the shared deadline.
     let homes: Vec<_> = orca
@@ -270,6 +262,7 @@ fn load_inner(
                 && !account.home.join("auth.json").is_file()
         })
         .collect();
+
     let identities: Vec<_> = std::thread::scope(|scope| {
         let reads: Vec<_> = homes
             .iter()
@@ -322,8 +315,7 @@ fn load_inner(
             .map(|read| read.join().expect("an account read panicked"))
             .collect()
     });
-    // One login signed in from two homes is one account. The CLI's own home, `system`, gives way to
-    // an Orca account; else the first name stays.
+
     let login = |identity: &Result<Identity, NativeReadError>| match identity {
         Ok(Identity {
             auth_state: AuthState::SignedIn,
@@ -333,18 +325,18 @@ fn load_inner(
         }) => Some((email.clone(), login.clone())),
         _ => None,
     };
-    let alias = |name: &str| name == crate::orca::SYSTEM;
-    let keep: Vec<bool> = (0..homes.len())
-        .map(|i| {
-            let Some(own) = login(&identities[i]) else {
-                return true;
-            };
-            !(0..homes.len()).any(|j| {
-                j != i
-                    && login(&identities[j]).as_ref() == Some(&own)
-                    && (alias(&homes[j].0), j) < (alias(&homes[i].0), i)
-            })
-        })
+
+    // Orca can be behind the homes, so a signed-in home stays when the one its login goes by is not
+    // signed in.
+    let signed_in = |i: usize| {
+        identities[i]
+            .as_ref()
+            .is_ok_and(|identity| identity.auth_state == AuthState::SignedIn)
+    };
+    let stays: Vec<usize> = crate::usage::kept(provider, &snapshot, &orca)
+        .into_iter()
+        .enumerate()
+        .map(|(i, j)| if signed_in(i) && !signed_in(j) { i } else { j })
         .collect();
 
     // Homes of one login share one plan. A known free claim wins over an older pro claim, so a
@@ -386,15 +378,9 @@ fn load_inner(
 
     // A dropped twin hands its active mark to the account that stays.
     let active: Vec<bool> = (0..homes.len())
-        .map(|i| {
-            orca[i].active
-                || login(&identities[i]).is_some_and(|own| {
-                    (0..homes.len()).any(|j| {
-                        !keep[j] && orca[j].active && login(&identities[j]).as_ref() == Some(&own)
-                    })
-                })
-        })
+        .map(|i| (0..homes.len()).any(|j| stays[j] == i && orca[j].active))
         .collect();
+    let keep: Vec<bool> = stays.iter().enumerate().map(|(i, &j)| i == j).collect();
     let orca_emails: Vec<_> = orca.into_iter().map(|account| account.email).collect();
 
     for ((((((name, path), identity), keep), merged_plan), active), orca_email) in homes
@@ -434,38 +420,26 @@ fn load_inner(
             auth_state,
             remaining_pct: None,
             usage_state: if api_key { "no_source" } else { "missing" }.into(),
-            usage_source: (!api_key).then_some(
-                match provider {
-                    Provider::Codex => "codex_app_server",
-                    _ => "claude_api",
-                }
-                .into(),
-            ),
+            usage_source: (!api_key).then(|| crate::orca::RATE_LIMIT_SOURCE.into()),
             summary: None,
             invalid_home: false,
             fable_spent: false,
-            renewable: false,
             login,
             plan: merged_plan,
             active,
         });
     }
-    if include_usage {
-        let meters = crate::usage::for_accounts(&list, crate::usage::now_seconds())?;
-        super::apply_usage(&mut list, &meters);
-    }
+
+    let meters = crate::usage::orca_meters(provider, &snapshot);
+    super::apply_usage(&mut list, &meters);
     list.accounts
         .sort_by(|left, right| left.name.cmp(&right.name));
-    // Only a caller of `load` uses `auto`. A usage read must not read the roles config, which can
-    // write its one-time import and warn on each read.
-    if include_usage {
-        list.auto = super::pick_auto(
-            &list.accounts,
-            list.current_home.as_deref(),
-            None,
-            crate::config::min_usage_left_pct(),
-        )?;
-    }
+    list.auto = super::pick_auto(
+        &list.accounts,
+        list.current_home.as_deref(),
+        None,
+        crate::config::min_usage_left_pct(),
+    )?;
     Ok(list)
 }
 

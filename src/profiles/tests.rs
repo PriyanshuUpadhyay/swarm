@@ -13,7 +13,6 @@ fn account(name: &str, state: AuthState, usage: &str, remaining: Option<i64>) ->
         summary: None,
         invalid_home: false,
         fable_spent: false,
-        renewable: false,
         login: None,
         plan: None,
         active: false,
@@ -85,68 +84,6 @@ fn auto_takes_a_stale_account_with_room_over_a_spent_fresh_one() {
     );
 }
 
-fn meter(name: &str, state: &str, used: Option<i64>, code: Option<ReasonCode>) -> UsageMeter {
-    UsageMeter {
-        provider: Provider::Claude.into(),
-        account: Some(name.into()),
-        label: name.into(),
-        window: used.map(|_| "5h".into()),
-        window_minutes: None,
-        used_pct: used,
-        reset_time_seconds: None,
-        state: state.into(),
-        source: None,
-        reason: code.map(|code| code.text().into()),
-        reason_code: code,
-        as_of_seconds: None,
-        reset_credits: None,
-        plan: None,
-        active: false,
-    }
-}
-
-fn claude_list(meters: &[UsageMeter]) -> AccountList {
-    let mut list = empty_accounts(Provider::Claude);
-    for name in ["alpha", "bravo", "charlie"] {
-        list.accounts
-            .push(account(name, AuthState::SignedIn, "missing", None));
-    }
-    apply_usage(&mut list, meters);
-    list
-}
-
-#[test]
-fn auto_takes_a_renewable_account_only_below_the_threshold_and_never_a_signed_out_one() {
-    let expired = |name| meter(name, "failed", None, Some(ReasonCode::TokenExpired));
-    let pick = |list: &AccountList| pick_auto(&list.accounts, None, None, 5).unwrap();
-    let list = claude_list(&[meter("alpha", "fresh", Some(60), None), expired("bravo")]);
-    assert!(list.accounts[1].renewable);
-    assert_eq!(pick(&list).as_deref(), Some("alpha"));
-    let list = claude_list(&[meter("alpha", "fresh", Some(97), None), expired("bravo")]);
-    assert_eq!(pick(&list).as_deref(), Some("bravo"));
-    let list = claude_list(&[expired("charlie"), expired("bravo")]);
-    assert_eq!(pick(&list).as_deref(), Some("bravo"));
-    let mut list = claude_list(&[expired("bravo")]);
-    list.accounts[1].auth_state = AuthState::SignedOut;
-    assert_eq!(pick(&list), None);
-    apply_usage(&mut list, &[expired("bravo")]);
-    assert!(!list.accounts[1].renewable);
-    let list = claude_list(&[meter(
-        "bravo",
-        "failed",
-        None,
-        Some(ReasonCode::ReloginRequired),
-    )]);
-    assert!(!list.accounts[1].renewable);
-    assert_eq!(pick(&list), None);
-    let fable = claude_list(&[expired("bravo")]).for_model(Some("fable"));
-    assert!(!fable.accounts[1].fable_spent);
-    assert_eq!(
-        pick_auto(&fable.accounts, None, Some("fable"), 5),
-        Ok(Some("bravo".into()))
-    );
-}
-
 #[test]
 fn the_spec_lists_each_reason_code_with_its_text_and_no_other() {
     let spec = include_str!("../../docs/usage-format.md");
@@ -210,6 +147,7 @@ fn model_list(provider: Provider, fb: Option<i64>, state: &str, reset: Option<i6
         as_of_seconds: None,
         reset_credits: None,
         plan: None,
+        email: None,
         active: false,
     };
     let fable = UsageMeter {
@@ -310,8 +248,7 @@ fn auto_never_picks_a_free_plan_account() {
     rows[1].remaining_pct = Some(0);
     assert_eq!(pick_auto(&rows, None, None, 5), Ok(Some("work".into())));
 
-    // With every account free, neither renewal nor the current home gives a pick.
-    rows[0].renewable = true;
+    // With every account free, the current home gives no pick.
     rows[1].plan = Some("free".into());
     assert_eq!(
         pick_auto(&rows, Some("/profiles/merlin-in"), None, 5),

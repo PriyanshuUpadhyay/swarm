@@ -1,10 +1,11 @@
+import CoreText
 import SwarmHUDCore
 import SwiftUI
 
-// Look 2, "Table", as reviewed in tmp/flow/2026-10-15-notch-hud/design/r3/review.md: a pure black
-// shape that grows out of the camera notch into one table with a row per account; the rows scroll
-// only past the height cap. The time of day changes only the row stripe, the calm bar fill and a small glyph; warning
-// colours never change.
+// "headroom", the design pack in ~/design-packs/swarm-hud: a black shape that grows out of the
+// camera notch into a block per provider, a row per account. Lit means used: a meter's cells light
+// as an account spends its limit. Orange is only for 100% used, amber for an old or failed reading, and
+// a white tag says when a limit will run out before its reset. The rows scroll past the height cap.
 
 extension Color {
     init(hex: UInt32) {
@@ -13,50 +14,46 @@ extension Color {
 }
 
 enum Palette {
-    static let primary = Color(hex: 0xF2F2F7)
     static let secondary = Color(hex: 0xA8A8B0)
-    static let tertiary = Color(hex: 0x8F8F94)
     static let warn = Color(hex: 0xFFA049)
     static let critical = Color(hex: 0xFF5A4F)
-    /// The text of a full account's pill, softer than `critical` so "Full" leads.
-    static let criticalSoft = Color(hex: 0xFFB1AA)
-    /// The count of a Codex account's resets.
-    static let resets = Color(hex: 0x9FD0A8)
     /// The mascot's sweat drop: a cue, not a warning, so it is not one of the severity colours.
     static let sweat = Color(hex: 0x7FC4FF)
-    static let track = Color.white.opacity(0.10)
-    /// Brighter than `track`: a 3 pt ring needs more contrast than a 6 pt bar.
+    /// The closed ring's empty track.
     static let ringTrack = Color.white.opacity(0.18)
-    static let rule = Color.white.opacity(0.08)
-    static let chipBlocked = Color(hex: 0x2A1D0D)
 
-    /// Text colour for a reading. Calm text stays white, so the phase never changes text contrast.
-    static func ink(_ severity: Severity) -> Color {
+    // The open card's glass (headroom pack, tokens.css).
+    /// A used cell, and every word on the glass.
+    static let lit = Color(hex: 0xF2F2EC)
+    /// Quiet words: headings, reset times, USED.
+    static let glassDim = Color(hex: 0x8F8F88)
+    /// The dotted edge of a free cell.
+    static let glassOff = Color(hex: 0x5D5D59)
+    /// Rules between rows.
+    static let glassRule = Color(hex: 0x2A2A28)
+    /// 100% used, and nothing else.
+    static let signal = Color(hex: 0xFF5A1F)
+    /// A reading older than 5 minutes, or a read that failed.
+    static let stale = Color(hex: 0xD9A54A)
+
+    /// The closed ring's colour for a severity: lit while calm, the severity colours past it.
+    static func ring(_ severity: Severity) -> Color {
         switch severity {
-        case .calm: return primary
+        case .calm: return lit
         case .warn: return warn
         case .critical: return critical
         }
     }
 }
 
-struct Theme {
-    /// Every other row.
-    let stripe: Color
-    /// Calm bars and the status dot; never text.
-    let calm: Color
-    let symbol: String
-
-    init(_ phase: DayPhase) {
-        switch phase {
-        case .dawn: (stripe, calm, symbol) = (Color(hex: 0x16161A), Color(hex: 0xB8B0C8), "sunrise")
-        case .day: (stripe, calm, symbol) = (Color(hex: 0x1C1C1E), Color(hex: 0xD9D6CE), "sun.max")
-        case .dusk: (stripe, calm, symbol) = (Color(hex: 0x16161A), Color(hex: 0xC2AFA6), "sunset")
-        case .night: (stripe, calm, symbol) = (Color(hex: 0x0F1012), Color(hex: 0x8C9AC0), "moon")
-        }
+/// Silkscreen, the glass's pixel face, for numbers, headings and tags; names and notes stay in the
+/// system face. The system's monospaced face stands in if the font data does not load.
+@MainActor
+enum Pixel {
+    static func font(_ size: CGFloat) -> Font {
+        SilkscreenFont.descriptor.map { Font(CTFontCreateWithFontDescriptor($0, size, nil)) }
+            ?? .system(size: size, weight: .semibold, design: .monospaced)
     }
-
-    func fill(_ severity: Severity) -> Color { severity == .calm ? calm : Palette.ink(severity) }
 }
 
 enum Layout {
@@ -68,11 +65,11 @@ enum Layout {
     static let openMascot: CGFloat = 40
     /// The closed shape's concave top corners.
     static let closedEar: CGFloat = 6
-    /// The widest open card; fewer limit kinds make it narrower.
-    static let openWidth: CGFloat = 1088
-    /// The narrowest: the header's two sides still fit beside the camera.
+    /// The mascot's column in the open header.
+    static let mascotColumn: CGFloat = 1.6 * openMascot
+    /// The narrowest open card: the header's two sides still fit beside the camera.
     static let minOpenWidth: CGFloat = 820
-    /// About 15 accounts fit in the dense rows, then they scroll; the panel adds room for the shadow.
+    /// About 12 accounts in three blocks fit, then the rows scroll; the panel adds room for the shadow.
     static let maxOpenHeight: CGFloat = 660
     /// The open shape's concave top corners, which the content must clear.
     static let ear: CGFloat = 14
@@ -81,47 +78,74 @@ enum Layout {
     static let belowStatus: CGFloat = 6
     /// The header: the mascot and two lines of answer, never shorter than the notch.
     static func header(notch: CGSize) -> CGFloat { max(notch.height, 56) }
-    static let headings: CGFloat = 24
-    /// Two lines (use and reset, then the pace) up to `denseAfter` rows, then one line.
-    static func row(dense: Bool) -> CGFloat { dense ? 34 : 42 }
-    static let denseAfter = 5
+    /// A provider's heading, over its rule.
+    static let blockHead: CGFloat = 24
+    /// Between two provider blocks.
+    static let blockGap: CGFloat = 10
+    /// An account row: the email over its plan, the cells on one line.
+    static let row: CGFloat = 40
     /// The line for accounts with no reading, with its gap above.
     static let needs: CGFloat = 40
     static let bottom: CGFloat = 10
-    static let markColumn: CGFloat = 20
-    static let nameColumn: CGFloat = 150
-    static let readingColumn: CGFloat = 104
-    static let valueColumn: CGFloat = 40
-    /// Holds a reset ("6d 23h") or, in a one-line row, a warning pace ("full 16h 30m").
-    static let resetColumn: CGFloat = 84
-    /// A limit column's width when the card is not at its widest.
-    static let idealCell: CGFloat = 280
+    /// The next-pick square.
+    static let markColumn: CGFloat = 12
+    /// The email column is as wide as the longest email, and at least this.
+    static let minNameColumn: CGFloat = 170
+    /// Holds "100%" in the pixel face.
+    static let valueColumn: CGFloat = 44
+    /// The meter: a cell per 10%, with a gap between cells.
+    static let meterCells = 10
+    static let meterCell: CGFloat = 5
+    static let meterStep: CGFloat = meterCell + 2
+    static let meterWidth: CGFloat = CGFloat(meterCells) * meterStep - (meterStep - meterCell)
+    /// A limit column's width when the card is not at its widest: number, USED, meter and the note
+    /// ("runs out Sat ~9 PM").
+    static let idealCell: CGFloat = 300
+    /// The narrowest that still holds a "back Sun 11:13 AM" tag.
+    static let minCell: CGFloat = 270
     static let gap: CGFloat = 12
+    /// Kept free beside the open card on a screen it would fill.
+    static let screenMargin: CGFloat = 8
+    /// An email in the row's face.
+    static let nameFont: CGFloat = 13
 
-    /// The mark, name and, when rows differ, Reading columns with the gap after each.
-    static func lead(reading: Bool) -> CGFloat {
-        markColumn + nameColumn + gap * 2 + (reading ? readingColumn + gap : 0)
+    /// Wide enough for the longest shown name. `card` narrows it on a screen with no room, where a
+    /// long email is cut in the middle and its tooltip shows it whole.
+    static func nameColumn(_ accounts: [UsageAccount]) -> CGFloat {
+        let widest = accounts.map { textWidth($0.shownName, size: nameFont, digits: false, weight: .medium) }.max() ?? 0
+        return max(widest + 4, minNameColumn)
     }
 
-    /// Wide enough for `kinds` columns of `idealCell`, so a Codex-only card has no 800 pt bar.
-    static func cardWidth(kinds: Int, reading: Bool) -> CGFloat {
-        let table = lead(reading: reading) + CGFloat(kinds) * idealCell + CGFloat(max(kinds - 1, 0)) * gap
-        return min(max(2 * inset + 2 * rowPadding + table, minOpenWidth), openWidth)
+    /// The header's mascot, "USE NEXT" and provider mark, before the email, and its gap to the camera.
+    static let answerLead: CGFloat = mascotColumn + 100
+
+    /// The open card's width and its email column. Wide enough for `kinds` columns of `idealCell`
+    /// beside the names, and for the longest email in the header left of the camera, so a card of
+    /// short emails has no wide empty bar. With less room the limit columns give way to `minCell`,
+    /// then the email column.
+    static func card(kinds: Int, nameColumn: CGFloat, notch: CGFloat, screen: CGFloat) -> (width: CGFloat, nameColumn: CGFloat) {
+        let columns = CGFloat(kinds)
+        let edges = 2 * inset + 2 * rowPadding + markColumn + gap + columns * gap
+        let table = edges + nameColumn + columns * idealCell
+        let header = 2 * (inset + answerLead + nameColumn) + notch
+        let width = min(max(table, header, minOpenWidth), screen - 2 * screenMargin)
+
+        return (width, min(nameColumn, max(width - edges - columns * minCell, minNameColumn)))
     }
+
     /// Between the items in a closed wing.
     static let wingGap: CGFloat = 4
     /// The closed wings' count, "needs you" and percent; the model tags are a size smaller.
     static let wingFont: CGFloat = 11
     static let tagFont: CGFloat = 10
     static let tagPadding: CGFloat = 5
-    /// The dot before the account Orca uses next.
-    static let dot: CGFloat = 6
 
-    /// The width of a closed wing's words, in its semibold font, rounded up. `digits` measures
-    /// fixed-width digits, as the count and the percent draw.
-    static func textWidth(_ text: String, size: CGFloat, digits: Bool) -> CGFloat {
-        let font = digits ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
-                          : NSFont.systemFont(ofSize: size, weight: .semibold)
+    /// The width of `text` in the system font at `size` and `weight`, rounded up: a closed wing's
+    /// words, or an open card's email. `digits` measures fixed-width digits, as the count and the
+    /// percent draw.
+    static func textWidth(_ text: String, size: CGFloat, digits: Bool, weight: NSFont.Weight = .semibold) -> CGFloat {
+        let font = digits ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+                          : NSFont.systemFont(ofSize: size, weight: weight)
         return ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
@@ -133,8 +157,6 @@ enum Layout {
         return max(left, right)
     }
 
-    /// Above `denseAfter` rows each row takes one line.
-    static func isDense(rows: Int) -> Bool { rows > denseAfter }
 
     /// The least notch height the HUD assumes, also the closed height on a Mac with no notch reading.
     static let minNotch: CGFloat = 37
@@ -146,26 +168,23 @@ extension UsageModel {
         CGSize(width: max(notch.width, 32) + 2 * (Layout.wing + wingExtra), height: notch.height)
     }
 
-    /// The reading of every account with windows when all of them read the same, such as
-    /// "Stale · 48m", "" when all are fresh, or nil when rows differ and need the Reading column.
-    func sharedReading(now: Date) -> String? {
-        let readings = Set(accounts.filter { !$0.windows.isEmpty }
-            .map { readingText($0, readFailed: readError != nil, readAt: readAt, now: now) ?? "" })
-        return readings.count <= 1 ? readings.first ?? "" : nil
-    }
-
     /// What the owner sees now: the open card or the closed wings.
     var shownSize: CGSize { isOpen ? openSize : closedSize }
+
+    /// The open card's width and email column on this screen.
+    func card(_ table: Ledger) -> (width: CGFloat, nameColumn: CGFloat) {
+        Layout.card(kinds: table.widest, nameColumn: nameColumn, notch: notch.width, screen: screenWidth)
+    }
 
     var openSize: CGSize {
         let table = ledger(accounts)
         var height = Layout.header(notch: notch) + Layout.belowStatus + Layout.bottom
-        if !table.rows.isEmpty {
-            height += Layout.headings + CGFloat(table.rows.count) * Layout.row(dense: Layout.isDense(rows: table.rows.count))
+        for block in table.blocks {
+            height += Layout.blockHead + CGFloat(block.rows.count) * Layout.row
         }
+        height += CGFloat(max(table.blocks.count - 1, 0)) * Layout.blockGap
         if !table.signedOut.isEmpty { height += Layout.needs }
-        let width = Layout.cardWidth(kinds: table.kinds.count, reading: sharedReading(now: now ?? Date()) == nil)
-        return CGSize(width: width, height: min(height, Layout.maxOpenHeight))
+        return CGSize(width: card(table).width, height: min(height, Layout.maxOpenHeight))
     }
 }
 
@@ -206,7 +225,6 @@ struct HUDView: View {
     private var shape: NotchShape {
         NotchShape(ear: open ? Layout.ear : Layout.closedEar, radius: open ? 28 : 13)
     }
-    private var theme: Theme { Theme(model.phase) }
 
     private var geometryAnimation: Animation? {
         guard live, !reduceMotion else { return nil }
@@ -220,10 +238,10 @@ struct HUDView: View {
             ZStack(alignment: .top) {
                 Color.black
                 if open {
-                    OpenContent(model: model, theme: theme, live: live, now: now)
+                    OpenContent(model: model, live: live, now: now)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                 } else {
-                    ClosedWings(model: model, theme: theme, live: live, now: now)
+                    ClosedWings(model: model, live: live, now: now)
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .top)
@@ -232,7 +250,6 @@ struct HUDView: View {
             .animation(geometryAnimation, value: open)
             // A new count or model tag widens the closed wings with the same spring, not a snap.
             .animation(geometryAnimation, value: model.wingExtra)
-            .animation(live && !reduceMotion ? .easeInOut(duration: 2) : nil, value: model.phase)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .environment(\.colorScheme, .dark)
@@ -297,31 +314,28 @@ struct ProviderMark: View {
     }
 }
 
-/// "2h 10m" until 100%; under a minute still reads "1m", because shortDuration says "now" there.
-func fillDuration(_ seconds: TimeInterval, now: Date) -> String {
-    shortDuration(until: now.addingTimeInterval(max(seconds, 60)), now: now)
-}
-
 extension BestAccount {
-    /// "98% left", "18% left · full in 3h 10m", "all full · resets in 2h": the room left on the
-    /// fullest limit, then a time only when one fills before its reset, so a HUD with no pace yet
+    /// "2% used", "82% used · runs out Sat ~9 PM", "all full · back Sun 11:13 AM": the fullest
+    /// limit's use, then a time only when one fills before its reset, so a HUD with no pace yet
     /// never claims that the account lasts.
     func paceText(now: Date) -> String {
-        let left = "\(100 - fullest)% left"
+        let used = "\(fullest)% used"
         switch outlook {
-        case .left(let seconds): return "\(left) · full in \(fillDuration(seconds, now: now))"
-        case .lasts: return left
-        case .allFull(let resetAt): return "all full" + (resetAt.map { " · resets in \(shortDuration(until: $0, now: now))" } ?? "")
+        case .left(let seconds): return "\(used) · runs out \(clockText(now.addingTimeInterval(seconds), now: now, rounding: .hour))"
+        case .lasts: return used
+        case .allFull(let resetAt): return "all full" + (resetAt.map { " · back \(clockText($0, now: now))" } ?? "")
         }
     }
 
+    /// The same times as `paceText`, so VoiceOver and the card agree.
     func spoken(now: Date) -> String {
+        let used = "Best account \(account.shownName), \(fullest) percent used"
         switch outlook {
         case .left(let seconds):
-            return "Best account \(account.name), \(fullest) percent used, a limit fills in \(fillDuration(seconds, now: now))"
-        case .lasts: return "Best account \(account.name), \(fullest) percent used"
+            return "\(used), runs out about \(clockText(now.addingTimeInterval(seconds), now: now, rounding: .spokenHour))"
+        case .lasts: return used
         case .allFull(let resetAt):
-            return "All accounts full" + (resetAt.map { ", \(account.name) resets in \(shortDuration(until: $0, now: now))" } ?? "")
+            return "All accounts full" + (resetAt.map { ", \(account.shownName) back \(clockText($0, now: now))" } ?? "")
         }
     }
 }

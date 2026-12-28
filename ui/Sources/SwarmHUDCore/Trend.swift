@@ -25,16 +25,12 @@ public enum Pace: Equatable, Sendable {
     case fillsIn(TimeInterval)
     /// Reaches its reset first.
     case lasts
+}
 
-    /// Red when it fills within the hour or the window is already critical, else orange; a window
-    /// that lasts is calm.
-    public func severity(window: UsageWindow) -> Severity {
-        switch self {
-        case .full: return .critical
-        case .lasts: return .calm
-        case .fillsIn(let seconds): return seconds < 3600 || window.severity == .critical ? .critical : .warn
-        }
-    }
+/// When a window reaches 100% at its pace, before its reset; nil when it lasts, is full, or has no pace.
+public func runsOutAt(_ pace: Pace?, now: Date) -> Date? {
+    if case .fillsIn(let seconds) = pace { return now.addingTimeInterval(seconds) }
+    return nil
 }
 
 /// A drop larger than this from one sample to the next means the window reset.
@@ -294,8 +290,6 @@ extension BestAccount {
         }
     }
 
-    /// A failed read keeps the last numbers, so they are marked old like a stale meter.
-    public func isOld(readFailed: Bool) -> Bool { readFailed || account.windows.contains { !$0.isFresh } }
 
     /// The worse of the used percent and the pace, so a ring that will fill soon warns early.
     public var ringSeverity: Severity { max(Severity(pct: fullest), severity) }
@@ -317,7 +311,7 @@ public enum UsageRing: Equatable, Sendable {
 public func usageRing(_ best: BestAccount?, readFailed: Bool) -> UsageRing {
     guard let best else { return .none }
     return .reading(usedPct: best.fullest, severity: best.ringSeverity,
-                    old: best.isOld(readFailed: readFailed))
+                    old: best.account.isOld(readFailed: readFailed))
 }
 
 /// The closed wings' words: beside the mascot the working count or "needs you", beside the ring

@@ -5,7 +5,15 @@ import SwarmHUDCore
 /// The HUD's data: the last good `swarm usage --json` read, its pace history, and refresh state.
 @MainActor @Observable
 final class UsageModel {
-    var accounts: [UsageAccount] = [] { didSet { updateWings() } }
+    var accounts: [UsageAccount] = [] {
+        didSet {
+            // Measured once per read, since the open size is read on every mouse move.
+            nameColumn = Layout.nameColumn(ledger(accounts).rows)
+            updateWings()
+        }
+    }
+    /// As wide as the longest email; `card` narrows it on a small screen.
+    private(set) var nameColumn = Layout.minNameColumn
     var history: [HistorySample] = [] { didSet { updateWings() } }
     /// Orca's working and waiting agents per provider, from `swarm working --json` (ADR 0190);
     /// empty when none or unknown.
@@ -32,10 +40,11 @@ final class UsageModel {
     var readAt: Date?
     /// Why the last read failed; nil after a good one. The last good accounts stay on screen.
     var readError: String?
-    var refreshing: Set<String> = []
-    var renewing: Set<String> = []
-    /// Per provider, when the next manual refresh is allowed (ADR 0087: once in 300 s).
-    var nextRefresh: [String: Date] = [:]
+    /// A read of Orca is running; the refresh key turns while it does.
+    private(set) var reading = false
+    /// Orca is reading every provider's usage again for the refresh key.
+    private(set) var refreshing = false
+    /// Why the last refresh failed; nil after a good one.
     var refreshError: String?
 
     var isOpen = false
@@ -44,7 +53,8 @@ final class UsageModel {
     /// A fixed mascot turn for `--snapshot`; nil takes turns every 10 minutes.
     var fixedMascot: Int?
     var notch = CGSize(width: 200, height: Layout.minNotch)
-    var phase: DayPhase = .at(Date())
+    /// The width of the screen the HUD is on, which the open card must fit.
+    var screenWidth = CGFloat.infinity
     /// Set by the app delegate: opens the card for the keyboard or a VoiceOver action.
     @ObservationIgnored var toggleFromKeyboard: (() -> Void)?
     /// Set by the app delegate: closes the card at once, after a click.
@@ -55,10 +65,6 @@ final class UsageModel {
     @ObservationIgnored var isFullScreen: (() -> Bool)?
     /// ⌃⌥⇧⌘U was registered; another app may hold it.
     var hotKeyReady = false
-    /// A theme the owner pinned from the menu; nil follows the clock.
-    var pinnedPhase: DayPhase? {
-        didSet { UserDefaults.standard.set(pinnedPhase?.rawValue, forKey: "pinnedPhase"); updatePhase() }
-    }
     /// The owner muted the "needs you" sound from the menu. VoiceOver still says it.
     var muted: Bool {
         didSet { UserDefaults.standard.set(muted, forKey: "muted") }
@@ -66,19 +72,16 @@ final class UsageModel {
 
     let swarm: String?
     private let historyURL: URL
-    private var reading = false
     private var readQueued = false
     private var readingWorking = false
     /// A change signal that came during a read; the read runs again after it, so the change is not
     /// left for the slow poll.
     private var workingQueued = false
-    private var refreshQueued: Set<String> = []
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment, historyURL: URL? = nil) {
         swarm = swarmPath(environment: environment)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.historyURL = historyURL ?? support.appending(path: "SwarmHUD/history.json")
-        pinnedPhase = UserDefaults.standard.string(forKey: "pinnedPhase").flatMap(DayPhase.init(rawValue:))
         muted = UserDefaults.standard.bool(forKey: "muted")
         // A missing or broken file only costs the pace until new samples come in.
         history = (try? JSONDecoder().decode([HistorySample].self, from: Data(contentsOf: self.historyURL))) ?? []
@@ -91,11 +94,8 @@ final class UsageModel {
         wingsChanged?()
     }
 
-    func updatePhase(now: Date = Date()) {
-        phase = pinnedPhase ?? .at(now)
-    }
-
-    /// The cached read: no provider call, so it may run as often as the HUD likes.
+    /// Reads what Orca has (`docs/usage-format.md`), with no refresh, so it may run as often as the
+    /// HUD likes.
     func read() {
         guard !reading else { readQueued = true; return }
         reading = true
@@ -172,54 +172,27 @@ final class UsageModel {
         duringFocus || isFullScreen?() == true
     }
 
-    /// A provider call per provider with a meter, never automatic, at most once in 300 s each.
-    /// An expired account is renewed first; its renewal fetches its provider, so that one is skipped here.
-    func refresh(now: Date = Date()) {
-        accounts.filter { $0.renewalArguments != nil }.forEach(renew)
-        let providers = Set(accounts.map(\.provider)).intersection(["claude", "codex", "agy"])
-            .subtracting(accounts.filter { renewing.contains($0.id) }.map(\.provider))
-            .filter { !refreshing.contains($0) && (nextRefresh[$0] ?? .distantPast) <= now }
-        guard !providers.isEmpty else { return }
+    /// Asks Orca to read every provider's usage again (`swarm usage --refresh`, ADR 0191): Orca reads
+    /// each Claude and Codex account it manages and the active AGY account. A failed refresh says
+    /// why, then reads what Orca already has.
+    func refresh() {
+        guard !refreshing else { return }
+        refreshing = true
         refreshError = nil
-        for provider in providers {
-            refresh(provider: provider, now: now)
-        }
-    }
 
-    private func refresh(provider: String, now: Date = Date()) {
-        guard refreshing.insert(provider).inserted else { refreshQueued.insert(provider); return }
-        nextRefresh[provider] = now.addingTimeInterval(300)
         let swarm = swarm
         Task {
-            let result = await offPool {
-                run(swarm, ["usage", "--refresh", "--provider", provider, "--json"], timeout: 30)
-            }
-            if case .failure(let error) = result { refreshError = "\(providerTitle(provider)): \(error.text)" }
-            refreshing.remove(provider)
+            let result = await offPool { run(swarm, ["usage", "--refresh", "--json"], timeout: 30) }
+            refreshing = false
+            if case .failure(let error) = result { refreshError = error.text }
+            // Not the refresh's own reply: a plain read that began before it ended could still put
+            // older numbers over it. This read runs after that one.
             read()
-            if refreshQueued.remove(provider) != nil { refresh(provider: provider) }
         }
     }
 
-    func renew(_ account: UsageAccount) {
-        guard let arguments = account.renewalArguments, renewing.insert(account.id).inserted else { return }
-        let swarm = swarm
-        Task {
-            await offPool { runRenewal(swarm, arguments) }
-            renewing.remove(account.id)
-            // A renewal must fetch again even during the manual-refresh cooldown. If a fetch is
-            // already running, queue one after it so its pre-renewal result cannot hide success.
-            refreshError = nil
-            refresh(provider: account.provider)
-        }
-    }
-
-    var canRefresh: Bool {
-        let now = Date()
-        let renewable = accounts.contains { $0.renewalArguments != nil && !renewing.contains($0.id) }
-        return (renewable || accounts.contains { ["claude", "codex", "agy"].contains($0.provider) && (nextRefresh[$0.provider] ?? .distantPast) <= now })
-            && refreshing.isEmpty
-    }
+    /// The key is ready whenever no read or refresh runs.
+    var canRefresh: Bool { !reading && !refreshing }
 }
 
 /// `SWARM_BIN` (set by the LaunchAgent) else the usual install places, because launchd's PATH is bare.
@@ -237,25 +210,6 @@ struct RunError: Error {
 /// `run` blocks up to its deadline, so it waits on a GCD thread, not on the Swift concurrency pool.
 nonisolated func offPool<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     await withCheckedContinuation { done in DispatchQueue.global().async { done.resume(returning: work()) } }
-}
-
-/// Runs only the token renewal; usage is fetched by the model after this returns.
-nonisolated func runRenewal(_ executable: String?, _ arguments: [String], timeout: TimeInterval = 60) {
-    guard let executable else { return }
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = arguments
-    process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    process.standardInput = FileHandle.nullDevice
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
-    let exited = DispatchSemaphore(value: 0)
-    process.terminationHandler = { _ in exited.signal() }
-    do { try process.run() } catch { return }
-    guard exited.wait(timeout: .now() + timeout) == .timedOut, process.isRunning else { return }
-    process.terminate()
-    // A child that ignores SIGTERM must not outlive the spinner, or a second Renew starts a second run.
-    if exited.wait(timeout: .now() + 5) == .timedOut, process.isRunning { kill(process.processIdentifier, SIGKILL) }
 }
 
 /// Runs `swarm` with a deadline and returns its stdout. stderr names the failure.

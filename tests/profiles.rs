@@ -207,30 +207,26 @@ fn roles_get_skips_exhausted_agy_gemini_without_blocking_claude() {
         .unwrap()
         .as_secs();
 
-    let meters: Vec<_> = [
-        ("Gemini", "gemini-5h", 300, 25),
-        ("Gemini", "gemini-weekly", 10080, 100),
-        ("Claude & GPT", "3p-5h", 300, 0),
+    // Orca's AGY reading (`orca account list --json`); Orca has no socket here, so a refresh fails.
+    let buckets: Vec<_> = [
+        ("Gemini Models", "gemini-5h", 300, 25),
+        ("Gemini Models", "gemini-weekly", 10080, 100),
+        ("Claude and GPT models", "3p-5h", 300, 0),
     ]
     .into_iter()
-    .map(|(label, window, minutes, used)| {
+    .map(|(group, window, minutes, used)| {
         serde_json::json!({
-            "provider": "agy", "account": null, "label": label,
-            "window": window, "window_minutes": minutes, "used_pct": used,
-            "reset_time_seconds": if window == "gemini-5h" { Some(now - 1) } else { None }, "state": "fresh", "source": "agy_cli",
-            "reason": null, "reason_code": null, "as_of_seconds": now
+            "id": window, "group": group, "windowMinutes": minutes, "usedPercent": used,
+            "resetsAt": if window == "gemini-5h" { Some((now - 1) * 1000) } else { None },
         })
     })
     .collect();
 
-    std::fs::write(
-        home.join(".swarm/agy-usage.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "accounts": [{"home": "agy", "meters": meters}]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let reply = serde_json::json!({"ok": true, "result": {"rateLimits": {"antigravityAccounts": [
+        {"accountId": "a1", "email": "gil@example.com", "active": true,
+         "rateLimits": {"status": "ok", "updatedAt": now * 1000, "buckets": buckets}}]}}});
+    // `printf` is the shell's own: this PATH holds only the stand-in CLIs.
+    tool(&home, "orca", &format!("printf '%s\\n' '{reply}'"));
 
     let output = swarm(&home, &[("PATH", &bin)], &["roles", "get", "chat"]);
 

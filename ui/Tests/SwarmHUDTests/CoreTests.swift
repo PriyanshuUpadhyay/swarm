@@ -18,7 +18,7 @@ private let fixture = """
 ]}
 """
 
-@Test func decodesV1AndGroupsAccountsInColumnOrder() throws {
+@Test func decodesV1IntoOneAccountPerProviderAndName() throws {
     let snapshot = try UsageSnapshot.decode(Data(fixture.utf8))
     let list = accounts(from: snapshot.meters)
     #expect(list.map(\.id) == ["codex/default", "claude/work", "claude/spare"])
@@ -35,22 +35,16 @@ private let fixture = """
     }
 }
 
-@Test func expiredClaudeTokenOffersRenewWithTheExactAccountArgument() throws {
-    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"work space; $(echo no)","label":"Work","state":"failed","reason":"New warning text","reason_code":"token_expired"}]}"#
+@Test func anAccountWithOldNumbersKeepsWhyOrcaCouldNotReadItAgain() throws {
+    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"work","label":"work","window":"7d","window_minutes":10080,"used_pct":2,"state":"stale","reason":"Claude usage is rate limited right now."}]}"#
     let list = accounts(from: try UsageSnapshot.decode(Data(json.utf8)).meters)
-    #expect(list[0].problem == "New warning text")
-    #expect(list[0].renewalArguments == ["run", "claude", "--account", "work space; $(echo no)", "--", "-p", "/usage"])
+    #expect(list[0].problem == nil && list[0].readError == "Claude usage is rate limited right now.")
 }
 
-@Test func renewRequiresClaudeAndTheExpiredReasonCode() {
-    for provider in ["claude", "codex", "agy"] {
-        for code in [nil, "relogin_required", "refresh_failed", "no_credentials", "future_code", "token_expired"] {
-            let meter = UsageMeter(provider: provider, account: "a", label: "a", window: nil, windowMinutes: nil,
-                                   usedPct: nil, resetTimeSeconds: nil, state: "failed", reason: "Token expired", reasonCode: code)
-            let row = accounts(from: [meter])[0]
-            #expect((row.renewalArguments != nil) == (provider == "claude" && code == "token_expired"))
-        }
-    }
+@Test func anInvalidWindowSaysNothingAboutTheGoodOneBesideIt() throws {
+    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"work","label":"work","window":"5h","window_minutes":300,"state":"failed","reason":"Orca's reading of this window is invalid"},{"provider":"claude","account":"work","label":"work","window":"7d","window_minutes":10080,"used_pct":19,"state":"fresh"}]}"#
+    let list = accounts(from: try UsageSnapshot.decode(Data(json.utf8)).meters)
+    #expect(list[0].readError == nil && !list[0].hasNoSessionLimit)
 }
 
 @Test func codexSlotsTakeTheirKindFromTheWindowLength() {
@@ -79,18 +73,36 @@ private let fixture = """
     #expect(shortDuration(until: Date(timeIntervalSince1970: 60), now: now) == "1m")
 }
 
-@Test func dayPhaseHours() {
-    #expect([4, 5, 8, 9, 16, 17, 20, 21, 0].map { DayPhase.at(hour: $0) }
-            == [.night, .dawn, .dawn, .day, .day, .dusk, .dusk, .night, .night])
+@Test func clockTextNamesTheDayUnderSixDaysAndRoundsAPaceToTheHour() {
+    let utc = TimeZone(identifier: "UTC")!
+    let now = Date(timeIntervalSince1970: 100_000) // Fri Jan 2 1970, 03:46:40 UTC
+    let at = { (hours: Double) in now.addingTimeInterval(hours * 3600) }
+
+    #expect(clockText(at(2), now: now, timeZone: utc) == "Fri 5:46 AM")
+    #expect(clockText(at(2), now: now, rounding: .hour, timeZone: utc) == "Fri ~6 AM")
+    #expect(clockText(Date(timeIntervalSince1970: 172_800 + 21 * 3600), now: now, timeZone: utc) == "Sat 9 PM")
+    #expect(clockText(at(6 * 24), now: now, timeZone: utc) == "Jan 8")
+    // A time gone by, or under a minute away, is "now", never a weekday that reads as to come.
+    #expect(clockText(at(-72), now: now, timeZone: utc) == "now")
+    #expect(clockText(now.addingTimeInterval(30), now: now, timeZone: utc) == "now")
+
+    // A pace never rounds back to an hour already gone: 3:46 AM + 10m rounds up to 4 AM.
+    #expect(clockText(now.addingTimeInterval(600), now: now, rounding: .hour, timeZone: utc) == "Fri ~4 AM")
+    // 3:20 AM at 3:10 AM is under the half hour, but 3 AM has gone by, so it still says 4 AM.
+    let early = Date(timeIntervalSince1970: 86_400 + 3 * 3600 + 600) // Fri Jan 2 1970, 03:10 UTC
+    #expect(clockText(early.addingTimeInterval(600), now: early, rounding: .hour, timeZone: utc) == "Fri ~4 AM")
+    #expect(clockText(at(2), now: now, rounding: .spokenHour, timeZone: utc) == "Fri 6 AM")
+
+    // A zone on the half hour rounds to its own hour: 5:46 AM UTC is 11:16 AM in +05:30.
+    let kolkata = TimeZone(secondsFromGMT: 5 * 3600 + 1800)!
+    #expect(clockText(at(2), now: now, rounding: .hour, timeZone: kolkata) == "Fri ~11 AM")
+    #expect(clockText(at(2.5), now: now, rounding: .hour, timeZone: kolkata) == "Fri ~12 PM")
 }
 
-@Test func nextPhaseChangeWrapsToTomorrowDawn() {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "UTC")!
-    let at = { (h: Int, m: Int) in calendar.date(from: DateComponents(year: 2026, month: 10, day: 15, hour: h, minute: m))! }
-    #expect(DayPhase.nextChange(after: at(14, 52), calendar: calendar) == at(17, 0))
-    #expect(DayPhase.nextChange(after: at(22, 10), calendar: calendar)
-            == calendar.date(from: DateComponents(year: 2026, month: 10, day: 16, hour: 5))!)
+@Test func onlyAPaceThatFillsBeforeTheResetRunsOut() {
+    let now = Date(timeIntervalSince1970: 100_000)
+    #expect(runsOutAt(.fillsIn(3600), now: now) == now.addingTimeInterval(3600))
+    #expect(runsOutAt(.lasts, now: now) == nil && runsOutAt(.full, now: now) == nil && runsOutAt(nil, now: now) == nil)
 }
 
 @Test func twoLimitsOfOneLengthKeepTheFullerInOneColumn() {
@@ -109,107 +121,46 @@ func window(_ kind: WindowKind, _ pct: Int, resetIn hours: Double? = nil, now: D
 }
 
 func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> UsageAccount {
-    UsageAccount(provider: provider, name: name, windows: windows, problem: windows.isEmpty ? "Token expired" : nil,
-                 renewalArguments: nil)
+    UsageAccount(provider: provider, name: name, windows: windows, problem: windows.isEmpty ? "Token expired" : nil)
 }
 
-@Test func historyDropsRepeatsAndOldSamples() {
-    let now = Date(timeIntervalSince1970: 10 * 86400)
-    let old = HistorySample(account: "a", window: "week", pct: 1, asOf: now.timeIntervalSince1970 - 8 * 86400)
-    let one = HistorySample(account: "a", window: "week", pct: 5, asOf: now.timeIntervalSince1970 - 60)
-    #expect(appendHistory([old, one], [one], now: now) == [one])
-    let many = (0..<6000).map { HistorySample(account: "a", window: "session", pct: 1, asOf: now.timeIntervalSince1970 - Double($0)) }
-    #expect(appendHistory(many, [], now: now).count == 5000)
-}
-
-@Test func sessionPaceFillsBeforeTheResetFromTheLastHour() {
-    let now = Date(timeIntervalSince1970: 100_000)
-    let owner = account("claude", "a", [])
-    let history = [
-        // Older than the hour: left out of the burn.
-        HistorySample(account: "claude/a", window: "session", pct: 10, asOf: 100_000 - 3 * 3600),
-        HistorySample(account: "claude/a", window: "session", pct: 40, asOf: 100_000 - 3600),
-        HistorySample(account: "claude/a", window: "session", pct: 70, asOf: 100_000),
-    ]
-    #expect(pace(account: owner, window: window(.session, 70, resetIn: 3), history: history, now: now) == .fillsIn(3600))
-    #expect(pace(account: owner, window: window(.session, 70, resetIn: 0.5), history: history, now: now) == .lasts)
-    #expect(pace(account: owner, window: window(.session, 70, resetIn: 3), history: [], now: now) == nil)
-}
-
-@Test func aResetStartsANewSegment() {
-    let samples = [90, 95, 10, 20].enumerated().map {
-        HistorySample(account: "a", window: "session", pct: $1, asOf: Double($0) * 600)
-    }
-    #expect(currentSegment(samples).map(\.pct) == [10, 20])
-    // Right after a reset there is one sample in the new segment, so no pace from the old one.
-    let now = Date(timeIntervalSince1970: 1200)
-    let afterReset = Array(samples.prefix(3)).map { HistorySample(account: "claude/a", window: $0.window, pct: $0.pct, asOf: $0.asOf) }
-    #expect(pace(account: account("claude", "a", []), window: window(.session, 10, resetIn: 5, now: now), history: afterReset, now: now) == nil)
-}
-
-@Test func weekPaceWaitsForADayThenUsesTheWholeWindow() {
-    let now = Date(timeIntervalSince1970: 100_000)
-    let owner = account("claude", "a", [])
-    // 20 h into the week: no pace yet.
-    #expect(pace(account: owner, window: window(.week, 50, resetIn: 148), history: [], now: now) == nil)
-    // 48 h in at 48%: 1%/h, full in 52 h, before the reset 120 h away.
-    #expect(pace(account: owner, window: window(.fable, 48, resetIn: 120), history: [], now: now) == .fillsIn(52 * 3600))
-    // 96 h in at 24%: 0.25%/h lasts to the reset.
-    #expect(pace(account: owner, window: window(.week, 24, resetIn: 72), history: [], now: now) == .lasts)
-    #expect(pace(account: owner, window: window(.week, 100, resetIn: 72), history: [], now: now) == .full)
-}
-
-@Test func paceColourTurnsRedWithinTheHourOrWhenCritical() {
-    #expect(Pace.fillsIn(2 * 3600).severity(window: window(.week, 50)) == .warn)
-    #expect(Pace.fillsIn(1800).severity(window: window(.week, 50)) == .critical)
-    #expect(Pace.fillsIn(5 * 3600).severity(window: window(.week, 96)) == .critical)
-    #expect(Pace.lasts.severity(window: window(.week, 96)) == .calm)
-}
-
-@Test func bestAccountIsTheLowestFullestWindowFirstOnATie() {
-    let now = Date(timeIntervalSince1970: 100_000)
-    let busy = account("claude", "busy", [window(.session, 10, resetIn: 2), window(.week, 60, resetIn: 50)])
-    let tiedFirst = account("codex", "tied-first", [window(.week, 30, resetIn: 160)])
-    let tiedSecond = account("claude", "tied-second", [window(.session, 30, resetIn: 2)])
-    let signedOut = account("claude", "signed-out", [])
-    let agyFree = account("agy", "Claude & GPT", [window(.session, 0, resetIn: 5), window(.week, 0, resetIn: 160)])
-    let best = bestAccount([signedOut, agyFree, busy, tiedFirst, tiedSecond], history: [], now: now)
-    #expect(best == BestAccount(account: tiedFirst, outlook: .lasts))
-    #expect(bestAccount([signedOut, agyFree], history: [], now: now) == nil)
-    // Its shortest fill time before a reset: the fable window (1%/h, 52 h) beats a week that lasts.
-    let filling = account("claude", "filling", [window(.week, 24, resetIn: 72), window(.fable, 48, resetIn: 120)])
-    #expect(bestAccount([filling], history: [], now: now)?.outlook == .left(52 * 3600))
-}
-
-@Test func allFullShowsTheEarliestTimeAnAccountIsUsableAgain() {
-    let now = Date(timeIntervalSince1970: 100_000)
-    // Usable again when its later full window resets: 30 h.
-    let both = account("claude", "both", [window(.session, 100, resetIn: 2), window(.week, 100, resetIn: 30)])
-    // One full window resetting in 5 h.
-    let one = account("codex", "one", [window(.week, 100, resetIn: 5), window(.session, 40, resetIn: 1)])
-    let best = bestAccount([both, one], history: [], now: now)
-    #expect(best?.account.name == "one")
-    #expect(best?.outlook == .allFull(resetAt: now.addingTimeInterval(5 * 3600)))
-    let unknown = account("claude", "unknown", [window(.week, 100)])
-    #expect(bestAccount([unknown], history: [], now: now)?.outlook == .allFull(resetAt: nil))
-    // One account with room left ends the all-full state.
-    let room = account("codex", "room", [window(.week, 99, resetIn: 5)])
-    #expect(bestAccount([both, room], history: [], now: now)?.account.name == "room")
-}
-
-@Test func ledgerHasOneColumnPerKindClaudeFirstAndFoldsSignedOut() {
+@Test func ledgerHasABlockPerProviderWithItsOwnColumnsWeekFirst() {
     let codexA = account("codex", "a", [window(.week, 1)])
-    let claudeA = account("claude", "a", [window(.session, 1), window(.fable, 1)])
+    let claudeA = account("claude", "a", [window(.week, 1), window(.fable, 1)])
     let codexB = account("codex", "b", [window(.session, 1), window(.week, 1)])
     let claudeB = account("claude", "b", [window(.week, 1)])
     let signedOut = account("claude", "c", [])
-    let table = ledger([codexA, claudeA, codexB, signedOut, claudeB])
-    #expect(table.kinds == [.session, .week, .fable])
-    #expect(table.rows.map(\.id) == ["claude/a", "claude/b", "codex/a", "codex/b"])
+    let table = ledger([codexA, claudeA, codexB, signedOut, claudeB, account("agy", "x", [window(.session, 1)])])
+    #expect(table.blocks.map(\.provider) == ["claude", "codex", "agy"])
+    // Claude has Week and Fable week, Codex Week and 5-hour: no column for another provider's limit.
+    #expect(table.blocks.map(\.kinds) == [[.week, .fable], [.week, .session], [.session]])
+    #expect(table.rows.map(\.id) == ["claude/a", "claude/b", "codex/a", "codex/b", "agy/x"])
     #expect(table.signedOut.map(\.id) == ["claude/c"])
-    // One Codex account: only its own kinds, so a Codex-only HUD has no empty Fable column.
-    #expect(ledger([codexA]).kinds == [.week])
-    #expect(ledger([account("agy", "x", [window(.week, 1)]), codexA]).rows.map(\.provider) == ["codex", "agy"])
+    #expect(table.widest == 2)
+    #expect(ledger([signedOut]).blocks.isEmpty)
+}
+
+@Test func onlyAnAgyQuotaGroupSharesTheEmailOfTheRowAbove() {
+    func row(_ provider: String, _ name: String, group: String? = nil) -> UsageAccount {
+        var row = account(provider, name, [window(.week, 1)])
+        row.email = "bo@example.com"
+        row.group = group
+        return row
+    }
+    let claude = LedgerBlock(provider: "claude", kinds: [.week], rows: [row("claude", "a"), row("claude", "b")])
+    let agy = LedgerBlock(provider: "agy", kinds: [.week],
+                          rows: [row("agy", "bo-gemini", group: "Gemini"), row("agy", "bo-claude", group: "Claude")])
+    // Two Claude accounts that Orca gives one email each keep their email and next-pick square.
+    #expect(!claude.continuesAbove(1))
+    #expect(agy.continuesAbove(1) && !agy.continuesAbove(0))
+}
+
+@Test func anAccountShowsOrcasEmailInFullAndAnAgyRowItsGroup() throws {
+    let json = #"{"schema":"swarm.usage.v1","meters":[{"provider":"claude","account":"ana.example.com","label":"ana.example.com","window":"7d","window_minutes":10080,"used_pct":1,"state":"fresh","email":"ana@example.com","plan":"max_20x"},{"provider":"agy","account":"bo.example.com-gemini","label":"Gemini","window":"gemini-weekly","window_minutes":10080,"used_pct":2,"state":"fresh","email":"bo@example.com"},{"provider":"codex","account":"system","label":"system","window":"primary","window_minutes":10080,"used_pct":3,"state":"fresh"}]}"#
+    let list = accounts(from: try UsageSnapshot.decode(Data(json.utf8)).meters)
+    #expect(list.map(\.shownName) == ["ana@example.com", "bo@example.com", "system"])
+    #expect(list.map(\.group) == [nil, "Gemini", nil])
+    #expect(list[0].plan == "max_20x")
 }
 
 @Test func agyGroupsDecodeIntoSeparateRowsWithSessionAndWeekWindows() throws {
@@ -263,20 +214,6 @@ func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> Us
     var claude = account("claude", "c", [window(.session, 99)])
     claude.resetCredits = codex.resetCredits
     #expect(!BestAccount(account: claude, outlook: .lasts).offersReset)
-}
-
-@Test func aFullAccountSaysWhenItRunsAgainAndItsResets() {
-    let utc = TimeZone(identifier: "UTC")!
-    let now = Date(timeIntervalSince1970: 100_000) // Fri Jan 2 1970, 03:46:40 UTC
-    var codex = account("codex", "default", [window(.week, 100, resetIn: 47)])
-    codex.resetCredits = ResetCredits(available: 3, expiryTimeSeconds: nil)
-    #expect(codex.full?.text(now: now, timeZone: utc) == "Full · back Sun 2:46 AM (in 1d 23h) · 3 resets ready")
-    // Two full windows: it runs again only when the later one resets.
-    let both = account("claude", "c", [window(.week, 100, resetIn: 2), window(.fable, 100, resetIn: 200)])
-    #expect(both.full?.text(now: now, timeZone: utc) == "Full · back Jan 10, 11:46 AM (in 8d 8h)")
-    #expect(account("claude", "c", [window(.week, 100)]).full?.text(now: now, timeZone: utc) == "Full · reset time unknown")
-    #expect(account("claude", "c", [window(.week, 100, resetIn: 0)]).full?.text(now: now, timeZone: utc) == "Full · back now")
-    #expect(account("claude", "c", [window(.week, 99, resetIn: 2), window(.fable, 3, resetIn: 2)]).full == nil)
 }
 
 @Test func aClaudeReadingWithNoFiveHourWindowHasNoSessionLimit() throws {

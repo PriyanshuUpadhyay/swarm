@@ -1,10 +1,9 @@
 use super::*;
 
-const ACCOUNTS: &str = include_str!("../../tests/fixtures/orca/accounts.json");
 const WORKTREES: &str = include_str!("../../tests/fixtures/orca/worktree-ps.json");
 
 fn snapshot() -> Snapshot {
-    Snapshot::from_value(serde_json::from_str(ACCOUNTS).unwrap())
+    Snapshot::from_value(serde_json::from_str(ACCOUNTS_FIXTURE).unwrap())
 }
 
 fn list(provider: Provider) -> Vec<OrcaAccount> {
@@ -70,7 +69,7 @@ fn codex_homes_sit_in_orca_data_and_the_system_login_needs_auth() {
         [false, true, false]
     );
 
-    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let mut value: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
     value["result"]["codex"]["systemDefault"]["hasAuth"] = json!(false);
     value["result"]["codex"]["activeAccountId"] = Value::Null;
     value["result"]["codex"]["accounts"][1]["id"] = json!("../escape");
@@ -87,7 +86,7 @@ fn codex_homes_sit_in_orca_data_and_the_system_login_needs_auth() {
 
 #[test]
 fn the_system_account_is_active_when_orca_names_no_account() {
-    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let mut value: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
     value["result"]["claude"]["activeAccountId"] = Value::Null;
     let claude = accounts_in(
         &Snapshot::from_value(value.clone()),
@@ -223,7 +222,7 @@ fn agy_meters_come_per_account_and_bucket_with_fresh_stale_and_failed() {
 
 #[test]
 fn a_bad_agy_bucket_fails_alone() {
-    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let mut value: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
     let buckets =
         &mut value["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"]["buckets"];
     buckets[0]["usedPercent"] = json!(140);
@@ -242,7 +241,7 @@ fn a_bad_agy_bucket_fails_alone() {
 
 #[test]
 fn an_agy_error_with_buckets_keeps_their_numbers_stale() {
-    let mut value: Value = serde_json::from_str(ACCOUNTS).unwrap();
+    let mut value: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
     let limits = &mut value["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"];
     limits["status"] = json!("error");
     limits["error"] = json!("refresh failed");
@@ -274,16 +273,6 @@ fn orca_not_running_fails_clean() {
     )
     .unwrap_err();
     assert!(error.contains("Orca did not answer"), "{error}");
-    let meters = agy_usage(Err(&error), 1);
-    assert_eq!(meters.len(), 1);
-    assert_eq!(
-        (
-            meters[0].state.as_str(),
-            meters[0].reason_code,
-            meters[0].account.as_deref()
-        ),
-        ("failed", Some(ReasonCode::ReadFailed), None)
-    );
     assert_eq!(working_snapshot(&Value::Null)["agents"], json!([]));
     assert_eq!(working_snapshot(&Value::Null)["working"], json!({}));
 }
@@ -322,4 +311,19 @@ fn working_keeps_working_and_needs_you_agents_of_every_kind() {
             "working/wt-two/pi/s-pi-work",
         ]
     );
+}
+
+#[test]
+fn a_failed_read_keeps_the_list_for_a_minute_and_a_failure_is_reused_for_ten_seconds() {
+    let list = || Ok(Snapshot(json!({"result": 1})));
+    let failed = || Err("no answer".to_string());
+    let start = Instant::now();
+    let at = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+
+    let mut last = None;
+    assert!(answer_at(&mut last, at(0), list).is_ok());
+    assert!(answer_at(&mut last, at(30), failed).is_ok());
+    assert!(answer_at(&mut last, at(70), failed).is_err());
+    assert!(answer_at(&mut last, at(75), list).is_err());
+    assert!(answer_at(&mut last, at(90), list).is_ok());
 }

@@ -1,43 +1,51 @@
-// The open usage card: the mascot and answer, a ledger with one column per limit kind,
-// and one line for accounts with no reading.
+// The open usage card: the mascot and which account to use next, one line that says how fresh
+// the numbers are, then a block per provider and one line for accounts with no reading.
 import SwarmHUDCore
 import SwiftUI
 
 struct OpenContent: View {
     let model: UsageModel
-    let theme: Theme
     let live: Bool
     let now: Date
 
     var body: some View {
         let table = ledger(model.accounts)
-        let showsReading = model.sharedReading(now: now) == nil
-        let dense = Layout.isDense(rows: table.rows.count)
+        let nameColumn = model.card(table).nameColumn
+
         VStack(spacing: 0) {
             status.frame(height: Layout.header(notch: model.notch))
             Spacer().frame(height: Layout.belowStatus)
-            if !table.rows.isEmpty {
-                headings(table.kinds, showsReading: showsReading)
-                let rows = VStack(spacing: 0) {
-                    // Account order is the reader's inside a provider, so a sign-in never moves a row.
-                    ForEach(Array(table.rows.enumerated()), id: \.element.id) { index, account in
-                        AccountRow(account: account, kinds: table.kinds, dense: dense, theme: theme, now: now,
-                                   showsReading: showsReading,
-                                   history: model.history, readFailed: model.readError != nil, readAt: model.readAt)
-                            .padding(.horizontal, Layout.rowPadding)
-                            .background(index.isMultiple(of: 2) ? Color.clear : theme.stripe)
-                            .overlay(alignment: .top) { Palette.rule.frame(height: 1) }
+
+            if !table.blocks.isEmpty {
+                let blocks = VStack(spacing: Layout.blockGap) {
+                    ForEach(table.blocks) { block in
+                        VStack(spacing: 0) {
+                            BlockHead(block: block, nameColumn: nameColumn)
+
+                            // Account order is the reader's inside a provider, so a sign-in never moves a row.
+                            ForEach(Array(block.rows.enumerated()), id: \.element.id) { index, account in
+                                let continues = block.continuesAbove(index)
+                                AccountRow(account: account, kinds: block.kinds, nameColumn: nameColumn, continues: continues,
+                                           now: now, history: model.history, readFailed: model.readError != nil,
+                                           readAt: model.readAt)
+                                    .overlay(alignment: .top) {
+                                        if index > 0 && !continues { Palette.glassRule.frame(height: 1) }
+                                    }
+                            }
+                        }
                     }
                 }
+
                 // The card stops at `maxOpenHeight`; past it the rows scroll. Only then, because
                 // `--snapshot`'s ImageRenderer draws a ScrollView empty.
                 ViewThatFits(in: .vertical) {
-                    rows
-                    ScrollView { rows }
+                    blocks
+                    ScrollView { blocks }
                 }
             }
+
             if !table.signedOut.isEmpty {
-                SignedOutLine(accounts: table.signedOut, renewing: model.renewing, onRenew: model.renew)
+                SignedOutLine(accounts: table.signedOut)
             }
             Spacer(minLength: 0)
         }
@@ -47,114 +55,101 @@ struct OpenContent: View {
         .onTapGesture { model.closeHUD?() }
     }
 
-    /// One heading per limit kind, the same for every provider, so Week sits in one column.
-    private func headings(_ kinds: [WindowKind], showsReading: Bool) -> some View {
-        HStack(spacing: Layout.gap) {
-            Spacer().frame(width: Layout.markColumn)
-            Text("Account").frame(width: Layout.nameColumn, alignment: .leading)
-            if showsReading {
-                Text("Reading").frame(width: Layout.readingColumn, alignment: .leading)
-            }
-            ForEach(kinds, id: \.self) { kind in
-                Text(columnTitle(kind)).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(Palette.tertiary)
-        .padding(.horizontal, Layout.rowPadding)
-        .frame(height: Layout.headings)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    private func columnTitle(_ kind: WindowKind) -> String {
-        switch kind {
-        case .session: return "Session · 5h"
-        case .week: return "Week"
-        case .fable: return "Fable week"
-        }
-    }
-
     /// The closed wing shows it on the left, so it stays on the left when the card opens. Who it is
     /// and who drew it shows on hover; the guests' licences ask for that credit.
     private var mascot: some View {
         let turn = model.mascotTurn(now: now)
         return model.mascot(now: now, height: Layout.openMascot, live: live)
-            .frame(width: 1.6 * Layout.openMascot, height: Layout.openMascot)
+            .frame(width: Layout.mascotColumn, height: Layout.openMascot)
             .help("\(MascotCast.name(turn)) · \(MascotCast.guest(turn)?.credit ?? "swarm's own art")")
     }
 
-    /// The mascot and which account to use next left of the camera, the phase and read age right of it.
+    /// The mascot and which account to use next left of the camera; how fresh the numbers are and
+    /// the refresh key right of it.
     private var status: some View {
         let wing = max((model.openSize.width - 2 * Layout.inset - model.notch.width) / 2 - 12, 0)
         let best = bestAccount(model.accounts, history: model.history, now: now)
+
         return HStack(spacing: 0) {
             HStack(spacing: 10) {
                 mascot
-                VStack(alignment: .leading, spacing: 3) {
+
+                VStack(alignment: .leading, spacing: 4) {
                     if let best {
-                        // A long name gives way; the room left always shows.
+                        // The email has the first line to itself; only a card too narrow for it cuts
+                        // it, in the middle, and its tooltip shows it whole.
                         HStack(spacing: 0) {
-                            Circle().fill(theme.fill(best.severity)).frame(width: 7, height: 7).padding(.trailing, 7)
-                            Text("Use next ").foregroundStyle(Palette.tertiary).fixedSize()
-                            if best.isOld(readFailed: model.readError != nil) { Text("~").fixedSize() }
-                            // The mark names the provider, so a narrow card keeps room for the name.
-                            ProviderMark(provider: best.account.provider, size: 12).padding(.trailing, 4)
-                            Text(best.account.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                                .layoutPriority(1)
-                            Text(" · ").fixedSize()
-                            Text(best.paceText(now: now)).fixedSize()
-                                .foregroundStyle(best.severity == .calm ? Palette.primary : Palette.ink(best.severity))
+                            Text("USE NEXT").font(Pixel.font(9)).foregroundStyle(Palette.glassDim).fixedSize()
+                                .padding(.trailing, 8)
+                            ProviderMark(provider: best.account.provider, size: 12).padding(.trailing, 5)
+                            Text(best.account.shownName).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                                .help(best.account.shownName)
                         }
-                        .foregroundStyle(Palette.primary)
+                        .foregroundStyle(Palette.lit)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(best.spoken(now: now))
-                        Text(roomText(best))
-                            .font(.system(size: 11))
-                            .foregroundStyle(Palette.tertiary)
-                            .lineLimit(1).truncationMode(.tail)
+
+                        paceLine(best)
                     } else {
                         // The cause names the fix (for example "swarm not found; set SWARM_BIN").
                         Text(model.readError.map { "\($0) · retries each minute" } ?? "No usage reading")
-                            .foregroundStyle(Palette.secondary)
+                            .foregroundStyle(Palette.stale)
                             .lineLimit(1).truncationMode(.tail)
                             .help(model.readError ?? "")
                     }
                 }
             }
             .frame(width: wing, alignment: .leading)
+
             Spacer(minLength: 0)
+
             HStack(spacing: 6) {
-                Image(systemName: theme.symbol).font(.system(size: 11)).accessibilityHidden(true)
-                Text(model.phase.title)
-                Text("·").accessibilityHidden(true)
                 if let refreshError = model.refreshError {
-                    Text(refreshError).foregroundStyle(Palette.warn).lineLimit(1).truncationMode(.tail)
+                    Text(refreshError).foregroundStyle(Palette.stale).lineLimit(1).truncationMode(.tail)
                 } else {
                     Text(age).monospacedDigit()
                 }
-                // Every row read the same, so the table drops its Reading column and says it here.
-                if let shared = model.sharedReading(now: now), !shared.isEmpty {
+                // How many accounts have an old reading, and how old it is.
+                if let old = oldText {
                     Text("·").accessibilityHidden(true)
-                    Text("all \(shared.prefix(1).lowercased() + shared.dropFirst())").foregroundStyle(Palette.warn).monospacedDigit()
+                    Text(old).foregroundStyle(Palette.stale).monospacedDigit().lineLimit(1)
                 }
-                Button { model.refresh() } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .rotationEffect(.degrees(model.refreshing.isEmpty ? 0 : 180))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(model.canRefresh ? Palette.secondary : Palette.tertiary.opacity(0.6))
-                .disabled(!model.canRefresh)
-                .help(model.refreshError ?? (model.canRefresh ? "Refresh usage" : "Next refresh in a few minutes"))
-                .accessibilityLabel("Refresh usage")
+
+                refreshKey
             }
-            .foregroundStyle(Palette.tertiary)
+            .foregroundStyle(Palette.glassDim)
             .frame(width: wing, alignment: .trailing)
         }
         .font(.system(size: 12, weight: .medium))
+    }
+
+    /// How much the best account has used and when it runs out, then the next choice.
+    private func paceLine(_ best: BestAccount) -> some View {
+        HStack(spacing: 0) {
+            Text(best.paceText(now: now)).fixedSize()
+                .foregroundStyle(best.fullest >= 100 ? Palette.signal : Palette.lit)
+                // The line above already says it to VoiceOver.
+                .accessibilityHidden(true)
+            Text(" · " + roomText(best)).foregroundStyle(Palette.glassDim).lineLimit(1).truncationMode(.tail)
+        }
+        .font(.system(size: 11.5))
+        .help(roomText(best))
+    }
+
+    private var refreshKey: some View {
+        Button { model.refresh() } label: {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 11, weight: .semibold))
+                // A quarter turn in one step while Orca is read, as the pack's knob.
+                .rotationEffect(.degrees(model.canRefresh ? 0 : 90))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(model.canRefresh ? Palette.lit : Palette.glassOff)
+        .disabled(!model.canRefresh)
+        .help(model.refreshError ?? (model.canRefresh ? "Ask Orca to read usage again" : "Orca is reading usage…"))
+        .accessibilityLabel("Refresh usage")
     }
 
     /// The other provider's best account, since a limit on one provider leaves the other free.
@@ -162,7 +157,7 @@ struct OpenContent: View {
         let others = model.accounts.filter { $0.provider != best.account.provider }
         // A full account is no room, so the line falls back to the count.
         if let other = bestAccount(others, history: model.history, now: now), other.fullest < 100 {
-            return "Room on \(providerTitle(other.account.provider)) \(other.account.name): \(100 - other.fullest)% left"
+            return "then \(providerTitle(other.account.provider)) \(other.account.shownName), \(other.fullest)% used"
         }
         let read = model.accounts.filter { !$0.windows.isEmpty }.count
         return "\(read) \(read == 1 ? "account" : "accounts") read"
@@ -173,5 +168,17 @@ struct OpenContent: View {
         guard let readAt = model.readAt else { return "reading…" }
         let minutes = Int(now.timeIntervalSince(readAt) / 60)
         return minutes < 1 ? "updated now" : "updated \(minutes)m ago"
+    }
+
+    /// "3 read 3d ago": how many accounts show an old reading, and the oldest one's age. After a
+    /// failed read every number is old. Nil when every reading is fresh.
+    private var oldText: String? {
+        let failed = model.readError != nil
+        let old = model.accounts.filter { $0.isOld(readFailed: failed) }
+        guard !old.isEmpty else { return nil }
+        let ages = old.flatMap { $0.windows.filter { $0.isOld(readFailed: failed) }.compactMap(\.asOf) }
+            + (failed ? [model.readAt].compactMap { $0 } : [])
+        let count = old.count == model.accounts.filter({ !$0.windows.isEmpty }).count ? "all" : "\(old.count)"
+        return ages.min().map { "\(count) read \(ageText(since: $0, now: now)) ago" } ?? "\(count) old"
     }
 }

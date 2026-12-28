@@ -3,7 +3,7 @@ import { Api, ApiError } from "./api";
 import { App } from "./app";
 import { Lifecycle } from "./lifecycle";
 import { tree } from "./nav-fixtures";
-import { hudCard, Settings, setUpAll, untilText, waitText } from "./settings";
+import { hudCard, Settings, setUpAll, signedIn, untilText, waitText } from "./settings";
 import { type Doctor, type Meter, type SetupPlan } from "./settings-types";
 
 const ROLES = { revision: "rev-1", min_usage_left_pct: 5, profiles: [{ name: "chat", runners: [] }] };
@@ -191,6 +191,15 @@ describe("owner writes", () => {
     expect(calls.some((c) => c.startsWith("POST"))).toBe(false);
     await life.confirmed();
     expect(calls).toContain('POST /api/accounts/reset {"revision":"acc-1"}');
+  });
+
+  it("counts the CLI's own login as signed in, and a signed-out account as not", () => {
+    const list = (name: string, auth_state: string) => ({
+      claude: { state: "ready" as const, data: { provider: "claude", state: "ready", revision: "r", auto: null, accounts: [{ name, email: null, auth_state, usage_state: "missing", remaining_pct: null, summary: null }] } },
+    });
+    expect(signedIn(list("system", "signed_in"))).toBe(true);
+    expect(signedIn(list("work", "signed_out"))).toBe(false);
+    expect(signedIn({})).toBe(false);
   });
 
   it("shows the HUD card only when the tree is loaded, the app exists, is not installed, and was not asked", () => {

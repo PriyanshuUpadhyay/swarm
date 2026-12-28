@@ -97,7 +97,7 @@ impl Command {
                 }),
             },
             Working(_) => working(),
-            Usage(args) => usage(args.format.as_deref(), args.provider),
+            Usage(args) => usage(args.format.as_deref(), args.refresh, args.provider),
             Run { provider, account, extra } => run_cli(provider, &account, &extra),
             Launch(args) => {
                 let (root, mut connection) = open_bus()?;

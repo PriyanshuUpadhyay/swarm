@@ -353,7 +353,8 @@ pub(crate) fn account_pick_deadline() -> std::time::Instant {
         .unwrap_or(10_000);
     std::time::Instant::now() + std::time::Duration::from_millis(millis)
 }
-/// The total time for a usage refresh before an automatic pick, including Claude renewal.
+
+/// The total time for a usage refresh through Orca before an automatic pick.
 pub(crate) const USAGE_PICK_REFRESH_TIMEOUT_SECONDS: u64 = 15;
 // Leave time for CLI output before SwarmCLIProfileSource kills its process at 20 seconds.
 pub(crate) const NATIVE_READ_TIMEOUT_SECONDS: u64 = 18;
