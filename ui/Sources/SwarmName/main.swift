@@ -57,7 +57,8 @@ let session = LanguageModelSession(
 
 do {
     // Greedy sampling keeps one prompt deterministic; cap tokens so the model cannot ramble.
-    let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 24)
+    // `sampling:` is deprecated in the macOS 27 SDK, but the release runner's macOS 26 SDK has only it.
+    let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: 24)
     let request = """
     Name a git branch for this developer request:
     <request>
