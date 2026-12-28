@@ -316,8 +316,6 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
             .collect()
     });
 
-    // One login signed in from two homes is one account. The CLI's own home, `system`, gives way to
-    // an Orca account; else the first name stays.
     let login = |identity: &Result<Identity, NativeReadError>| match identity {
         Ok(Identity {
             auth_state: AuthState::SignedIn,
@@ -328,23 +326,17 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
         _ => None,
     };
 
-    let alias = |name: &str| name == crate::orca::SYSTEM;
-    let stays: Vec<usize> = (0..homes.len())
-        .map(|i| {
-            let own = login(&identities[i]);
-            (0..homes.len())
-                .filter(|&j| j == i || (own.is_some() && login(&identities[j]) == own))
-                .min_by_key(|&j| (alias(&homes[j].0), j))
-                .unwrap_or(i)
-        })
-        .collect();
-
-    let keep: Vec<bool> = stays.iter().enumerate().map(|(i, &j)| i == j).collect();
-    list.twins = stays
-        .iter()
+    // Orca can be behind the homes, so a signed-in home stays when the one its login goes by is not
+    // signed in.
+    let signed_in = |i: usize| {
+        identities[i]
+            .as_ref()
+            .is_ok_and(|identity| identity.auth_state == AuthState::SignedIn)
+    };
+    let stays: Vec<usize> = crate::usage::kept(provider, &snapshot, &orca)
+        .into_iter()
         .enumerate()
-        .filter(|&(i, &j)| i != j)
-        .map(|(i, &j)| (homes[i].0.clone(), homes[j].0.clone()))
+        .map(|(i, j)| if signed_in(i) && !signed_in(j) { i } else { j })
         .collect();
 
     // Homes of one login share one plan. A known free claim wins over an older pro claim, so a
@@ -386,15 +378,9 @@ pub fn load(provider: Provider, deadline: Instant) -> Result<AccountList, String
 
     // A dropped twin hands its active mark to the account that stays.
     let active: Vec<bool> = (0..homes.len())
-        .map(|i| {
-            orca[i].active
-                || login(&identities[i]).is_some_and(|own| {
-                    (0..homes.len()).any(|j| {
-                        !keep[j] && orca[j].active && login(&identities[j]).as_ref() == Some(&own)
-                    })
-                })
-        })
+        .map(|i| (0..homes.len()).any(|j| stays[j] == i && orca[j].active))
         .collect();
+    let keep: Vec<bool> = stays.iter().enumerate().map(|(i, &j)| i == j).collect();
     let orca_emails: Vec<_> = orca.into_iter().map(|account| account.email).collect();
 
     for ((((((name, path), identity), keep), merged_plan), active), orca_email) in homes

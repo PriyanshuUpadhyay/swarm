@@ -50,8 +50,8 @@ for provider in claude codex; do
   dot=$(q "$provider dot" -r --arg p "$provider" '[.meters[] | select(.provider == $p and .active == true) | .account] | unique | join(",")' "$tmp/usage.json") &&
     { [ "$dot" = "$active_name" ] && say ok "$provider dot" "on the active account" \
       || say FAIL "$provider dot" "dot on '${dot:-none}', active is '${active_name:-none}'"; }
-  # Each signed-in Orca account has a reading, fresh unless Orca's own is old; one with no meter folded into a twin with the
-  # same email.
+  # Each signed-in Orca account has a reading, fresh unless Orca's own is old. One with no meter shares its login with
+  # another account, and its home is signed in though Orca could not read it yet.
   rows=$(q "$provider usage" -r --arg p "$provider" --slurpfile acc "$tmp/$provider-accounts.json" '
     . as $u | $acc[0].accounts[] | select(.name != "system") | .name as $n | .auth_state as $auth
     | ($u.meters | map(select(.provider == $p and .account == $n))) as $m
@@ -59,7 +59,7 @@ for provider in claude codex; do
     "$tmp/usage.json") || continue
   while IFS=$'\t' read -r name auth total fresh why; do
     [ -n "$name" ] || continue
-    if [ "$total" = 0 ]; then say warn "$provider usage $name" "no meter (folded into a twin with the same email)"
+    if [ "$total" = 0 ]; then say warn "$provider usage $name" "no meter (its login shows under another account)"
     elif [ "$auth" != signed_in ]; then say warn "$provider usage $name" "$auth"
     elif [ "$why" = orca_rate_limit_error ]; then say warn "$provider usage $name" "Orca could not read it"
     elif [ "$why" = stale ]; then say warn "$provider usage $name" "Orca's own reading is over 5 minutes old"

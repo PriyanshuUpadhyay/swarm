@@ -128,19 +128,18 @@ It needs no other tool.
 - A Claude account is a login in the macOS Keychain. Every Claude account uses the chats, settings and
   memory in `~/.claude`; only the login changes (ADR 0071). A Codex account keeps its own home. The home of a new account is in
   `~/.swarm/accounts/<provider>/<name>`. Swarm adds no account folder to your home.
-- `swarm launch` starts the worker on the account with the most usage left. When no account has
-  `min_usage_left_pct` left, it takes the first account whose token expired, because the CLI
-  renews that token when the chat starts. `--account work`
-  takes the account named `work`. A Fable model counts the Fable weekly limit too, and its
-  automatic pick stops when every signed-in account has used that limit. The Fable limit never
-  refuses a named account; an unknown or signed-out name is still refused.
+- `swarm launch` starts the worker on the account with the most usage left. It first asks Orca to
+  read usage again when a reading is old, but not within 5 minutes of a refresh that failed.
+  `--account work` takes the account named `work`. A Fable model counts the Fable weekly limit too,
+  and its automatic pick stops when every signed-in account has used that limit. The Fable limit
+  never refuses a named account; an unknown or signed-out name is still refused.
 - `swarm run claude` or `swarm run codex` starts the CLI in your terminal on the account with the
   most usage left. `swarm run claude --account work -- --resume` names the account and passes
   `--resume` to the CLI.
 - A runner whose best account has less than `min_usage_left_pct` (default 5%) left is skipped, so
   the launch falls through to the next runner.
-- Swarm reads Claude usage with the account's own Keychain token (ADR 0072). The token stays in
-  memory and is written to no file.
+- Usage comes from Orca, which reads it for the accounts it manages (ADR 0191). Swarm calls no
+  provider for usage.
 - Settings › Accounts in the web UI shows each account's limits. `swarm setup hud` starts the
   notch usage HUD at login, a small helper app that shows the same meters (ADR 0087).
   The HUD hides while an app is in full screen. To hide it and silence its alerts during Do Not

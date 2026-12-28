@@ -109,7 +109,7 @@ func snapshot(to directory: URL, arguments: [String]) {
     func render(_ name: String, open: Bool) {
         model.isOpen = open
         write(HUDView(model: model, live: false)
-            .frame(width: Layout.openWidth + 40, height: open ? model.openSize.height + 40 : 80, alignment: .top)
+            .frame(width: model.openSize.width + 40, height: open ? model.openSize.height + 40 : 80, alignment: .top)
             .background(Color(hex: 0x6F8FB8)), name)
     }
 

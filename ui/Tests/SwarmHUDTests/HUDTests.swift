@@ -65,6 +65,9 @@ import Testing
     let small = card(2, 230, screen: 1512)
     #expect((small.width - 200) / 2 - Layout.inset >= Layout.answerLead + 230)
 
+    // A 68-character email fits on a larger screen.
+    #expect(card(3, 520, screen: 1728).nameColumn == 520)
+
     // Set to "Larger Text", the card fits the screen and the email column gives way.
     let narrow = card(3, 314, screen: 1147)
     #expect(narrow.width == 1147 - 2 * Layout.screenMargin && narrow.nameColumn < 314)

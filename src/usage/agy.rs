@@ -49,10 +49,19 @@ impl AgyQuota {
             && (windows.peek().is_none() || windows.any(|meter| !current(meter)))
         {
             self.refreshed = true;
-            take_current(
-                meters,
-                meters_of(crate::orca::refresh(Provider::Agy, deadline)),
+            let read = refresh_for_pick(
+                Provider::Agy,
+                || {
+                    let snapshot = crate::orca::refresh(Provider::Agy, deadline).ok()?;
+                    Some(active(crate::orca::agy_meters(&snapshot, now_seconds())))
+                },
+                |meters| {
+                    !meters
+                        .iter()
+                        .any(|meter| meter.label == group && current(meter))
+                },
             );
+            take_current(meters, read.unwrap_or_default());
         }
 
         meters

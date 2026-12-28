@@ -49,8 +49,8 @@ fn runtime(user_data: &Path) -> Result<Value, String> {
         .ok_or_else(|| "Orca's runtime file is not JSON".into())
 }
 
-/// One `accounts.list` call on Orca's socket: a JSON line with the token, then lines until the
-/// reply with this request's id. Orca sends `_keepalive` lines while it works.
+/// One `accounts.list` call on Orca's socket: a JSON line with the token, then the first line
+/// that is not one of the `_keepalive` lines Orca sends while it works: the reply to this request.
 fn call(user_data: &Path, params: Value, deadline: Instant) -> Result<Snapshot, String> {
     let runtime = runtime(user_data)?;
     let endpoint = runtime["transports"]

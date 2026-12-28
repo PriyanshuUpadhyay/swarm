@@ -2,7 +2,7 @@
 // its sign-in email, plan and windows. Swarm reads no provider for usage and keeps no usage cache;
 // the CLI's own home (`system`) has no row, since only Orca's accounts are used.
 use super::*;
-use crate::orca::{OrcaAccount, Snapshot};
+use crate::orca::OrcaAccount;
 
 /// A window's reset may come this long after the window's own length from the reading, for
 /// rounding in Orca's times.
@@ -10,24 +10,15 @@ const RESET_SLACK_SECONDS: i64 = 60;
 /// A free Codex account's one limit lasts 30 days.
 const CODEX_MONTH_MINUTES: i64 = 30 * 24 * 60;
 
-/// The meters of every Orca account of `provider`, in Orca's order: a meter per window Orca read,
-/// else one meter that says why there is none. The account pick reads these, so it sees every one.
-pub(crate) fn meters(provider: Provider, snapshot: &Snapshot, now: i64) -> Vec<UsageMeter> {
-    crate::orca::accounts(snapshot, provider)
-        .iter()
-        .filter(|account| !account.system)
-        .flat_map(|account| {
-            let reading = reading(snapshot.rate_limits(), provider, account);
-            account_meters(provider, account, reading, now)
-        })
-        .collect()
-}
-
 /// The account's newest reading in Orca's rate limits: the one at the top when Orca names this
 /// account in it, or the one in `inactive<Provider>Accounts` under its Orca id. Orca names the
 /// account of its last good read (`readingAccount`), else the one it tried and could not read
 /// (`attemptedAccount`). An account Orca is reading for the first time has a null one.
-fn reading<'a>(limits: &'a Value, provider: Provider, account: &OrcaAccount) -> Option<&'a Value> {
+pub(super) fn reading<'a>(
+    limits: &'a Value,
+    provider: Provider,
+    account: &OrcaAccount,
+) -> Option<&'a Value> {
     let (top, list) = match provider {
         Provider::Claude => ("claude", "inactiveClaudeAccounts"),
         Provider::Codex => ("codex", "inactiveCodexAccounts"),
@@ -51,14 +42,13 @@ fn reading<'a>(limits: &'a Value, provider: Provider, account: &OrcaAccount) -> 
     [idle, top]
         .into_iter()
         .flatten()
-        .filter(|value| value.is_object())
         .max_by_key(|value| value["updatedAt"].as_i64())
 }
 
 /// One account's meters from its reading: a meter per window. When Orca's last read failed, the
 /// windows it kept stay as `stale` with Orca's error; Orca keeps none for a signed-out account. No
 /// reading, an error with no window, or a reading with no window gives one meter that says so.
-fn account_meters(
+pub(super) fn account_meters(
     provider: Provider,
     account: &OrcaAccount,
     reading: Option<&Value>,
@@ -227,22 +217,29 @@ fn reset_credits(value: &Value, now: i64) -> Option<ResetCredits> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::twins::meters;
     use super::*;
+    use crate::orca::Snapshot;
 
     /// The reading time of every Orca reading below, in milliseconds; `NOW` is a minute later.
-    const AT: i64 = 1_798_000_000_000;
-    const NOW: i64 = AT / 1000 + 60;
+    pub(crate) const AT: i64 = 1_798_000_000_000;
+    pub(crate) const NOW: i64 = AT / 1000 + 60;
     const ACTIVE_CLAUDE: &str = "c2bbbbbb-0000-4000-8000-000000000002";
     const IDLE_CODEX: &str = "x2bbbbbb-0000-4000-8000-000000000002";
 
-    fn snapshot(limits: Value) -> Snapshot {
+    /// Orca's reply in the fixture, with these rate limits.
+    pub(crate) fn reply(limits: Value) -> Value {
         let mut value: Value = serde_json::from_str(crate::orca::ACCOUNTS_FIXTURE).unwrap();
         value["result"]["rateLimits"] = limits;
-        Snapshot::from_value(value)
+        value
     }
 
-    fn week(used: i64) -> Value {
+    fn snapshot(limits: Value) -> Snapshot {
+        Snapshot::from_value(reply(limits))
+    }
+
+    pub(crate) fn week(used: i64) -> Value {
         json!({"usedPercent": used, "windowMinutes": 10080, "resetsAt": AT + 86_400_000})
     }
 
@@ -253,7 +250,7 @@ mod tests {
             "usageMetadata": {"readingAccount": {"accountId": id}}}})
     }
 
-    fn of<'a>(meters: &'a [UsageMeter], name: &str) -> Vec<&'a UsageMeter> {
+    pub(crate) fn of<'a>(meters: &'a [UsageMeter], name: &str) -> Vec<&'a UsageMeter> {
         meters
             .iter()
             .filter(|meter| meter.account.as_deref() == Some(name))
@@ -314,10 +311,14 @@ mod tests {
         let first = json!({"inactiveCodexAccounts": [
             {"accountId": IDLE_CODEX, "rateLimits": null, "isFetching": true}]});
         let unread = meters(Provider::Codex, &snapshot(first), NOW);
-        assert_eq!(
-            of(&unread, "devwork.example.com")[0].reason_code,
-            Some(ReasonCode::NoCachedUsage)
-        );
+        let state = |meters: &[UsageMeter]| of(meters, "devwork.example.com")[0].reason_code;
+        assert_eq!(state(&unread), Some(ReasonCode::NoCachedUsage));
+
+        // A read that runs for the first time can also have its own status and no windows yet.
+        let running = json!({"inactiveCodexAccounts": [
+            {"accountId": IDLE_CODEX, "rateLimits": {"status": "fetching", "updatedAt": 0}}]});
+        let unread = meters(Provider::Codex, &snapshot(running), NOW);
+        assert_eq!(state(&unread), Some(ReasonCode::NoCachedUsage));
 
         // Orca names an active account it could not read only as the one it tried.
         let error = json!({"claude": {"status": "error", "error": "Sign in again to use this account.",

@@ -26,9 +26,6 @@ pub struct AccountList {
     /// a same-login merge that can be another account's home.
     #[serde(skip)]
     pub free_claim_homes: BTreeMap<String, String>,
-    /// Each account left out because it is the same login as one that stays, and that one's name.
-    #[serde(skip)]
-    pub twins: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -142,7 +139,6 @@ pub fn empty_accounts(provider: Provider) -> AccountList {
         meters: Vec::new(),
         default_plan: None,
         free_claim_homes: BTreeMap::new(),
-        twins: BTreeMap::new(),
     }
 }
 
@@ -205,29 +201,13 @@ fn apply_usage_for_model(list: &mut AccountList, meters: &[UsageMeter], model: O
             continue;
         }
 
-        let rows_of = |name: &str| -> Vec<&UsageMeter> {
-            meters
-                .iter()
-                .filter(|meter| {
-                    meter.provider.known() == Some(list.provider)
-                        && meter.account.as_deref() == Some(name)
-                })
-                .collect()
-        };
-        let read = |rows: &Vec<&UsageMeter>| rows.iter().any(|meter| meter.used_pct.is_some());
-
-        // One login has one usage, so with no reading of its own the account takes its twin's.
-        let own = rows_of(&account.name);
-        let rows = if read(&own) {
-            own
-        } else {
-            list.twins
-                .iter()
-                .filter(|(_, kept)| **kept == account.name)
-                .map(|(twin, _)| rows_of(twin))
-                .find(read)
-                .unwrap_or(own)
-        };
+        let rows: Vec<&UsageMeter> = meters
+            .iter()
+            .filter(|meter| {
+                meter.provider.known() == Some(list.provider)
+                    && meter.account.as_deref() == Some(&account.name)
+            })
+            .collect();
 
         account.fable_spent = list.provider == Provider::Claude
             && rows.iter().any(|meter| {

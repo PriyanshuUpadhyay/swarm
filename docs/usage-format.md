@@ -14,15 +14,17 @@ does not know. A removed or renamed field, or a changed unit, needs `v2`.
 
 `{"schema": "swarm.usage.v1", "meters": [meter, ...]}`. A meter is one usage window of one account.
 Every meter comes from Orca's own usage reads (`orca account list --json`, ADR 0191). Swarm calls
-no provider for usage and keeps no usage file.
+no provider for usage and keeps no usage numbers. After an automatic pick's refresh fails, it keeps
+only the time, in `usage-refresh-failed-<provider>` in its folder.
 
 The accounts are the ones Orca manages (ADR 0190). The CLI's own home (`system`) has no meters. An
 Orca account's name comes from its email: lowercase, `@` becomes `.`, and only `a-z`, `0-9`, `.`,
 `_` and `-` stay; a name that two accounts would share gets `-` and the first characters of the Orca
 account id. Orca accounts of one provider with the same email and the same organization (for Codex,
-ChatGPT workspace) are one login, so they show once: under the first one's name, as in the account
-list, with the best reading of them, and `active` when Orca uses any of them, or the CLI's own home
-with that login, next. AGY has a row per Orca AGY account and quota group.
+ChatGPT workspace) are one login, so they show once here and in the account list: under the name of
+the first one that Orca could read, with the newest good reading of them, and `active` when Orca
+uses any of them, or the CLI's own home with that login, next. When Orca names no organization, each
+account is its own login. AGY has a row per Orca AGY account and quota group.
 
 A Claude or Codex account takes Orca's top reading when Orca names it as the account read, or its
 reading in Orca's list of idle accounts, whichever is newer. An account Orca has not read yet has

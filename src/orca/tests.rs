@@ -312,3 +312,18 @@ fn working_keeps_working_and_needs_you_agents_of_every_kind() {
         ]
     );
 }
+
+#[test]
+fn a_failed_read_keeps_the_list_for_a_minute_and_a_failure_is_reused_for_ten_seconds() {
+    let list = || Ok(Snapshot(json!({"result": 1})));
+    let failed = || Err("no answer".to_string());
+    let start = Instant::now();
+    let at = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+
+    let mut last = None;
+    assert!(answer_at(&mut last, at(0), list).is_ok());
+    assert!(answer_at(&mut last, at(30), failed).is_ok());
+    assert!(answer_at(&mut last, at(70), failed).is_err());
+    assert!(answer_at(&mut last, at(75), list).is_err());
+    assert!(answer_at(&mut last, at(90), list).is_ok());
+}

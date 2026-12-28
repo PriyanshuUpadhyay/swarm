@@ -60,7 +60,7 @@ struct OpenContent: View {
     private var mascot: some View {
         let turn = model.mascotTurn(now: now)
         return model.mascot(now: now, height: Layout.openMascot, live: live)
-            .frame(width: 1.6 * Layout.openMascot, height: Layout.openMascot)
+            .frame(width: Layout.mascotColumn, height: Layout.openMascot)
             .help("\(MascotCast.name(turn)) · \(MascotCast.guest(turn)?.credit ?? "swarm's own art")")
     }
 

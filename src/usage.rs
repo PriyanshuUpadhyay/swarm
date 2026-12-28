@@ -1,9 +1,12 @@
 use crate::profiles::{AccountList, ReasonCode, ResetCredits, Usage, UsageMeter};
 use crate::providers::Provider;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::Instant;
 
 pub const MAX_AGE_SECONDS: i64 = 300;
+/// How long automatic picks ask Orca for no new read after one failed.
+const RETRY_SECONDS: i64 = 300;
 /// The version of the printed usage format (`docs/usage-format.md`).
 pub const USAGE_SCHEMA: &str = "swarm.usage.v1";
 
@@ -15,6 +18,7 @@ mod twins;
 pub use agy::AgyQuota;
 pub(crate) use agy::group_label as agy_group_label;
 pub use openusage::openusage;
+pub(crate) use twins::kept;
 
 pub fn now_seconds() -> i64 {
     crate::now() as i64
@@ -61,25 +65,71 @@ pub fn refresh(provider: Option<Provider>, deadline: Instant) -> Result<Usage, S
 
 /// The meters of each of `provider`'s Orca accounts, for the account list and its pick.
 pub(crate) fn orca_meters(provider: Provider, snapshot: &crate::orca::Snapshot) -> Vec<UsageMeter> {
-    orca_reads::meters(provider, snapshot, now_seconds())
+    twins::meters(provider, snapshot, now_seconds())
 }
 
 /// The meters for an automatic pick, read again through Orca first when an account's reading is
 /// old or missing. A reading with no window stays so after a read, so it asks for none. None when no
-/// read was needed or it failed; the pick then uses the meters it has.
+/// read was needed, one failed a short time ago, or this one failed; the pick then uses the meters
+/// it has.
 pub fn refresh_if_old(
     provider: Provider,
     accounts: &AccountList,
     deadline: Instant,
 ) -> Option<Vec<UsageMeter>> {
-    let old = |meter: &UsageMeter| {
-        meter.state == "stale" || meter.reason_code == Some(ReasonCode::NoCachedUsage)
+    let old = |meters: &[UsageMeter]| {
+        meters.iter().any(|meter| {
+            meter.state == "stale" || meter.reason_code == Some(ReasonCode::NoCachedUsage)
+        })
     };
-    if !accounts.meters.iter().any(old) {
+    if !old(&accounts.meters) {
         return None;
     }
-    let snapshot = crate::orca::refresh(provider, deadline).ok()?;
-    Some(orca_meters(provider, &snapshot))
+    refresh_for_pick(
+        provider,
+        || {
+            let snapshot = crate::orca::refresh(provider, deadline).ok()?;
+            Some(orca_meters(provider, &snapshot))
+        },
+        |meters| old(meters),
+    )
+}
+
+/// One refresh for an automatic pick. When it fails, or leaves a reading old, later picks ask for
+/// none for `RETRY_SECONDS`: each request makes Orca read the provider at once, whatever wait Orca
+/// had set itself, so many launches could keep a rate limited account limited. The note in swarm's
+/// folder holds only the time.
+fn refresh_for_pick(
+    provider: Provider,
+    refresh: impl FnOnce() -> Option<Vec<UsageMeter>>,
+    old: impl Fn(&[UsageMeter]) -> bool,
+) -> Option<Vec<UsageMeter>> {
+    let file = format!("usage-refresh-failed-{}", provider.id());
+    let note = crate::paths::root_dir().ok().map(|root| root.join(file));
+    with_retry_wait(note.as_deref(), now_seconds(), refresh, old)
+}
+
+fn with_retry_wait(
+    note: Option<&Path>,
+    now: i64,
+    refresh: impl FnOnce() -> Option<Vec<UsageMeter>>,
+    old: impl Fn(&[UsageMeter]) -> bool,
+) -> Option<Vec<UsageMeter>> {
+    let failed_at = note
+        .and_then(|note| std::fs::read_to_string(note).ok())
+        .and_then(|text| text.trim().parse::<i64>().ok());
+    if failed_at.is_some_and(|at| (0..RETRY_SECONDS).contains(&now.saturating_sub(at))) {
+        return None;
+    }
+
+    let read = refresh();
+    if read.as_deref().is_none_or(old)
+        && let Some(note) = note
+    {
+        // With no note the next pick only asks again.
+        let _ = crate::paths::write_atomic(note, &now.to_string());
+    }
+    read
 }
 
 /// Claude, Codex and AGY usage from one Orca account list, or only `only`'s.
@@ -101,6 +151,28 @@ fn from_orca(snapshot: &crate::orca::Snapshot, only: Option<Provider>) -> Usage 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_refresh_for_a_pick_is_not_asked_again_for_five_minutes() {
+        let note = crate::paths::scratch("usage-retry").unwrap().join("note");
+        let stale = |meters: &[UsageMeter]| meters.iter().any(|meter| meter.state == "stale");
+        let asked = |now: i64, reply: Option<&str>| {
+            let mut asked = false;
+            let refresh = || {
+                asked = true;
+                let mut meter = UsageMeter::unread(Provider::Claude, "ana", None, true);
+                meter.state = reply?.into();
+                Some(vec![meter])
+            };
+            with_retry_wait(Some(&note), now, refresh, stale);
+            asked
+        };
+
+        // A good read asks for no wait.
+        assert!(asked(1000, Some("fresh")) && asked(1001, Some("stale")));
+        // One that left a reading old, or that Orca did not answer, does.
+        assert!(!asked(1300, None) && asked(1301, None) && !asked(1302, None));
+    }
 
     #[test]
     fn openusage_export_keeps_only_known_windows_and_names_each_failed_account() {

@@ -1,7 +1,7 @@
 //! Reads from Orca, the agent host (ADR 0190): its accounts and their homes, every provider's usage
 //! from Orca's own rate-limit reads (ADR 0191), and its agents for `swarm working`. Orca is read
-//! through its CLI; only a usage refresh, which the CLI cannot ask for, goes to its socket
-//! (`refresh`).
+//! through its CLI; only a usage refresh, which the CLI cannot ask for, goes to its socket, with the
+//! read of the list that ends it (`refresh`).
 
 use crate::profiles::{ReasonCode, UsageMeter};
 use crate::providers::Provider;
@@ -87,20 +87,42 @@ pub(crate) const ACCOUNTS_FIXTURE: &str = include_str!("../tests/fixtures/orca/a
 /// serve` runs for days.
 const SNAPSHOT_SECONDS: u64 = 10;
 
+/// How old an answer may be when a newer read fails, so one command keeps the list it started with.
+const KEPT_SECONDS: u64 = 60;
+
+type Answer = (Instant, Result<Snapshot, String>);
+
 /// The account list, read again when the last answer, or the last failure, is over
 /// `SNAPSHOT_SECONDS` old. Orca can take seconds to answer while its app starts.
 pub fn snapshot(deadline: Instant) -> Result<Snapshot, String> {
-    type Answer = (Instant, Result<Snapshot, String>);
     static LAST: Mutex<Option<Answer>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((at, answer)) = &*last
-        && at.elapsed().as_secs() < SNAPSHOT_SECONDS
+    answer_at(&mut last, Instant::now(), || {
+        read_json(&orca_bin(), &["account", "list", "--json"], deadline).map(Snapshot)
+    })
+}
+
+fn answer_at(
+    last: &mut Option<Answer>,
+    now: Instant,
+    read: impl FnOnce() -> Result<Snapshot, String>,
+) -> Result<Snapshot, String> {
+    let age = |at: &Instant| now.saturating_duration_since(*at).as_secs();
+    if let Some((at, answer)) = last
+        && age(at) < SNAPSHOT_SECONDS
     {
         return answer.clone();
     }
 
-    let answer = read_json(&orca_bin(), &["account", "list", "--json"], deadline).map(Snapshot);
-    *last = Some((Instant::now(), answer.clone()));
+    let started = Instant::now();
+    let answer = read();
+    if answer.is_err()
+        && let Some((at, Ok(kept))) = last
+        && age(at) < KEPT_SECONDS
+    {
+        return Ok(kept.clone());
+    }
+    *last = Some((now + started.elapsed(), answer.clone()));
     answer
 }
 

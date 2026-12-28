@@ -162,6 +162,8 @@ public struct UsageAccount: Equatable, Identifiable, Sendable {
     public let problem: String?
     /// Why Orca could not read it again, when its windows are from an earlier read.
     public var readError: String? = nil
+    /// Limits it has, whose reading is missing or invalid.
+    public var unreadKinds: Set<WindowKind> = []
     /// Codex only; nil when the reader gave none.
     public var resetCredits: ResetCredits? = nil
     /// The plan, such as `max_20x` or `pro`; nil when the reader gave none.
@@ -185,6 +187,7 @@ public struct UsageAccount: Equatable, Identifiable, Sendable {
     /// Session column shows that, not a missing reading.
     public var hasNoSessionLimit: Bool {
         provider == "claude" && !windows.isEmpty && !windows.contains { $0.kind == .session }
+            && !unreadKinds.contains(.session)
     }
 }
 
@@ -217,9 +220,15 @@ public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
         let group = grouped[key]!
 
         var byKind: [WindowKind: UsageWindow] = [:]
+        var unreadKinds: Set<WindowKind> = []
         for meter in group {
-            guard let window = meter.window, let pct = meter.usedPct,
+            guard let window = meter.window,
                   let kind = WindowKind(window: window, minutes: meter.windowMinutes) else { continue }
+            guard let pct = meter.usedPct else {
+                unreadKinds.insert(kind)
+                continue
+            }
+
             let reading = UsageWindow(
                 kind: kind,
                 usedPct: min(max(pct, 0), 100),
@@ -233,14 +242,16 @@ public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
 
         let windows = byKind.values.sorted { $0.kind.order < $1.kind.order }
         let first = group[0]
-        let reason = group.compactMap(\.reason).first
+        // Only an old number has a read error; an invalid window beside it has its own reason.
+        let readError = group.first { $0.usedPct != nil && $0.reason != nil }?.reason
 
         return UsageAccount(
             provider: first.provider,
             name: first.account ?? first.label,
             windows: windows,
-            problem: windows.isEmpty ? (reason ?? otherLimit(group) ?? noReading) : nil,
-            readError: windows.isEmpty ? nil : reason,
+            problem: windows.isEmpty ? (group.lazy.compactMap(\.reason).first ?? otherLimit(group) ?? noReading) : nil,
+            readError: windows.isEmpty ? nil : readError,
+            unreadKinds: unreadKinds,
             resetCredits: group.lazy.compactMap(\.resetCredits).first,
             plan: group.lazy.compactMap(\.plan).first,
             active: group.contains { $0.active == true },

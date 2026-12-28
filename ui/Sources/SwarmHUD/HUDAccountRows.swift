@@ -47,7 +47,7 @@ struct AccountRow: View {
 
     var body: some View {
         HStack(spacing: Layout.gap) {
-            NextMark(active: account.active, hidden: continues)
+            NextMark(active: account.active).opacity(continues ? 0 : 1).accessibilityHidden(continues)
             AccountName(account: account, continues: continues)
                 .frame(width: nameColumn, alignment: .leading)
 
@@ -91,23 +91,21 @@ func ageText(since date: Date, now: Date) -> String {
 /// A lit square on the account Orca uses next, a dotted one elsewhere.
 struct NextMark: View {
     let active: Bool
-    var hidden = false
+    private let side: CGFloat = 7
 
     var body: some View {
         Group {
-            if hidden {
-                Color.clear
-            } else if active {
-                Rectangle().fill(Palette.lit).frame(width: 7, height: 7)
+            if active {
+                Rectangle().fill(Palette.lit)
                     .help("Orca uses this account next")
                     .accessibilityLabel("Orca uses this account next")
             } else {
                 Rectangle().strokeBorder(Palette.glassOff, style: StrokeStyle(lineWidth: 1, dash: [1, 1]))
-                    .frame(width: 7, height: 7)
                     .accessibilityHidden(true)
             }
         }
-        .frame(width: Layout.markColumn, height: 7)
+        .frame(width: side, height: side)
+        .frame(width: Layout.markColumn)
     }
 }
 
@@ -241,8 +239,10 @@ struct WindowCell: View {
         } else if let reset = window.resetAt {
             parts.append("resets \(clockText(reset, now: now))")
         }
-        if let old { parts.append("read \(old) ago") }
-        if let readError { parts.append(readError) }
+        if let old {
+            parts.append("read \(old) ago")
+            if let readError { parts.append(readError) }
+        }
         return parts.joined(separator: ", ")
     }
 }

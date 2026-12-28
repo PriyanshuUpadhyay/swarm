@@ -65,9 +65,9 @@ enum Layout {
     static let openMascot: CGFloat = 40
     /// The closed shape's concave top corners.
     static let closedEar: CGFloat = 6
-    /// The widest open card; fewer limit kinds and shorter emails make it narrower.
-    static let openWidth: CGFloat = 1400
-    /// The narrowest: the header's two sides still fit beside the camera.
+    /// The mascot's column in the open header.
+    static let mascotColumn: CGFloat = 1.6 * openMascot
+    /// The narrowest open card: the header's two sides still fit beside the camera.
     static let minOpenWidth: CGFloat = 820
     /// About 12 accounts in three blocks fit, then the rows scroll; the panel adds room for the shadow.
     static let maxOpenHeight: CGFloat = 660
@@ -117,7 +117,7 @@ enum Layout {
     }
 
     /// The header's mascot, "USE NEXT" and provider mark, before the email, and its gap to the camera.
-    static let answerLead: CGFloat = 1.6 * openMascot + 100
+    static let answerLead: CGFloat = mascotColumn + 100
 
     /// The open card's width and its email column. Wide enough for `kinds` columns of `idealCell`
     /// beside the names, and for the longest email in the header left of the camera, so a card of
@@ -128,7 +128,7 @@ enum Layout {
         let edges = 2 * inset + 2 * rowPadding + markColumn + gap + columns * gap
         let table = edges + nameColumn + columns * idealCell
         let header = 2 * (inset + answerLead + nameColumn) + notch
-        let width = min(max(table, header, minOpenWidth), openWidth, screen - 2 * screenMargin)
+        let width = min(max(table, header, minOpenWidth), screen - 2 * screenMargin)
 
         return (width, min(nameColumn, max(width - edges - columns * minCell, minNameColumn)))
     }

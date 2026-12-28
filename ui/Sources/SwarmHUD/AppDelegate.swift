@@ -8,8 +8,9 @@ import SwiftUI
 // from mouse-move monitors; a global monitor of mouse events needs no input-monitoring permission.
 // ⌃⌥⇧⌘U (a Carbon hot key, also with no permission) opens it for the keyboard and VoiceOver.
 
-/// The panel never resizes; it is the most room the open HUD may take, plus room for its shadow.
-let panelSize = NSSize(width: Layout.openWidth + 40, height: Layout.maxOpenHeight + 24)
+/// The panel is as wide as its screen and never resizes on it: the most room the open HUD may
+/// take, plus room for its shadow.
+let panelHeight = Layout.maxOpenHeight + 24
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -87,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func buildPanel() {
         panel = HUDPanel(
-            contentRect: NSRect(origin: .zero, size: panelSize),
+            contentRect: NSRect(x: 0, y: 0, width: Layout.minOpenWidth, height: panelHeight),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -158,8 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // No notch: a pill as tall as the menu bar, so it reads as part of it.
             model.notch = CGSize(width: 0, height: max(menuBar, 24))
         }
-        panel.setFrame(NSRect(x: screen.frame.midX - panelSize.width / 2, y: screen.frame.maxY - panelSize.height,
-                              width: panelSize.width, height: panelSize.height), display: false)
+        panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.maxY - panelHeight,
+                              width: screen.frame.width, height: panelHeight), display: false)
     }
 
     /// The shape the owner sees, in screen coordinates: the closed wings or the open card.

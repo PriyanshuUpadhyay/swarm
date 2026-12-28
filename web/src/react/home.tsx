@@ -29,14 +29,16 @@ export function Home({ app }: { app: App }) {
   const hudPending = useSyncExternalStore(app.settings.subscribe, () => app.settings.state.hudPending);
   // Fire-and-forget is safe: loadHud catches its own errors into the hud state.
   useEffect(() => void app.settings.loadHud(), [app]);
+
   const getStarted = !hasProject || !hasChat || !setupDone;
-  const known = view.tree !== null && (doctor.state === "ready" || doctor.state === "error");
+  const known = (view.tree !== null || Boolean(view.error)) && (doctor.state === "ready" || doctor.state === "error");
   // Only the "Get started" step needs the accounts, and reading them asks Orca.
   // loadAccounts keeps its errors in state.accounts, so nothing waits for it.
   useEffect(() => {
     if (!known || !getStarted) return;
     for (const p of USAGE_PROVIDERS) if (!(p in app.settings.state.accounts)) void app.settings.loadAccounts(p);
   }, [app, known, getStarted]);
+
   const card = hudCard(hud, view.tree !== null, view.tree?.prefs.usageHUDAsked);
   const answer = (add: boolean) => {
     if (hudPending) return;
